@@ -1546,16 +1546,21 @@ def _rule_value(rule, kind) -> Optional[float]:
     return c.get('opt', c.get('min'))
 
 
+def taken_whole(rule) -> bool:
+    """A rule is applied whole or not at all. Its clearance and its width are a region's; what it asks of a via's size beside them (the usual
+    rule for a fine-pitch part has all four) holds every via of the run, wherever it stands (DesignRules.via_floors). One with
+    another constraint (a `disallow`) stays with the reader of that."""
+    from design_rules import VIA_SIZE_KINDS
+    return all(k in KINDS or k in VIA_SIZE_KINDS and set(v) <= {'min'} for k, v in rule.constraints.items())
+
+
 def eligible(rules, pcb_data):
     """(the board's area index, [(rule, kind, area names, None) | (rule,
     kind, None, why it is not routed to)]) for the clearance and track_width
     rules scoped by a rule area the board has."""
-    # a rule with another constraint beside those two (a `disallow`) is
-    # applied whole or not at all: it stays with the reader of that constraint
     cands = [(r, k) for r in rules.rules for k in KINDS
              if getattr(r, 'area_scoped_condition', None) is not None
-             and _rule_value(r, k) is not None
-             and set(r.constraints) <= set(KINDS)]
+             and _rule_value(r, k) is not None and taken_whole(r)]
     if not cands:
         return None, []
     index = rules.area_index(pcb_data)
@@ -1612,8 +1617,7 @@ def courtyard_eligible(rules, pcb_data, board_path=None):
     from design_rules import courtyard_scope
     cands = [(r, k) for r in rules.rules for k in KINDS
              if getattr(r, 'courtyard_condition', None) is not None
-             and _rule_value(r, k) is not None
-             and set(r.constraints) <= set(KINDS)]
+             and _rule_value(r, k) is not None and taken_whole(r)]
     if not cands:
         return [], []
     path = (board_path or getattr(rules, 'source', '') or getattr(pcb_data, 'source_path', '')
@@ -1706,9 +1710,10 @@ def mark_honoured(rules, pcb_data, config=None) -> None:
                            [n for n in names if any(n in reg.names for reg in mine)],
                            is_courtyard)
             said.setdefault(id(r), (r, where, []))[2].append(part)
+    vias = rules.vias_held() if said and hasattr(rules, 'vias_held') else {}
     for r, where, parts in said.values():
         if not r.honoured:
-            r.honoured = f"in {where}, " + '; '.join(parts)
+            r.honoured = f"in {where}, " + '; '.join(parts) + (f"; {vias[r.name]}" if r.name in vias else '')
 
 
 def _layer_orders(rules, copper) -> dict:

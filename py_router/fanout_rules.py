@@ -507,7 +507,7 @@ def _regions(book, rules, pcb_data, laid, place, widths, parts, layers, clearanc
     A fan-out raises its one clearance and one width to those of the regions its
     parts stand in (`area_clearance.part_region_floors`), and to no other: a
     region its escapes only cross is not held for them."""
-    from area_clearance import (KINDS, _part_regions, _rule_value, _where, courtyard_eligible, eligible)
+    from area_clearance import (_part_regions, _rule_value, _where, courtyard_eligible, eligible, taken_whole)
     if not any(getattr(r, 'area_scoped_condition', None) is not None
                or getattr(r, 'courtyard_condition', None) is not None for r in rules.rules):
         return
@@ -519,7 +519,7 @@ def _regions(book, rules, pcb_data, laid, place, widths, parts, layers, clearanc
     for rows, outlines, courtyard in ((picked, list(index.areas) if index is not None else [], False),
                                       (cy_picked, entries, True)):
         for r, kind, names, _why in rows:
-            if names is None or not set(r.constraints) <= set(KINDS):
+            if names is None or not taken_whole(r):
                 continue                # its own reason stands
             spec, v = r.constraints[kind], float(_rule_value(r, kind))
             if spec.get('min') is None and spec.get('max') is None:

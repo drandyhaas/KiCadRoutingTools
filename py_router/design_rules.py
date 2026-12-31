@@ -364,6 +364,7 @@ class RuleItem:
     pad_type: Optional[str] = None           # smd | thru_hole | np_thru_hole | connect
     pad_number: Optional[str] = None         # as the file spells it; '' is a pad with no number
     fab_property: Optional[str] = None       # a pad's, as KiCad names it: 'Heatsink pad', 'None'
+    hole: Optional[Tuple[float, float]] = None   # a pad's drill, x and y in the pad's own frame
     via_type: Optional[str] = None           # through | micro | blind_buried
     groups: FrozenSet[str] = frozenset()
     diff_pair: Optional[str] = None
@@ -747,6 +748,8 @@ def _via_attr(v, key):
 #   Reference (#2071: a pad's part, compared as a NetName is, undefined on a
 #   track or via -- what memberOfFootprint() reads, spelled as a property),
 #   Fabrication_Property (#2303: a pad's, FAB_PROPERTY_NAMES)
+#   Hole_Size_X, Hole_Size_Y (a pad's drill in its own frame, compared with one
+#   another: a slot's rule; undefined on a via, as KiCad has it)
 # Supported functions: hasNetclass, hasExactNetclass, existsOnLayer (a wildcard is
 #   a layer pattern), isMicroVia,
 #   isBlindBuriedVia, isPlated, memberOfFootprint, memberOfGroup,
@@ -778,11 +781,14 @@ _TOKEN = re.compile(r"""
     )""", re.VERBOSE)
 
 _SUPPORTED_PROPS = {'netclass', 'netname', 'net', 'type', 'layer', 'pad_type',
-                    'via_type', 'pad_number', 'reference', 'fabrication_property'}
+                    'via_type', 'pad_number', 'reference', 'fabrication_property',
+                    'hole_size_x', 'hole_size_y'}
 _SUPPORTED_FUNCS = {'hasnetclass', 'hasexactnetclass', 'onlayer', 'existsonlayer',
                     'ismicrovia', 'isblindburiedvia', 'isplated',
                     'memberoffootprint', 'memberofgroup', 'indiffpair',
                     'memberofsheet', 'memberofsheetorchildren', 'getfield'}
+#: The kinds of rule that ask for a via's least size -> fab_tiers FLOOR_KEYS
+_VIA_FLOORS = (('via_diameter', 'via_diameter'), ('hole_size', 'via_drill'), ('annular_width', 'annular'))
 #: Rule-area predicates. KiCad's insideArea() is the older spelling of
 #: intersectsArea() and KiCad 10 still grades it.
 _AREA_FUNCS = {'insidearea', 'intersectsarea', 'enclosedbyarea'}
@@ -1851,6 +1857,9 @@ def _value(node, a, b, layer, ctx=None):
                     else _UNDEFINED)
         if name == 'fabrication_property':
             return (it.fab_property or 'None') if it.type == 'pad' else _UNDEFINED
+        if name in ('hole_size_x', 'hole_size_y'):
+            # kicad-cli 10.0.6 (tests/test_via_rule_of_an_area.py): a via has none, nor has a pad without a hole
+            return it.hole[name.endswith('y')] if it.type == 'pad' and it.hole else _UNDEFINED
         if name == 'reference':
             # #2071: a pad reads its part's reference, measured on kicad-cli
             # 10.0.6 (tests/oracle/constraint_agreement.py, part_* rows): a
@@ -2802,6 +2811,7 @@ class DesignRules:
             footprint_ref=fp_ref, footprint_lib=fp_lib, pad_type=getattr(pad, 'pad_type', None),
             pad_number=getattr(pad, 'pad_number', None),
             fab_property=FAB_PROPERTY_NAMES.get(getattr(pad, 'fab_property', ''), 'None'),
+            hole=tuple(getattr(pad, k, 0.0) or pad.drill for k in ('drill_w', 'drill_h')) if getattr(pad, 'drill', 0.0) else None,
             groups=self.groups.get(ref, frozenset()),
             sheet_name=self.sheets.get(ref),
             xy=(getattr(pad, 'global_x', None), getattr(pad, 'global_y', None))
@@ -3421,15 +3431,37 @@ class DesignRules:
             return hit
         out: Dict[str, float] = {}
         item = self.item_for_net(net_id, 'via')
-        for kind, floor_key in (('via_diameter', 'via_diameter'), ('hole_size', 'via_drill'),
-                                ('annular_width', 'annular')):
+        for kind, floor_key in _VIA_FLOORS:
             if self.severity_of(kind) == 'ignore':
                 continue
             c = self.resolve_for_copper(kind, item, None, None)
             v = c.kicad_min if c.fab_bound else c.min
             if c.min_rule is not None and v is not None and v > 0:
                 out[floor_key] = float(v)
+        for k, v in self._via_of_a_place(item).items():
+            out[k] = max(out.get(k, 0.0), v)
         self._cache[key] = out
+        return out
+
+    def _place_rules(self, item: RuleItem):
+        """(rule, FLOOR_KEYS name, mm) of the rules whose condition is not read here, a part's courtyard or an area (`insideCourtyard('U5')`), and
+        that ask for a larger via than the board does, where the rest of the condition leaves it open whether they bind the via ITEM"""
+        return [(q, floor_key, float(q.constraints[kind]['min'])) for q in self.rules if q.unsupported and q.severity != 'ignore'
+                for kind, floor_key in _VIA_FLOORS if ((q.constraints.get(kind) or {}).get('min') or 0.0) > self.board_min.get(BOARD_MIN_KEYS[kind], 0.0) + 1e-9
+                and self.severity_of(kind) != 'ignore' and rule_may_match(q, parse_condition_maybe(q.condition_src), item, None, None, self.copper_layers or ()) is not False]
+
+    def vias_held(self) -> Dict[str, str]:
+        """{a rule for the vias of a place (`_place_rules`): what is held of it, for the report}"""
+        out: Dict[str, List[str]] = {}
+        for q, k, v in self._place_rules(self.item_for_net(0, 'via')):
+            out.setdefault(q.name, []).append(f"{ {'via_diameter': 'a diameter', 'via_drill': 'a hole', 'annular': 'a ring'}[k] } of {v:g} mm")
+        return {n: f"every via of the run has {' and '.join(its)} at least" for n, its in out.items()}
+
+    def _via_of_a_place(self, item: RuleItem) -> Dict[str, float]:
+        """What those ask of the via ITEM. A step sizes a via before it knows where it will stand, so they hold it wherever that is"""
+        out: Dict[str, float] = {}
+        for _q, k, v in self._place_rules(item):
+            out[k] = max(out.get(k, 0.0), v)
         return out
 
     def least_via(self, net_id: int = 0, layer: Optional[str] = None) -> Dict[str, float]:
@@ -3446,20 +3478,17 @@ class DesignRules:
         hit = self._cache.get(key)
         if hit is not None:
             return hit
-        kinds = (('via_diameter', 'via_diameter'), ('hole_size', 'via_drill'), ('annular_width', 'annular'))
-        held = self._cache.get('_least_via_held')
-        if held is None:
+        declared = self._cache.get('_least_via_held')
+        if declared is None:
             from fix_kicad_drc_settings import declared_fab_floor
-            held = self._cache['_least_via_held'] = {kind: max(
-                [declared_fab_floor(self.source, BOARD_MIN_KEYS[kind]) or 0.0 if self.source else 0.0]
-                + [q.constraints[kind].get('min') or 0.0 for q in self.rules
-                   if q.unsupported and q.unsupported != 'severity ignore' and kind in q.constraints]) for kind, _k in kinds}
+            declared = self._cache['_least_via_held'] = {k: declared_fab_floor(self.source, BOARD_MIN_KEYS[kind]) or 0.0 if self.source else 0.0 for kind, k in _VIA_FLOORS}
         out: Dict[str, float] = {}
         item = self.item_for_net(net_id, 'via', layer)
-        for kind, floor_key in kinds:
-            c = self.resolve_for_copper(kind, item, None, layer)
-            v = max((c.kicad_min if c.fab_bound else c.min) or 0.0, held[kind])
-            if v > 0 and (kind != 'annular_width' or held[kind] > 0):
+        place = self._via_of_a_place(item)
+        for kind, floor_key in _VIA_FLOORS:
+            c, held = self.resolve_for_copper(kind, item, None, layer), max(declared[floor_key], place.get(floor_key, 0.0))
+            v = max((c.kicad_min if c.fab_bound else c.min) or 0.0, held)
+            if v > 0 and (kind != 'annular_width' or held > 0):
                 out[floor_key] = float(v)
         self._cache[key] = out
         return out
@@ -3729,10 +3758,12 @@ class DesignRules:
         for name, what in self.honoured_rules():
             out.append(f"{rule_label(name)}: {what}")
         ignored = {r.name for r in self.rules if r.severity == 'ignore'}
+        held = self.vias_held()
         for name, why in self.unsupported():
             out.append(f"{rule_label(name)}: NOT honoured ({why})"
                        + ('' if _KICAD_REFUSES in why else '; KiCad reports nothing by it' if name in ignored
-                          else '; KiCad will still enforce it'))
+                          else '; KiCad will still enforce it')
+                       + (f". But for its vias: {held[name]}" if name in held else ''))
         for name, kinds in self.unconsumed():
             # #1313: a length window is graded (check_drc) but not routed to.
             graded = [k for k in kinds if k in GRADED_ONLY_KINDS]
