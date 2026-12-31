@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A net that a group's lanes left no way is joined inside the bus step, the lanes in its way laid again with it (awx/route_bus.py: let_out, _shut_out, _lanes_aside).
+"""A net that a group's lanes left no way is joined inside the bus step, the lanes in its way laid again with it (awx/route_bus.py: let_out, pads_let_out, _shut_out, _lanes_aside).
 
   python3 tests/test_622_shut_out.py
 
@@ -15,6 +15,14 @@ A chip U1 with two lanes to J1, no via allowed about them; X, a pad between the 
 5. where KiCad's list of missing links is cut off, as on a board of which little is routed yet, our own check counts them;
 6. the same right after a lay that left a net of the bus open, before the group is laid again: the lane in its way goes aside, the board is clean, in its own file, its summary with it;
 7. a lay that broke a rule, or is clean, is left as it is, and nobody asked.
+
+Two lanes again, locked as a bus's process hands them on, with the ground poured on their layer: the strip of it between them is cut off, on it a ball of the ground and one of another rail, and one place for a
+small via (8 to 10 need KiCad, which fills the pour, and are skipped without it):
+
+8. the ground's ball is joined to the main body by that via, nothing moved for it; the other rail's ball, which that shuts in, is joined with it, the lane in its way laid again and both lanes locked as they
+   were. (Whoever was joined first had the one way out, and the other net shipped open.) No clearance is less than the group's;
+9. where the board grades worse for it, it stays as it was, and the record says so;
+10. where no ball is cut off its pour the plan is asked for the nets alone.
 """
 import contextlib
 import io
@@ -23,6 +31,7 @@ import os
 import shutil
 import sys
 import tempfile
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
@@ -75,6 +84,45 @@ def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None):
     finally:
         RB.board_grade, RB.route_alone = real, alone
     return laid, out, sj_new, ' '.join(said)
+
+
+def strip(td, name, worse=False, cut=True):
+    """_shut_out on the board with one exit for two rails, 'GND' of U1.4 and 'V' of U1.5: (the board as it was laid, the one it hands on, its summary, what it said, how the plan was asked). WORSE: a
+    violation in each grade after the first; CUT False: the grade names no ball cut off"""
+    lane = lambda y, net: f'\t(segment (start 5 {y}) (end 20 {y}) (width 0.2) (locked yes) (layer "F.Cu") (net "{net}") (uuid "{uuid.uuid4()}"))\n'       # noqa: E731
+    pins, dot = [('A', 0, -0.5), ('N', 0, 0), ('B', 0, 0.5)], (0.3, 0.3)
+    own = lambda more=(): [pad(i, x, y, n, dot) for i, (n, x, y) in enumerate([*pins, *more], 1)]       # noqa: E731
+    shut = lambda x0, x1, n: NO_VIAS.replace('00aa', f'00b{n}').replace('(xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)', f'(xy {x0} 9) (xy {x1} 9) (xy {x1} 11) (xy {x0} 11)')        # noqa: E731
+    pour = ('\t(zone (net "GND") (net_name "GND") (layer "F.Cu") (uuid "0e000000-0000-4000-8000-0000000000cc") (hatch edge 0.5) (connect_pads yes (clearance 0.2)) (min_thickness 0.2)\n'
+            '\t\t(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) (polygon (pts (xy 0.5 0.5) (xy 29.5 0.5) (xy 29.5 19.5) (xy 0.5 19.5))))\n')
+    # (the rail's other pads, more than the plan asks for as one net: C1)
+    parts = [part('U1', 5, 10, own([('GND', 3, 0), ('V', 13, 0)])), part('J1', 20, 10, own()), part('C1', 7, 14, [pad(i + 1, i, 0, 'V', dot) for i in range(7)]),
+             part('C2', 25, 5, [pad(1, 0, 0, 'GND'), pad(2, 0, 2, 'GND')]), pour, shut(4, 13.65, 1), shut(14.35, 21, 2), track(7, 14, 13, 14, 'V')]
+    given, laid = board(td, name + '_given', parts), board(td, name + '_laid', [*parts, lane(9.5, 'A'), lane(10.5, 'B')])
+    from protected_nets import persist_protected_nets, pro_path_for_board
+    persist_protected_nets(pro_path_for_board(laid), {'A': 'bus', 'B': 'bus'}, verbose=False)
+    js = laid[:-len('.kicad_pcb')] + '.summary.json'
+    with open(js, 'w', encoding='utf-8') as f:
+        json.dump(dict(routed=['A', 'B'], refused={}), f)
+    said, asked, real, start = [], [], RB.board_grade, RB.plan_boxed_start
+
+    def grade(*args, **k):
+        g = real(*args, **k)
+        return dict(g, drc=dict(g['drc'], n=1)) if worse and str(k.get('tag')).startswith('cut_off') else g
+
+    def plan(path, **k):
+        asked.append(sorted(k))
+        return start(path, **k)
+    RB.board_grade, RB.plan_boxed_start = grade, plan
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            g = real(given, laid, [('U1', ['J1'], ['A', 'B'])], os.path.join(td, name), log=lambda *_a: None)
+            sj = dict(buses=[dict(src='U1', dest='J1', exit=0, summary=js)], grade=g if cut else dict(g, plane_balls=dict(g['plane_balls'], cut=[])))
+            with RB._installed(RB._standing_sizes(given, sj, SIZES)[0]):
+                out, _js, new = RB._shut_out(given, laid, js, sj, [('U1', 'J1')], said.append, SIZES)
+    finally:
+        RB.board_grade, RB.plan_boxed_start = real, start
+    return laid, out, g, new, ' '.join(said), asked
 
 
 def lay(td, name, spoil=None, block=(0.5, 1.4)):
@@ -138,8 +186,35 @@ def main():
         ok('7. a lay that broke a rule is none of its business', new is sj and not clean and not asked and copper(laid) == copper(was), (asked, said))
         shut, sj['grade'] = sj['grade'], dict(sj['grade'], open=[], drc=dict(sj['grade']['drc'], n=0))
         ok('7. ...nor a clean one', RB._lanes_aside(laid, laid, laid + '.json', sj, said, SIZES) == (sj, False), shut)
+        import kicad_exact_fill as kf
+        if kf.refill_islands_ex(was)[0] is None:
+            print('skip 8 to 10: no KiCad to fill the pour with')
+        else:
+            two_rails(td, kf)
     print(f'\n{"PASS" if not FAILS else "FAIL"}: {len(FAILS)} failure(s)')
     return 1 if FAILS else 0
+
+
+def two_rails(td, kf):
+    """8 to 10"""
+    from kicad_parser import parse_kicad_pcb
+    laid, out, g, new, said, asked = strip(td, 'strip')
+    was, now, rec = copper(laid), copper(out), new.get('cut_off') or {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(out)
+        whole = max(RB._pieces(out, kf)[1]['GND'], key=lambda c: c[1])[0]
+    ok('8. (the ball is cut off its pour by the lanes, and nothing else is wrong)', g['plane_balls']['cut'] == ['U1.4 (GND)'] and RB._group_key(dict(grade=g)) == (0, 0, 0), g)
+    ok("8. the ground's ball is on the main body of its pour, by the one small via", 'U1.4' in whole and [v[2] for v in now.get('GND', ()) if len(v) == 3] == [0.25] * 2, (sorted(whole), now.get('GND'), said))
+    ok('8. ...and the ball that shut in is joined with it, the lane in its way laid again, the other as it lay', all(joined(out, n) for n in 'ABV') and now['A'] == was['A'] and now['B'] != was['B'], (now, said))
+    ok('8. ...the lanes locked as they came', all(s.locked for s in pcb.segments if pcb.nets[s.net_id].name in 'AB'), said)
+    ok('8. ...nothing nearer than the group lays it, nothing open, nobody walled in', RB._group_key(new) == (0, 0, 0) and new['grade']['plane_balls']['cut'] == [], new['grade'])
+    ok('8. ...and said', (rec.get('asked'), rec.get('joined'), rec.get('shut'), rec.get('moved'), rec.get('left')) == (['U1.4'], ['U1.4'], ['U1.5'], ['B'], {})
+       and 'U1.4 joined and with them, shut in, U1.5, 1 net(s) laid again with them (B)' in said, (rec, said))
+    laid, out, g, new, said, asked = strip(td, 'strip_worse', worse=True)
+    rec = new.get('cut_off') or {}
+    ok('9. a board that grades worse for it is not kept, and it says so', out == laid and rec.get('joined') == [] and 'grades worse' in rec['left']['U1.4'] and new['grade'] is g, (rec, said))
+    laid, out, g, new, said, asked = strip(td, 'strip_none', cut=False)
+    ok('10. with no ball cut off the plan is asked for the nets alone', out == laid and asked == [['verdict']] and 'cut_off' not in new, (asked, said))
 
 
 if __name__ == '__main__':

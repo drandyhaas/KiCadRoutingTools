@@ -25,6 +25,9 @@ What each check pins:
   8. a route left with no way takes the one in ITS way with it: B has to go below the pad, where A runs, and both are laid
      again together.
   9. where a route laid again cuts off another place, that is given a neck in turn, and the two are kept as one.
+  10. a step that names pads has the pieces of those pads joined and no other's: none asked for a pad on the main body, the
+     pocket joined for its own, though on one layer a route goes round a neck that ends in the pour; and where nothing may
+     move, by the least copper, out of the pour and into it.
 
 Needs KiCad for the refills; exits 77 (a skip, not a pass) without it.
 """
@@ -113,17 +116,19 @@ def copper(pcb, name):
                   for s in pcb.segments if pcb.nets[s.net_id].name == name)
 
 
-def run(board, nets, layers=('B.Cu',)):
+def run(board, nets, layers=('B.Cu',), pads=None):
     """the repair on `board` with the routes of `nets` movable -> (its answer, what it said)"""
     from kicad_oracle import oracle_net_ids_by_name
     from pour_cut_exchange import _seg_key, repair_cut_pieces
     from routing_config import GridRouteConfig
     pcb, log = parsed(board), []
     movable = {n: ({_seg_key(s) for s in pcb.segments if pcb.nets[s.net_id].name == n}, set()) for n in nets}
-    movable.setdefault('nobody', ({('B.Cu', (0, 0), (1, 1))}, set()))
+    if pads is None:
+        movable.setdefault('nobody', ({('B.Cu', (0, 0), (1, 1))}, set()))
     out = repair_cut_pieces(board, [('GND', (10.0, 10.0, 'B.Cu'), (10.0, 4.0, 'B.Cu'))], movable,
                             GridRouteConfig(layers=list(layers), grid_step=0.1, clearance=0.2, track_width=WIDTH, via_size=0.6, via_drill=0.3),
-                            project_from=board, net_ids_by_name=oracle_net_ids_by_name(pcb.nets), log=log.append)
+                            project_from=board, net_ids_by_name=oracle_net_ids_by_name(pcb.nets), log=log.append,
+                            **({'pads': pads} if pads else {}))
     return out, log
 
 
@@ -229,6 +234,19 @@ def main():
         left = links(board)
         check('9. a place cut off by a route laid again is joined in turn', out['repaired'] == ['GND'] and not left,
               f"open after: {left}; {log[-1:]}")
+
+        build(board)
+        main_body, _log = run(board, ('A', 'B'), pads={'G2.1'})
+        pocket, log = run(board, ('A', 'B'), pads={'G1.1'})
+        left = links(board)
+        check('10. the pads named are asked for and no others: the pocket of one is joined', main_body['asked'] == 0
+              and pocket['repaired'] == ['GND'] and not left, f"open after: {left}; asked {main_body['asked']}; {log[-1:]}")
+        build(board)
+        was = parsed(board)
+        out, log = run(board, (), ('F.Cu', 'B.Cu'), pads={'G1.1'})
+        now, mm = parsed(board), sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in out['new_segments'])
+        check('10b. ...with nothing moved, by the least copper: over a route on the other layer, out of the pour and into it', out['repaired'] == ['GND']
+              and len(out['new_vias']) == 2 and mm < 2.5 and all(copper(now, n) == copper(was, n) for n in 'AB'), f"{mm:.1f} mm, {len(out['new_vias'])} via(s); {log[-1:]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')

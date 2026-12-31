@@ -1044,6 +1044,18 @@ lanes are this run's copper). Two or three lanes go a track aside, in half a
 minute. The net itself then lies as the plan of all nets has it. A pair's
 legs stay. Kept where the board grades no worse.
 
+The balls and pins of the group's own parts on a poured net are asked too
+(`pads_let_out`), where the grade has a ball cut off its pour, by KiCad's fill:
+those the route step's plan has no place for a via of, and had one before the
+lanes. The lanes ring the piece of pour a ball was led to; what way it has left
+is narrow, stands in no plan, and is often the only one of another rail's ball
+beside it too. The route step gave it to whichever came first, and the other
+shipped open. `pour_cut_exchange` joins these pieces alone (its `pads`), by the
+least copper: with nothing moved; then, for what that leaves and for the pads it
+shuts in, with the group's lanes free to go aside. They are locked as each bus
+hands them on, unlocked for this question and locked again. No clearance is less
+than the group's. Kept where the board grades no worse.
+
 **A lay that leaves nets open or pads walled in** is asked the same way
 first (`_lanes_aside`), before the group is laid again from another start or
 at a finer size, a quarter of an hour each. A lay that broke a rule is not

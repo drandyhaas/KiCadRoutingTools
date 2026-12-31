@@ -68,6 +68,7 @@ PIECES = 4                 # pieces of a net tried in vain
 ASKS_ALL = 120             # searches for a way and plans in a box, together, for all that are asked for at a time
 ASKS = (10, 48)            # ...and for one piece: where they do not reach for the more of each net, the fewer first (most of
                            # what is joined is joined with these), and the more for those left once every net was asked
+ASKED_FOR = (8, 120)       # ways and questions for one piece that a step names by its pads
 DEARER = 4                 # (a route a way crossed in vain costs the next so many times more: only the order of the ways)
 LISTED = 499               # missing links KiCad's check lists at most
 #: what a run's config keeps by net number and a net laid again needs: handed on by name, for the board asked about is
@@ -189,15 +190,15 @@ def _stage(board_file, tmpdir, content):
     return dst
 
 
-def _links(board_file, project_from):
+def _links(board_file, project_from, between=False):
     """{net name: the links KiCad's own check finds missing} on the board, its pours refilled; None with no answer, or
-    where the list is cut off at LISTED: but for a step that asks between two of its own (KICAD_LAID_SINCE), on a board of
-    which little is routed yet. There our own check counts, and the step grades what it gets with the pours filled"""
+    where the list is cut off at LISTED: but for a step that asks between two of its own (KICAD_LAID_SINCE, `between`), on a
+    board of which little is routed yet. There our own check counts, and the step grades what it gets with the pours filled"""
     import env_knobs
     from kicad_oracle import find_kicad_cli, kicad_unconnected
     cli = find_kicad_cli()
     links = _quiet(kicad_unconnected, board_file, cli, project_from=project_from) if cli else None
-    if env_knobs.LAID_SINCE and (links is None or len(links) >= LISTED):
+    if (between or env_knobs.LAID_SINCE) and (links is None or len(links) >= LISTED):
         from improvement_gate import net_connectivity_map
         from kicad_parser import parse_kicad_pcb
         pcb = _quiet(parse_kicad_pcb, board_file)
@@ -471,7 +472,7 @@ class _Search:
         staged = _stage(board.file, board.tmpdir, text)
         if not board.lines_hold(staged, gone + new):
             return None, None
-        after, before = _links(staged, board.src), board.links
+        after, before = _links(staged, board.src, board.pads is not None), board.links
         if after is None or after[name] > before[name]:
             return None, None
         worse = sorted(n for n in after if after[n] > before[n])
@@ -500,7 +501,7 @@ class _Search:
         laid again -> (the verdict's answer, the nets laid again, the rungs of the ways found, the first way's length) with
         the board as they leave it, or None"""
         board, pcb = self.board, self.pcb
-        nid, neck = board.ids[name], name in board.poured
+        nid, neck = board.ids[name], name in board.poured or board.pads is not None
         cfg = board.thin(name) if neck else board.cfg
         # (from copper to copper. In the fill only where the rest of the net has no copper near)
         a = _ends([piece], (), cfg)
@@ -509,17 +510,24 @@ class _Search:
         b = _ends(rest, (), cfg, near_it if neck else None) or _ends(rest, islands, cfg, near_it)
         if not b:
             return None
-        gap, dearer, ways, asked = _gap(a, b), Counter(), [], []
-        if board.lines and not board.line_near(gap):
+        ends, dearer, ways, asked = [(_gap(a, b), (a, b))], Counter(), [], []
+        if board.pads is not None and islands:
+            # (the least copper: out of the fill and into it; in turn with that to the net's copper, where a route may be laid again and go round its end)
+            a, b = _ends([piece], islands, cfg), _ends(rest, islands, cfg, near_it)
+            ends = [(_gap(a, b), (a, b)), *(ends if board.movable else ())]
+        if board.lines and not board.line_near(ends[0][0]):
             return None                             # (asked before with the lines where they are)
         start = list(pcb.segments), list(pcb.vias)
         last = len(BOX_TRACKS) - 1                  # (a turn a box; from the largest on those in the way of who is left are laid again too)
         for turn in range(last + 1 + MORE if deeper else last + 1):
-            for k in range(WAYS):
-                if k == len(ways) and (not ways or ways[-1] and ways[-1].crosses):
-                    # (another way, where the last one crosses a route: none is cheaper than one that crosses none)
-                    ways.append(self.another(nid, gap, (a, b), cfg, dearer, ways, neck))
-                if k >= len(ways) or ways[k] is None:
+            for k in range(WAYS if board.pads is None else ASKED_FOR[0]):
+                while k == len(ways) and ends:
+                    # (another way, where the last one with these ends crosses a route: none is cheaper than one that crosses none)
+                    it, *ends = ends
+                    one = self.another(nid, *it, cfg, dearer, ways, neck)
+                    ways += [one] if one else []
+                    ends += [it] if one and one.crosses else []
+                if k >= len(ways):
                     break
                 way = ways[k]
                 if way.nets is None:
@@ -656,8 +664,8 @@ class _Search:
 class _Board:
     """THE BOARD FILE BEING REPAIRED, parsed, with the run's config bound to it and KiCad's list of the links on it"""
 
-    def __init__(self, board_file, src, config, classes, maps, movable, asked, log):
-        self.file, self.src, self.config, self.classes, self.maps = board_file, src, config, classes, maps or {}
+    def __init__(self, board_file, src, config, classes, maps, movable, asked, log, pads=None):
+        self.file, self.src, self.config, self.classes, self.maps, self.pads = board_file, src, config, classes, maps or {}, pads
         self.movable, self.asked, self.log = {n: (set(sv[0]), set(sv[1])) for n, sv in movable.items()}, asked, log
         self.tmpdir, self.links = tempfile.mkdtemp(prefix='cutpiece_'), None
         self.lines, self.give = {}, False           # (sensing lines that may move: give_lines)
@@ -811,11 +819,13 @@ class _Board:
 
 
 def repair_cut_pieces(board_file, links, movable, config, project_from=None, net_clearances_by_name=None,
-                      net_widths_by_name=None, net_ids_by_name=None, log=print) -> dict:
+                      net_widths_by_name=None, net_ids_by_name=None, log=print, pads=None) -> dict:
     """The module's transaction for each net among `links` (the links KiCad finds missing, [(net name, ..), ...]), the
     one with the fewest first -> {'repaired': [net names, one a piece joined], 'whole': [those with no link left],
     'tried': plans in a box made, 'asked': searches and plans, 'time': s, 'new_segments', 'new_vias', 'removed_segments',
-    'removed_vias'}. `movable` is movable_copper's map, `config` the run's (never mutated)."""
+    'removed_vias'}. `movable` is movable_copper's map, `config` the run's (never mutated). `pads` {'REF.PAD'}: the pieces
+    they stand on alone, whatever else of their nets lies apart -- for a step that asks between two of its own, little routed
+    yet: each by the way found for it, one net's as another's, and by as many ways as its questions reach."""
     from net_rescue import _note_rungs
     from progress_stages import doing
     t0 = time.time()
@@ -826,8 +836,8 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
         return out
     try:
         board = _Board(board_file, project_from or board_file, config, net_clearances_by_name, net_widths_by_name, movable,
-                       names, log)
-        board.links = _links(board_file, board.src)
+                       names, log, pads)
+        board.links = _links(board_file, board.src, pads is not None)
         if board.links is None:
             log('  Cut-piece repair: KiCad gave no list of the missing links -- nothing asked')
             return out
@@ -837,6 +847,10 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
         def turns():
             """(questions, net) for each net asked for; then for those still open with the sensing lines the step laid let go: they stand as long as they are in nobody's only way"""
             nonlocal most
+            if pads is not None:
+                most = PIECES * ASKED_FOR[1]
+                yield from [(ASKED_FOR[1], n) for n in todo]
+                return
             order = lambda nets: [(a, n) for a in (ASKS if len(nets) * ASKS[-1] > ASKS_ALL else ASKS[-1:]) for n in nets]      # noqa: E731
             yield from order(todo)
             left = [n for n in todo if board.links[n]]
@@ -847,7 +861,8 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
         for asks, name in turns():
             while board.links[name] and sum(q >= asks for q in vain[name].values()) < PIECES and out['asked'] < most:
                 pieces, islands = board.pieces(name)
-                piece = next((c for c in pieces[1:] if vain[name].get(_pads_key(c), 0) < asks), None)
+                piece = next((c for c in pieces[1:] if vain[name].get(_pads_key(c), 0) < asks
+                              and (pads is None or any(f'{p.component_ref}.{p.pad_number}' in pads for p in c['pads']))), None)
                 if piece is None:
                     break
                 at = f"{piece['pads'][0].component_ref}.{piece['pads'][0].pad_number}"
@@ -857,8 +872,8 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
                 out['tried'] += search.plans
                 out['asked'] += search.asked
                 if got is None:
-                    vain[name][_pads_key(piece)] = asks if search.short else ASKS[-1]
-                    if vain[name][_pads_key(piece)] == ASKS[-1] and (search.ways or not board.give):          # (named the first time)
+                    vain[name][_pads_key(piece)] = asks if search.short or pads is not None else ASKS[-1]
+                    if vain[name][_pads_key(piece)] >= ASKS[-1] and (search.ways or not board.give):          # (named the first time)
                         log(f"  Cut-piece repair: {name}'s piece at {at} not joined: no way round which every route comes back "
                             f"({search.ways} asked for{', one more too long to ask for' if search.large else ''})")
                     continue
@@ -879,6 +894,9 @@ def repair_cut_pieces(board_file, links, movable, config, project_from=None, net
                     o.net_id = (net_ids_by_name or {}).get(pcb.nets[o.net_id].name, o.net_id)
                 _take_over(out, gone, new)
                 out['repaired'].append(name)
+                if pads and name not in board.poured:
+                    # (a net without a pour has no main body to reach, and lies in many pieces still: one join a pad)
+                    pads = pads - {f'{p.component_ref}.{p.pad_number}' for p in piece['pads']}
                 board.read()
                 board.links = after
             if name in out['repaired'] and name not in out['whole'] and not board.links[name]:
