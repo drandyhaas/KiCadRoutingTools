@@ -5379,8 +5379,8 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
 
 def plane_grade(pcb, board, routed, log=print):
     """(more routing layers than two) the POURS the bus crossed: on each routing layer other than F.Cu and B.Cu that
-    carries a pour, its nets' unconnected islands (kicad_exact_fill.exact_unconnected: the board refilled by KiCad, an
-    island a link) on the board as it came and as routed -- a lane across a plane can cut it in two, and no other check
+    carries a pour, its nets' unconnected islands (kicad_exact_fill.exact_unconnected's links, counted without the
+    places they start and end at: the board refilled by KiCad, an island a link) on the board as it came and as routed -- a lane across a plane can cut it in two, and no other check
     of the step's sees a pour. {layers, nets, in, out, split} (in / out None where KiCad's python is not to be had); None
     when the bus crosses no pour"""
     import route_layers
@@ -5389,13 +5389,20 @@ def plane_grade(pcb, board, routed, log=print):
     if not pour:
         return None
     nets_ = sorted({pcb.nets[z.net_id].name for z in pcb.zones if z.net_id and z.layer in pour and z.net_id in pcb.nets})
-    from kicad_exact_fill import exact_unconnected
+    from kicad_exact_fill import exact_clusters, refill_islands
+    from kicad_parser import board_key, kept, parse_kicad_pcb
 
     def links(path):
         with contextlib.redirect_stdout(io.StringIO()):
-            r = exact_unconnected(path, nets_)
-        return None if r is None else collections.Counter(l_[0] for l_ in r if l_[0] in set(nets_))
-    a, b = links(board), links(routed)
+            fill = refill_islands(path)
+            if fill is None:
+                return None
+            on = parse_kicad_pcb(path)
+            pieces = {n.name: exact_clusters(on, i, [(L, p) for (nm, L), ps in fill.items() if nm == n.name for p in ps])
+                      for i, n in on.nets.items() if n.name in nets_}
+        return collections.Counter({nm: sum(bool(c['copper_points']) for c in cl[1:]) for nm, cl in pieces.items()})
+    # (the board as it came is the same for every bus of a group: asked once a run)
+    a, b = kept(lambda: ('pour links', board_key(board), nets_), lambda: links(board), good=lambda n: n is not None), links(routed)
     out = dict(layers=sorted(pour), nets=nets_, **{'in': None if a is None else sum(a.values()),
                                                      'out': None if b is None else sum(b.values())})
     if a is None or b is None:
