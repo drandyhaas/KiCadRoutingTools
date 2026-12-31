@@ -119,7 +119,7 @@ def main():
               f"tap end y={end_y}, {shifted} change(s)")
 
         print("3. control: the joint is already a counted soft joint in the input")
-        stub = (24.0, 9.95, 26.4, 9.95, W, 'A')
+        stub = (24.05, 9.95, 26.4, 9.95, W, 'A')            # (beside the tap, not on its centre line: that would be a tee)
         src = os.path.join(tmp, 'soft_input.kicad_pcb')
         board(src, [stub, TAP, FOREIGN])
         before = [x for x in run_drc(src, clearance=0.1, quiet=True, print_summary=False)
