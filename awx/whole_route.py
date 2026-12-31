@@ -2940,12 +2940,13 @@ def joint_sync_(env, r, solve, say):
     # (on the bench its plan is laid on: its via ends relayed onto the plan's layers -- relayed, as the round does)
     quiet = lambda *a_: None                                     # noqa: E731
     genv0 = dict(genv)
-    # (...IN THE STANDING ORDER: round the own plans of the buses that stand against this one. Each laid out as if alone,
-    # two buses that go round one corner of the array they share were drawn on one another from there on, lane on lane:
-    # the coupled solve paid for a change of layer where there was room beside)
-    joint_own_plans(genv0, rd, peers, say)
     relayed(os.path.dirname(os.path.abspath(solve)), genv0['BENCH'], json.load(open(solve)), genv0, quiet,
             name='joint_solo_layers')
+    # (...IN THE STANDING ORDER: round the own plans of the buses that stand against this one. Each laid out as if alone,
+    # two buses that go round one corner of the array they share were drawn on one another from there on, lane on lane:
+    # the coupled solve paid for a change of layer where there was room beside. Waited for LAST, all done that reads none
+    # of theirs: the buses lay out one after another here, and what each does in its turn, every one after it waits for)
+    joint_own_plans(genv0, rd, peers, say)
     if run(['whole_geo.py', solve, g0], genv0, log_path=os.path.join(gd, 'g0.log'))[0] == 0 and \
             run(['whole_polish.py', g0, p0], genv0, log_path=os.path.join(gd, 'p0.log'))[0] == 0:
         joint_publish(genv0, p0, f'round {r} own plan')
