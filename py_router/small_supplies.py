@@ -195,7 +195,7 @@ class _Stands:
     def _part(self, ref):
         """what is the same on every net of part REF"""
         from types import SimpleNamespace
-        from crystals_and_antennas import a_coax_socket, an_antenna, called_a_clock
+        from crystals_and_antennas import a_coax_socket, an_antenna
         from list_nets import copper_pads
         from placement.groups import is_decoupling_cap
         from placement.roles import pin_function_name
@@ -212,7 +212,7 @@ class _Stands:
             self.parts[ref] = SimpleNamespace(
                 pads=pads, on=on, words=words, fuse=fuse, tie=tie, jumper=_JUMPER.match(ref) or 'jumper' in words.lower(),
                 beside=role == 'test point' or is_decoupling_cap(fp, ref) or r is not None and r > PULL_OHMS or tie,
-                signal=r is None or r > LINK_OHMS or role == 'led' or role == 'crystal' and called_a_clock(ref, fp) or an_antenna(ref, fp)
+                signal=r is None or r > LINK_OHMS or role in ('led', 'crystal') or an_antenna(ref, fp)
                 or len(self.nets_of[ref]) < 3 and a_coax_socket(ref, fp),
                 kinds={pin_function_name(p).rstrip('0123456789') for p in fp.pads} - {''}, through={p.net_id for q in through for p in q})
             it = self.parts[ref]
@@ -235,8 +235,7 @@ class _Stands:
             return 'battery' if pin_function_name(here[0]) in ('+', '-') else 'bridge', far, here
         if len(far) <= 2 and (_BATTERY[0].match(ref) or _BATTERY[1].search(words)):
             return 'battery', far, here
-        # (an X that nothing calls a crystal is a terminal, as the standard of references has it)
-        if not jumper and (role in self.plugs or role == 'crystal' or role == 'unknown' and (_PLUG.match(ref) or len(far) == 1 and far <= self.ground)):
+        if not jumper and (role in self.plugs or role == 'unknown' and (_PLUG.match(ref) or len(far) == 1 and far <= self.ground)):
             return 'link' if len(far) == 1 and i not in self.ground and not far <= self.ground else 'plug', far, here
         if len(far) > 1 and (_RELAY[0].match(ref) or _RELAY[1].search(words)):
             return 'relay', far, here

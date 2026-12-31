@@ -10111,10 +10111,10 @@ def _edge_rule_parts(pcb_data) -> Tuple[List[str], List[str]]:
             conn.append(r)
         elif (name is None and _prefix(r) in CONN_PREFIX_MED
               and non_aperture_pads(fp)):
-            # The prefix is convention only, and `X` names crystals too: a
-            # footprint name that says what else the part is outranks it.
+            # The prefix is convention only, and `X` names crystals too: what
+            # else the part itself says it is outranks it.
             role = infer_role(fp, r, None)
-            if (role['source'] != 'footprint'
+            if (role['source'] not in ('footprint', 'part')
                     or role['role'] in _CONNECTOR_FP_ROLES):
                 conn.append(r)
     return claim, conn

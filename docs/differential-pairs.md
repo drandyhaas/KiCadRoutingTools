@@ -74,7 +74,7 @@ A `+` and a `-` are how the poles of a supply are called as well. Laid as a pair
 - a capacitor lies across the two and only one other part stands on them: a chip's own capacitor, of a charge pump for instance,
 - a resistor of an ohm and less joins the two: they are the two sides of one that a [current is measured by](current-sense-lines.md) (`IN+` and `IN-` of a supply),
 - their pins hold a level each: `VRP` / `VRN`, by which a bank of an FPGA calibrates its outputs, and `FBP` / `FBN`, by which a converter senses its own,
-- they are the two ends of a crystal.
+- they are the two ends of a crystal. (A terminal called `X1` is none: [what tells one](crystals-and-antennas.md).)
 
 Each is named with its reason, by the lister, the pair step, the autorouter, and in the line below the list of the plugin's Differential tab. Its nets are routed as single lines, as wide as their class or their role asks. To have two such nets laid as a pair after all, name them (`--nets BAT+ BAT-`; a pattern such as `*` does not do), or put the board's pairs on record.
 

@@ -52,11 +52,16 @@ _SHARED_PACKAGE_ROLES = ('npn/pnp transistor', 'regulator')
 #: whose pins are named these is a transistor whatever its package says.
 _TRANSISTOR_PINS = frozenset({'B', 'C', 'E', 'G', 'D', 'S'})
 
-#: role by reference prefix, used only when nothing stronger fired.
+#: role by reference prefix, used only when nothing stronger fired. `X` is a
+#: terminal, a plug or a socket by the standards of references (IEC 81346,
+#: IEEE 315). It names a crystal by habit as well, and `infer_role` reads one
+#: where something says so (`crystals_and_antennas.called_a_clock`, the
+#: router's own test): a word or a frequency in its footprint's name or its
+#: value, an oscillator's pins, a crystal's lines.
 _ROLE_PREFIX = {
     'C': 'capacitor', 'R': 'resistor', 'L': 'inductor', 'D': 'diode',
     'Q': 'transistor', 'U': 'integrated circuit', 'Y': 'crystal',
-    'X': 'crystal', 'J': 'connector', 'SW': 'switch', 'FB': 'ferrite bead',
+    'X': 'connector', 'J': 'connector', 'SW': 'switch', 'FB': 'ferrite bead',
     'TP': 'test point', 'FID': 'fiducial', 'LED': 'led',
 }
 
@@ -189,6 +194,11 @@ def infer_role(fp, ref: str, cls_name: Optional[str]) -> Dict[str, object]:
     if is_mount_hole_name(name):
         return {'role': 'mounting hole', 'source': 'footprint',
                 'evidence': ["footprint item name says 'MountingHole'"]}
+    if pref == 'X':
+        from crystals_and_antennas import called_a_clock
+        why = called_a_clock(ref, fp)
+        if why:
+            return {'role': 'crystal', 'source': 'part', 'evidence': [why]}
     if pref in _ROLE_PREFIX:
         ev = [f'reference prefix {pref!r} (convention only)']
         if value:

@@ -1167,8 +1167,9 @@ The board fact behind the edge rules (`edge_connector`, and the advisory
 `pins_to_edge`) is a part that classifies as an edge receptacle or actuator,
 or a **connector-family part** (#1610): class `connector_affinity`, or a part
 with pads and a connector reference (`J`, `P`, `X`, `CN`) that `part_class`
-leaves without a class, unless its footprint name says it is something else
-(an `X` crystal). A connector-family part makes no edge claim, and a pile's
+leaves without a class, unless the part itself says it is something else (an
+`X` that is [a crystal](crystals-and-antennas.md) by its name, its value, its
+pins or its lines). A connector-family part makes no edge claim, and a pile's
 staging pose gives it none, but whether a right-angle cable connector or a
 jack named only by its part number needs an edge is a design fact the board
 file does not carry. So the roster owes `edge_connector` for it and names

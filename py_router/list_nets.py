@@ -1343,11 +1343,12 @@ def _is_two_terminal_resonator_pair(pcb_data, name2net, pos_name, neg_name):
     """True if both nets land on a single crystal/oscillator footprint - a
     2-terminal resonator, not a real differential signal (issue #145).
 
-    Identified as a footprint that BOTH nets connect to and that is crystal-like
-    either by name (crystal/xtal/resonator/oscillator) or by a Y*/X* reference,
-    with a small pad count (<=4, allowing a case-ground crystal). A real diff
-    pair never shares a single small crystal-like part."""
-    import re
+    Identified as a footprint that BOTH nets connect to and that something calls
+    a crystal (crystals_and_antennas.called_a_clock: a word, a frequency, a
+    reference Y, but not an X alone, which is a terminal's as well), with a small
+    pad count (<=4, allowing a case-ground crystal). A real diff pair never
+    shares a single small crystal-like part."""
+    from crystals_and_antennas import called_a_clock
 
     def refs_of(net_name):
         net = name2net.get(net_name)
@@ -1357,10 +1358,7 @@ def _is_two_terminal_resonator_pair(pcb_data, name2net, pos_name, neg_name):
         fp = pcb_data.footprints.get(ref)
         if not fp or len(fp.pads) > 4:
             continue
-        fp_name = (fp.footprint_name or '').lower()
-        name_xtal = any(k in fp_name for k in ('crystal', 'xtal', 'resonator', 'oscillator'))
-        ref_xtal = bool(re.match(r'^[XY]\d', ref))
-        if name_xtal or ref_xtal:
+        if called_a_clock(ref, fp):
             return True
     return False
 

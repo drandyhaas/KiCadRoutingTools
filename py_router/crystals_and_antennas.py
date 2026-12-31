@@ -6,6 +6,10 @@ or in its value; or a reference that begins with Y; or a frequency for a value. 
 three signal lines (an oscillator). Over 618 boards 456 parts pass both, and of 268 boards whose nets speak of a crystal two are missed. The word alone takes a bead of
 "600R@100MHz", the circuit alone a filter.
 
+AN X IS A TERMINAL, A PLUG OR A SOCKET by the standards of references, and a crystal by habit: one only where such a word says so, or the names of its pins or of its lines
+(called_a_clock). Of 50 parts called X on 650 boards whose package is no crystal's by its name 33 are connectors. Of the 17 others a word or a frequency gives 14 away, their pins two
+(V+, GND, OUT and EN) and its lines one (XTA and XTB). The 26 such parts called Y are all crystals or oscillators.
+
 ITS LINES are the nets from its pads to the chip, and those behind a part in series with one (the resistor in front of XOUT).
 
 A RADIO LINE begins or ends at an antenna (a reference AE or ANT, the word in its name), at a coaxial connector (U.FL, SMA, MMCX, BNC ..) or at a chip's pin that is called one
@@ -41,6 +45,10 @@ Y_REF, MAY_REF = re.compile(r'(?:Y|XTAL|XT|XO|TCXO|OSC)_?\d', re.I), re.compile(
 _SUPPLY_PIN = re.compile(r'V(?:CC|DD|IN|S)?(?:_\d+)?$|V\+|SUPPLY', re.I)
 #: ... and one that switches it on or tunes it: no line of the clock
 _CONTROL_PIN = re.compile(r'EN|OE|E/?D|INH|ST(?:BY|ANDBY)?(?:_|$)|~|TRI|V?C(?:ON|TRL|TUNE)|NC|N\.C', re.I)
+#: ... the one its clock comes out at
+_CLOCK_PIN = re.compile(r'(?:F_?)?OUT(?:PUT)?[_+\-PN]*\d?|CLK\w*', re.I)
+#: A crystal's line by its name, the net's or that of the chip's pin, which KiCad calls a net after: XTAL1, XTA, XI, XOUT32, OSC_IN, OSC32_OUT, HSE
+_CLOCK_LINE = re.compile(r'(?<![a-z0-9])(?:xtal[a-z0-9]*|xt[abio]\d?|x(?:i|o|in|out)\d*|x[cl][12]|osc(?:i|o|in|out)?\d*|[hl]se)(?![a-z0-9])', re.I)
 
 
 def copper_pads(fp):
@@ -65,6 +73,25 @@ def called_a_clock(ref, fp):
         return f'its reference is {ref}'
     if MAY_REF.match(ref) and '@' not in value and (HERTZ.search(value) or ref[0] in 'XxQq' and SHORT_HERTZ.fullmatch(value)):
         return f'its value {value} is a frequency'
+    return _a_clock_by_its_pads(fp) if re.match(r'X_?\d', ref, re.I) else ''
+
+
+def _a_clock_by_its_pads(fp):
+    """what the names at the pads of FP, a part called X, say of it: an oscillator's pins and no other, or the two lines of a crystal. In words, or ''"""
+    from net_queries import is_ground_net_name
+    from placement.roles import _copper_pads, pin_function_name
+
+    def ground(name):
+        return is_ground_net_name(name) or name.split('/')[-1].upper().startswith('VSS')
+    pads = _copper_pads(fp)
+    pins = {re.sub(r'[~{}]', '', pin_function_name(p)) for p in pads} - {''}
+    left = {n for n in pins if not ground(n) and not _CONTROL_PIN.match(n)}
+    feeds = {n for n in left if _SUPPLY_PIN.match(n)}
+    if feeds and left - feeds and all(_CLOCK_PIN.fullmatch(n) for n in left - feeds):
+        return f"its pins are an oscillator's, {', '.join(sorted(pins))}"
+    lines = {n for p in pads for n in (getattr(p, 'net_name', ''),) if n and not ground(n) and not n.startswith('unconnected-')}
+    if len(lines) == 2 and all(_CLOCK_LINE.search(n) for n in lines):
+        return f"its lines are a crystal's, {' and '.join(sorted(lines))}"
     return ''
 
 
@@ -528,7 +555,7 @@ def _holds_a_field(ref, fp):
     role, name = infer_role(fp, ref, None)['role'], (fp.footprint_name or '').replace('_', ' ')
     if role == 'inductor' and len(copper_pads(fp)) <= 4 and '@' not in (fp.value or ''):
         return 'coil'
-    if role in ('ferrite bead', 'capacitor', 'resistor', 'connector', 'test point', 'switch') or len(copper_pads(fp)) < 2:
+    if role in ('ferrite bead', 'capacitor', 'resistor', 'test point', 'switch') or len(copper_pads(fp)) < 2:
         return ''
     said = _FILTER.search(name) or _FILTER.search(fp.value or '')
     return said.group(0).lower() if said and (_FILTER_REF.match(_plain_ref(ref)) or re.match(r'(?:L|U|F|X|Y|E)_?\d', _plain_ref(ref))) else ''
