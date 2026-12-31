@@ -6,7 +6,8 @@ Two places wrote out every cell of every disc and rectangle round a supply's cop
 cells one net blocks (obstacle_cache), of which one in five was left.
 
 1. plan_together.under_disc, the cells under a disc round each cell of a way, are those written out: ways at random, straight and staired, over the layers' and
-   the board's rims, discs of 1 to 25 cells, an empty way
+   the board's rims, discs of 1 to 25 cells, an empty way; and asked of a way's pieces one by one, as the plan asks of a wide net's legs, they are together
+   those of the whole
 2. ...for a way of 12,000 cells and a disc of 60 cells' reach in less than 0.3 GB, where the cells written out are 135 million
 3. routing_utils.columns_of and cells_of are each other's inverse, joined_columns leaves of several stamps' columns each cell once, in as few columns as there are,
    whatever order they come in, and so does obstacle_cache._Columns of the stamps it is handed one after the other, however often it joins them on the way
@@ -72,7 +73,7 @@ def peak(fn):
 
 
 def main():
-    r, other = random.Random(5), []
+    r, other, apart = random.Random(5), [], []
     for _ in range(300):
         W, H, layers = r.randrange(20, 90), r.randrange(20, 90), r.randrange(1, 5)
         rows, cols = way(r, r.randrange(1, 120), W, H, layers)
@@ -80,7 +81,11 @@ def main():
         got = under_disc(rows, cols, disc, W, H)
         if got.tolist() != written_out(rows, cols, disc, W, H) or got.dtype != np.int64:
             other.append((W, H, layers, len(rows), len(disc)))
+        k = r.randrange(len(rows) + 1)
+        if set(got.tolist()) != {c for its in (slice(k), slice(k, None)) for c in under_disc(rows[its], cols[its], disc, W, H).tolist()}:
+            apart.append((W, H, layers, len(rows), k))
     check('1. the cells under the discs of 300 ways are those written out', not other, other[:3])
+    check('   ...and those of each way in two pieces', not apart, apart[:3])
     check('   of no way, none', len(under_disc(np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), disc_of(3), 9, 9)) == 0)
     rows, cols = way(r, 12000, 4000, 3000, 6)
     gb = peak(lambda: under_disc(rows, cols, disc_of(60), 4000, 3000))

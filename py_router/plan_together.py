@@ -1387,16 +1387,22 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     turn(starts[0])
 
     def room_of(s, path):
-        """the room the way `path` of the wide net of `s` takes at its width: (its cells, the places of vias in it) -- none round
-        its own vias, which have theirs"""
-        P = np.asarray([u for leg in _legs(path) for k, u in enumerate(leg)
-                        if not any(0 <= m < len(leg) and leg[m] != u and (leg[m] - u) % N == 0 for m in (k - 1, k + 1))], dtype=np.int64)
+        """the room the way `path` of the wide net of `s` takes at its width: {a leg of it: (its cells, the places of vias in it)} -- none
+        round its own vias, which have theirs. A leg that stood in it before has the room it had"""
+        had, out = s.get('room') or {}, {}
         at_its_width, vias = AT[LV[s['nid']]].rings[wide[s['nid']]]
-        return under_disc(P // W, P % W, at_its_width, W, H), under_disc(P % N // W, P % W, vias, W, H)
+        for leg in map(tuple, _legs(path)):
+            if leg not in had:
+                P = np.asarray([u for k, u in enumerate(leg)
+                                if not any(0 <= m < len(leg) and leg[m] != u and (leg[m] - u) % N == 0 for m in (k - 1, k + 1))], dtype=np.int64)
+                had[leg] = under_disc(P // W, P % W, at_its_width, W, H), under_disc(P % N // W, P % W, vias, W, H)
+            out[leg] = had[leg]
+        return out
 
     def hold_room(room, sign):
-        ROOM.add(room[0], sign)
-        VROOM.add(room[1], sign)
+        for cells, places in room.values():
+            ROOM.add(cells, sign)
+            VROOM.add(places, sign)
 
     # THE KEEP-OUTS THAT BIND SOME NETS AND NOT OTHERS (the module's text) are closed to a net for the time its route
     # is searched, by the call the router's own search makes (net_keepouts.stamp). The cells of all that stand for it are put
