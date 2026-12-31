@@ -14,6 +14,8 @@ import os
 import shutil
 import sys
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, '..', 'py_router')))
@@ -66,21 +68,24 @@ def seg_d(p, a, b):
     return math.hypot(ax + t * (bx - ax) - p[0], ay + t * (by - ay) - p[1])
 
 
+FOREIGN = {}                 # (foreign_d) {(layer, net): every other net's copper on that layer, a row each: its middle line's ends and what it reaches past them}
+
+
 def foreign_d(q, layer, nid):
-    """clearance from point q on `layer` to the nearest copper of another net (tracks, vias, pads)"""
-    best = 9e9
-    for s in pcb.segments:
-        if s.net_id == nid or s.layer != layer:
-            continue
-        best = min(best, seg_d(q, (s.start_x, s.start_y), (s.end_x, s.end_y)) - s.width / 2)
-    for v in pcb.vias:
-        if v.net_id != nid:
-            best = min(best, math.hypot(v.x - q[0], v.y - q[1]) - v.size / 2)
-    for fp in pcb.footprints.values():
-        for p in fp.pads:
-            if p.net_id != nid and (layer in p.layers or '*.Cu' in p.layers or (p.drill or 0) > 0):
-                best = min(best, math.hypot(p.global_x - q[0], p.global_y - q[1]) - max(p.size_x, p.size_y) / 2)
-    return best
+    """clearance from point q on `layer` to the nearest copper of another net (tracks, vias, pads). (All of it asked at once, and what stands within a hair of
+    the nearest by the distance itself: a run-out asks ten thousand places)"""
+    if (layer, nid) not in FOREIGN:
+        FOREIGN[layer, nid] = np.array(
+            [(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2) for s in pcb.segments if s.net_id != nid and s.layer == layer]
+            + [(v.x, v.y, v.x, v.y, v.size / 2) for v in pcb.vias if v.net_id != nid]
+            + [(p.global_x, p.global_y, p.global_x, p.global_y, max(p.size_x, p.size_y) / 2) for fp in pcb.footprints.values() for p in fp.pads
+               if p.net_id != nid and (layer in p.layers or '*.Cu' in p.layers or (p.drill or 0) > 0)], float).reshape(-1, 5)
+    its = FOREIGN[layer, nid]
+    ax, ay, bx, by, r = its.T
+    dx, dy = bx - ax, by - ay
+    t = np.clip(((q[0] - ax) * dx + (q[1] - ay) * dy) / np.maximum(dx * dx + dy * dy, 1e-30), 0.0, 1.0)
+    d = np.hypot(ax + t * dx - q[0], ay + t * dy - q[1]) - r
+    return min([seg_d(q, (x0, y0), (x1, y1)) - r_ for x0, y0, x1, y1, r_ in its[d <= d.min(initial=9e9) + 1e-6].tolist()], default=9e9)
 
 
 def clears(m, nid):

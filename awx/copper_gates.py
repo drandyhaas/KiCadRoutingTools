@@ -36,7 +36,7 @@ class Gates:
         import numpy as np
         P = np.array(pts, dtype=float)
         for poly_, holes_, lays_, _bb in self.keepouts:
-            if (layer is None or layer in lays_) and float(self._dist(P, poly_, holes_).min()) < reach:
+            if (layer is None or layer in lays_) and float(self._dist(P, poly_, holes_, reach).min()) < reach:
                 return False
         return True
 
