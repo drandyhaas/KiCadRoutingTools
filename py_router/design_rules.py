@@ -1688,6 +1688,12 @@ def _eval(node, a: RuleItem, b: Optional[RuleItem], layer: Optional[str],
         return _eval(node[1], a, b, layer, ctx) and _eval(node[2], a, b, layer, ctx)
     if op == 'not':
         return not _eval(node[1], a, b, layer, ctx)
+    if op == 'named':
+        # an `||` of `X.NetName == 'lit'` terms, or an `&&` of `!=` ones
+        # (kicad_dru.name_terms_joined)
+        it = _item(node[1], a, b)
+        return it is not None and node[2] == (it.net_name.lower() in node[3] or any(
+            netname_matches(it.net_name, w) for w in node[4]))
     if op == 'coupled':
         return _is_coupled(a, b, ctx)
     if op == 'cmp':
