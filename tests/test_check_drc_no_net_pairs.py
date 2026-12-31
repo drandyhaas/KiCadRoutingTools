@@ -5,7 +5,7 @@
 
 The pad-to-pad pass skipped a pair of one net, as two pads of a net may touch, and net 0 counted as one net. For KiCad net 0
 is no net: two such pads too close are a clearance error. On the 404 corpus boards this finds 32 pairs on 3 boards
-(openmux_potentio 24, urchin 4, urchin_kb 4), every one of them in kicad-cli's list and none extra.
+(24, 4 and 4 on three boards), every one of them in kicad-cli's list and none extra.
 
 Those pairs are copper the board came with. With --baseline, a pad-pad row whose two parts stand exactly as they do on the
 baseline board is accepted (`inherited-pad-pad`), as the other rows a board came with are; a pair that a moved part has

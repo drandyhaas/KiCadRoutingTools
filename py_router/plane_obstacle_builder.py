@@ -792,7 +792,7 @@ def _block_columns(obstacles, columns, layer_idx=None):
 # functions of static geometry, so eviction is always safe -- an evicted key
 # recomputes in milliseconds with the scanline/banded kernels. Before the
 # cap, the clip-window-keyed cutout cache grew one entry set per distinct tap
-# window for the whole run (crkbd: 172+ entries and climbing).
+# window for the whole run (one board: 172+ entries and climbing).
 _EDGE_CACHE_MAX = 64           # the edge's columns (a few kilobytes each)
 _CUTOUT_CACHE_MAX = 512        # small per-cutout window entries
 _CUTOUT_CACHE_MAX_BYTES = 128 * 1024 * 1024
