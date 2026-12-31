@@ -1741,16 +1741,47 @@ def firm_known(path, add=()):
 WALL_RETRIES = 3            # (relay_ends) a relay that walls a ball: its run kept as laid and the relay asked again, so often
 
 
+RELAID = {}         # (relay_ends) {all a relay read: (the bench it made, that bench's files, what it said)}
+
+
+def bench_files(bench):
+    """{extension: its content's hash} of the files of a bench: the board, what stands beside it, its plan"""
+    if PYR not in sys.path:
+        sys.path.insert(0, PYR)
+    from copy_board import SIBLING_EXTS
+    stem = os.path.splitext(bench)[0]
+    return {e: file_sig(stem + e) for e in ('.kicad_pcb', *SIBLING_EXTS, '.plan.json') if os.path.isfile(stem + e)}
+
+
 def relay_ends(d, bench, J, say, name='fo_layers', env=None):
     """(more routing layers than two) the bench with every via end on the layer the round's solve chose for it
     (J['layers'], each lane's first and last run; a pair's every leg) -- relayer.py moving each stub's run from its via
     out, where it stands on another -- written as d/fo_layers.kicad_pcb; `bench` itself when none moves. `env`: where
-    a layer banned for walling a ball in is named for the re-solves (VBAN_WALLS)"""
+    a layer banned for walling a ball in is named for the re-solves (VBAN_WALLS).
+
+    THE SAME BENCH IS MADE ONCE (RELAID). A bus relays its own plan for the others to couple with, the coupled one, and its round's, and a loop each
+    re-solve's: of 83 buses each had two alike, and whether a run moved walls a ball in, asked of every ball near the lanes, is most of the work. One
+    that walled none in is the next one's too, to the byte, and what it said is said again"""
     import pairs as _pairs
     sc_ = os.path.splitext(bench)[0] + '.plan.json'
     if not os.path.isfile(sc_):
         say(f"  (no plan sidecar beside {os.path.basename(bench)}: the via ends stay as laid)")
         return bench
+    import rules as _rules
+    out, said, tell, walled = os.path.join(d, name + '.kicad_pcb'), [], say, False
+    asked = repr((bench_files(bench), sorted(J['layers'].items()), J.get('dcut') is not None and (J['dcut'], sorted(J['launch'])),
+                  (env or {}).get('WALLS_STAND'), _rules.active()))
+    made, files, words = RELAID.get(asked, ('', None, ()))
+    if made and bench_files(made) == files:
+        for e in files if made != out else ():
+            shutil.copyfile(os.path.splitext(made)[0] + e, os.path.splitext(out)[0] + e)
+        for w in words:
+            say(w)
+        return out
+
+    def say(s):
+        said.append(s)
+        tell(s)
     sc = json.load(open(sc_))
     nets = list(sc.get('ends', {}))
     legs = {b_: list(pr_) for b_, pr_ in _pairs.pair_names(nets).items()}
@@ -1775,7 +1806,6 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
     if not moves and not stays:
         return bench
     import relayer
-    out = os.path.join(d, name + '.kicad_pcb')
     moved, left = relayer.relayer(bench, out, moves, log=lambda s: say('  ' + s), stays=stays)
     if left:
         say(f"  the plan's layers for {', '.join(sorted(set(left)))} could not be laid: their stubs run to no via")
@@ -1817,6 +1847,7 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
                 pads=True).items() if k_ not in stand_}
             if not walls_:
                 break
+            walled = True
             if env is not None:
                 env['WALLS_LAST'] = ','.join(sorted(walls_))
             # (a ball's, or another part's pad beside the lanes: route_bus._cage_pads)
@@ -1847,6 +1878,8 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
             if env is not None:
                 env['VBAN_WALLS'] = vb_
     keep_frame_cut(out, bench, J)
+    if out != bench and not walled:
+        RELAID[asked] = out, bench_files(out), said
     return out
 
 
