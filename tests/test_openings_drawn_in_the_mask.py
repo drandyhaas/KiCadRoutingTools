@@ -24,8 +24,9 @@ kept out of that.
 7. what a pad without copper opens: the land of mask alone round a connector's peg, the margin of a screw's hole, a land
    wider than its drill, a pad of mask alone; not a ring that the hole's clearance, its own or the land's keeps free; a net
    goes round a hole's, and through where there is no other way; a pad of mask alone is closed to the others where a net's
-   pad stands in it (a solder jumper), and is no wall where none does (a probe's spot on a track), but for a via;
-8. KiCad itself finds nothing on the boards of 3 and 7 where the net went round, and something on those of 6 and 7 where it went
+   pad stands in it (a solder jumper), and is no wall where none does (a probe's spot on a track), but for a via, unless a
+   pour lies in it, which closes it to the tracks of every other net;
+8. KiCad itself finds nothing on the boards of 3 and 7 where the net went round, a probe's spot in a pour among them, and something on those of 6 and 7 where it went
    on (where kicad-cli is installed);
 9. what a library draws round a pad by strokes on the mask layer is that pad's own opening: its reach is as wide as the farthest corner
    drawn, with the board's margin; not a field half a millimetre off or more, nor strokes as far as the next pad of another net, nor what
@@ -357,6 +358,34 @@ def main():
         got = [bool(gate(vias=[Via(x, 10, 0.5, 0.3, ['F.Cu', 'B.Cu'], 1)])) for x in (20.5, 21.7, 21.8)]
         check('7. ...and no via stands in a probe\'s spot, its hole under the probe', got == [True, True, False], got)
 
+
+        def poured(name, *pours, straight=False):
+            """the board with a probe's spot, 3 x 3 mm at (20, 10), and POURS (net, layer, x0, y0, x1, y1); STRAIGHT: A laid straight on"""
+            b = spot()
+            for i, (net, layer, x0, y0, x1, y1) in enumerate(pours):
+                b.items.append(f'  (zone (net {b.net(net)}) (net_name "{net}") (layer "{layer}") (uuid "z{i}") (hatch edge 0.5) (connect_pads yes (clearance 0.2)) '
+                               f'(min_thickness 0.2) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) (polygon (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))))')
+            b.pad('G1', 10, 16, 'GND')
+            if straight:
+                b.seg(3, 10, 37, 10, 'A')
+            return put(work, name, b)
+        full = ('GND', 'F.Cu', 1, 1, 39, 19)
+
+        def track_shut(board):
+            """the nets whose tracks the spot is closed to"""
+            pcb = parse_kicad_pcb(board)
+            return [sorted(k['nets']) for k in derive_mask_openings(pcb) if not k['tracks_allowed']]
+        got = [track_shut(poured(f'pour{i}', *its)) for i, its in enumerate((
+            [full], [('GND', 'B.Cu', 1, 1, 39, 19)], [('GND', 'F.Cu', 1, 12, 39, 19)], [('A', 'F.Cu', 1, 1, 39, 19)], [full, ('A', 'F.Cu', 19, 9, 21, 11)]))]
+        check('7. a probe\'s spot with a pour in it is closed to the other nets\' tracks; not one with a pour on the other side, or beside it',
+              got == [[['A']], [], [], [['GND']], []], got)
+        in_pour = poured('in_pour', full)
+        a, said = routed(in_pour, in_pour[:-10] + '_out.kicad_pcb')
+        check('7. ...the net goes round it, the pour\'s own is let in', joined(a) and not foreign(a) and 'mask opening' not in said, len(foreign(a)))
+        a, _said = routed(in_pour, in_pour[:-10] + '_told.kicad_pcb', mask_keepouts=False)
+        check('7. ...and told not to keep out it goes straight on', joined(a) and sum(a.nets[s.net_id].name == 'A' for s in a.segments) == 1)
+        lies_in = poured('lies_in', full, straight=True)
+
         # 8
         from kicad_oracle import find_kicad_cli
         cli = find_kicad_cli(warn=False)
@@ -365,11 +394,13 @@ def main():
 
             def kicad(board):
                 out = board[:-10] + '_drc.json'
-                subprocess.run([cli, 'pcb', 'drc', '--severity-error', '--format', 'json', '-o', out, board], capture_output=True)
+                subprocess.run([cli, 'pcb', 'drc', '--refill-zones', '--severity-error', '--format', 'json', '-o', out, board], capture_output=True)
                 with open(out, encoding='utf-8') as f:
                     return sorted(i['description'].split(' ')[0] for v in json.load(f)['violations'] if v['type'] == 'solder_mask_bridge'
                                   for i in v['items'] if 'Mask' not in i['description'])
             got = [kicad(f) for f in (os.path.join(work, 'wide_out.kicad_pcb'), os.path.join(work, 'margin_out.kicad_pcb'), round_it[:-10] + '_out.kicad_pcb', straight)]
+            check('8. ...nothing where it went round a probe\'s spot in a pour, and something where it lies in it', [
+                kicad(in_pour[:-10] + '_out.kicad_pcb'), bool(kicad(lies_in))] == [[], True])
             # (which of the copper in an opening it names is KiCad's choice, and not always the same)
             check('8. KiCad finds nothing where the net went round, and something where it went on', got[:3] == [[], [], []] and got[3], got)
             land = RoutingBoard(w=40, h=20)

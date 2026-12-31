@@ -354,12 +354,19 @@ def _rows_beside_open_vias(pcb_data, segments, vias) -> List[dict]:
     return out
 
 
+def pours_on(pcb_data, layer) -> List[Tuple[int, object]]:
+    """[(net id, the outline without its cut-outs, shapely)] of the pours of nets on LAYER"""
+    from shapely.geometry import Polygon
+    from kicad_parser import pour_zones
+    return [(z.net_id, Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2]).buffer(0))
+            for z in pour_zones(getattr(pcb_data, 'zones', None) or ()) if z.net_id and z.layer == layer and len(z.polygon) > 2]
+
+
 def _drawn_rows(pcb_data, layer, items) -> List[dict]:
     """`rows_of` for the openings on `layer` that are no pad's own (mask_artwork.DrawnOpening) and ITEMS [(kind, track or via)]"""
     import numpy as np
     from shapely import STRtree
-    from shapely.geometry import LineString, Point, Polygon
-    from kicad_parser import pour_zones
+    from shapely.geometry import LineString, Point
     from mask_artwork import board_drawn_openings
     opened = [o for o in board_drawn_openings(pcb_data) if o.layer == layer]
     if not opened or not items:
@@ -378,9 +385,7 @@ def _drawn_rows(pcb_data, layer, items) -> List[dict]:
             if gap < need - EPS:
                 met.setdefault(k, []).append(dict(opening=opened[k], net_id=it.net_id, kind=kind, item=it, layer=layer,
                                                   gap=float(gap), need=need))
-    poured = [(z.net_id, Polygon(z.polygon, [h for h in z.holes or () if len(h) > 2]).buffer(0))
-              for z in pour_zones(getattr(pcb_data, 'zones', None) or ())
-              if z.net_id and z.layer == layer and len(z.polygon) > 2] if met else []
+    poured = pours_on(pcb_data, layer) if met else []
     out: List[dict] = []
     for k, got in sorted(met.items()):
         o = opened[k]
