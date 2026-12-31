@@ -29,6 +29,9 @@ And right after a lay that walled in a ball of a rail with many pads, none of th
 
 11. the whole rail laid for it grades worse and is not kept; the ball is then asked for by itself: it is joined to the nearest of them with one lane aside, the board is clean and the rest of the rail lies
     as it lay. (The whole rail laid for one ball walled others in, and the group was laid again.)
+
+12. A lane that comes back with four vias, where it had fewer, is not taken: it stays where it is and the rest is asked once more, for a net (1) and for a ball by itself (11). Neither has another way here:
+    the net stays open, the ball walled in, and the lanes lie as they lay. (Of two lanes that went aside on one board one had four vias, two before.)
 """
 import contextlib
 import io
@@ -74,14 +77,24 @@ def loose(path, *nets):
     return sorted((b.nets[s.net_id].name, s.start_x, s.start_y, s.end_x, s.end_y) for s in its if not s.locked) if its else None
 
 
+def four_vias(path, net):
+    """four vias of NET more on the board at PATH, along its lane"""
+    with open(path, encoding='utf-8') as f:
+        text = f.read().rstrip()
+    y = {'A': 9, 'B': 11}[net]
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text[:-1] + ''.join(f'\t(via (at {x} {y}) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net "{net}") (uuid "{uuid.uuid4()}"))\n' for x in (9, 10, 15, 16)) + ')\n')
+
+
 def ok(what, cond, detail=''):
     print(('ok   ' if cond else 'FAIL ') + what + ('' if cond else f' -- {detail}'))
     if not cond:
         FAILS.append(what)
 
 
-def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None):
-    """_shut_out on the board with the lanes A and B laid: (the board it was given, the one it hands on, its summary, what it said). X: where the pad between them stands"""
+def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None, many=False):
+    """_shut_out on the board with the lanes A and B laid: (the board it was given, the one it hands on, its summary, what it said). X: where the pad between them stands; MANY: B
+    comes back with four vias more"""
     pins = [pad(1, 0, 0, a, (0.5, 0.75)), pad(2, 0, 1, 'N', (0.5, 0.75)), pad(3, 0, 2, b, (0.5, 0.75))]        # (no track between them, however fine)
     parts = [part('U1', 5, 9, pins), part('J1', 20, 9, pins), part('U2', *x, [pad(1, 0, 0, 'X', (0.5, 0.5))]), part('R2', 12.5, 14, [pad(1, 0, 0, 'X', (0.5, 0.5))]), NO_VIAS]
     given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9, a), lane(11, b), track(5, 9, 5, 8, a)]), a, b)       # (a leg of A's no bus laid: not locked)
@@ -97,7 +110,10 @@ def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None):
     def route(*args, **k):
         if asked is not None:
             asked.append(args[2])
-        return alone(*args, **k)
+        why = alone(*args, **k)
+        if many and copper(args[1])['B'] != copper(laid)['B']:
+            four_vias(args[1], 'B')
+        return why
     RB.board_grade, RB.route_alone = grade, route
     try:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -109,11 +125,11 @@ def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None):
     return laid, out, sj_new, ' '.join(said)
 
 
-def walled(td):
+def walled(td, name='walled'):
     """_lanes_aside after a lay that walled in the ball U1.4 of the rail 'V' between its two lanes, the rail's other pads (C1) each by itself: what lay gives"""
     pins = [pad(i, x, y, n, (0.3, 0.3)) for i, (n, x, y) in enumerate([('A', 0, 0), ('N', 0, 1), ('B', 0, 2), ('V', 3, 1)], 1)]
     parts = [part('U1', 5, 9, pins), part('J1', 20, 9, pins[:3]), part('C1', 7, 14, [pad(i + 1, 1.5 * i, 0, 'V', (0.3, 0.3)) for i in range(7)]), NO_VIAS, CLOSED(2, 4.7, 1), CLOSED(20.3, 23, 2)]
-    return lay(td, 'walled', parts=parts, own=('A', 'B'), worse=True)
+    return lay(td, name, parts=parts, own=('A', 'B'), worse=True)
 
 
 def strip(td, name, worse=False, cut=True):
@@ -227,6 +243,26 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             hang = [sorted(len(ps) for ps in _net_component_info(q, next(i for i, n in q.nets.items() if n.name == 'V'))[2].values()) for q in map(parse_kicad_pcb, (was, laid))]
         ok('11. ...to one pad, the rest of the rail as it lay', hang == [[1] * 8, [1] * 6 + [2]], hang)
+        asked = []
+        laid, out, sj, said = stage(td, 'many', asked=asked, many=True)
+        ok('12. a lane that comes back with four vias is not taken: asked once more with it where it is, and the net stays open', asked == [['X'], ['X']] and out == laid and sj['shut_out']['joined'] == []
+           and 'grades' not in str(sj['shut_out']['left']), (asked, sj.get('shut_out'), said))
+        repair, turns = P.repair_cut_pieces, []
+
+        def more(path, links, may, *args, **k):
+            had, rec = copper(path), repair(path, links, may, *args, **k)
+            turns.append(sorted(set(may) & {'A', 'B'}))
+            for n in 'AB':
+                if copper(path)[n] != had[n]:
+                    four_vias(path, n)
+            return rec
+        P.repair_cut_pieces = more
+        try:
+            was, laid, sj, new, clean, said, _asked = walled(td, 'walled_many')
+        finally:
+            P.repair_cut_pieces = repair
+        ok('12. ...nor for a ball asked for by itself', turns[:2] == [[], ['A', 'B']] and len(turns) == 3 and len(turns[2]) == 1 and not clean and new['pads_out']['joined'] == [] and copper(laid) == copper(was),
+           (turns, new.get('pads_out'), said))
         import kicad_exact_fill as kf
         if kf.refill_islands_ex(was)[0] is None:
             print('skip 8 to 10: no KiCad to fill the pour with')

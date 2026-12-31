@@ -3730,8 +3730,8 @@ def laid_as_planned(board, nets, keys):
 
 def lanes_free(path, board):
     """THE STEP'S OWN LANES UNLOCKED on the board at PATH, in place, for a question that may lay them again: each bus hands them on locked (lock_lanes), for every step after it, and no repair moves a locked
-    track. What BOARD, the one the group came in with, has locked stays so (autoroute.unlock_lanes). Returns the call that locks them on a board as they were, (that board, the nets it was asked for): what was
-    locked on PATH, and of a lane's net that was laid again what is new"""
+    track. What BOARD, the one the group came in with, has locked stays so (autoroute.unlock_lanes). Returns their nets, and the call that locks them on a board as they were, (that board, the nets it was asked
+    for): what was locked on PATH, and of a lane's net that was laid again what is new"""
     from autoroute import unlock_lanes
     from protected_nets import pro_path_for_board, read_protected_nets
     names = {n for n, why in read_protected_nets(pro_path_for_board(path)).items() if why == 'bus'} - set(read_protected_nets(pro_path_for_board(board)))
@@ -3751,14 +3751,21 @@ def lanes_free(path, board):
             txt, _n = lock_lanes(f.read(), {o.net_id for o in ours}, names, {o.uuid for o in ours})
         with open(on, 'w', encoding='utf-8') as f:
             f.write(txt)
-    return lock
+    return names, lock
+
+
+def over_vias(was, now, lanes):
+    """those of the LANES (full names) that have more vias on the board NOW than a lane may have (route_lanes.LANE_VIAS), and more than on WAS, both parsed"""
+    from route_lanes import LANE_VIAS
+    had, has = (collections.Counter(b.nets[v.net_id].name for v in b.vias if v.net_id in b.nets) for b in (was, now))
+    return {n for n in lanes if has[n] > max(LANE_VIAS, had[n])}
 
 
 def let_out(board, step_out, sj, lost, work, sizes):
     """THE NETS `lost` (their full names) LET OUT OF WHAT THE GROUP'S LANES CLOSED, the lanes in their way laid again with them. No later step may move a lane; here they are the step's own still:
     what STEP_OUT (the group's board, its summary SJ) has over BOARD, the one the group came in with, their locks off while route.py is asked (lanes_free). It joins such a net as the board stands, and
     where it cannot it asks for it together with the routes in its way (route_alone's `since`; the legs of a pair stay). Two or three lanes go a track aside in seconds, where laying the group again takes a
-    quarter of an hour. (Asked with the lanes locked, as they are handed on, nothing but the router's own copper could give way.) THE NET
+    quarter of an hour. A lane that comes back with more vias than a lane may have (over_vias) stays where it is, and the question is asked once more. (Asked with the lanes locked, as they are handed on, nothing but the router's own copper could give way.) THE NET
     ITSELF then lies as the plan of all nets has it (laid_as_planned), where that has a whole route for it: laid by itself, a line across the board to a connector stands in others' way.
     (the board, its grade, {asked, joined, moved: the nets laid again, left: {net: why}}): where more of them are joined and the board grades no worse in anything (nets open, violations, pads
     walled in); else (None, SJ's grade, the record)"""
@@ -3774,21 +3781,30 @@ def let_out(board, step_out, sj, lost, work, sizes):
     keys = net_keys(pcb)
     full, short = {keys.get(n.name, n.name): n.name for n in pcb.nets.values() if n.name}, [keys.get(n, n) for n in lost]
     os.makedirs(work, exist_ok=True)
-    since, free, to, nxt = (os.path.join(work, f'{q}.kicad_pcb') for q in ('since', 'free', 'route', 'joined'))
+    since, nxt = (os.path.join(work, f'{q}.kicad_pcb') for q in ('since', 'joined'))
     with contextlib.redirect_stdout(io.StringIO()):
         copy_board(board, since)
-        copy_board(step_out, free)
         copy_board(step_out, nxt)
-    lock = lanes_free(free, board)
-    pro = pro_path_for_board(since)
-    if os.path.isfile(pro):
-        nb._set_protected(pro, {**read_protected_nets(pro), **{full[n]: PAIR_HOLD for legs in pairs_of(full) for n in legs}})
+    pro, stay = pro_path_for_board(since), {full[n] for legs in pairs_of(full) for n in legs}
     none = lambda why: (None, sj['grade'], dict(asked=lost, joined=[], moved=[], left=dict.fromkeys(lost, why)))      # noqa: E731
-    why = route_alone(free, to, short, keys, router_args(pcb, _standing_sizes(board, sj, sizes)[1]), since)
-    if why:
-        return none(why)
-    lock(to, lost)
-    got = parse_kicad_pcb_quiet(to)
+    for lap in range(2):
+        free, to = (os.path.join(work, f'{q}{lap or ""}.kicad_pcb') for q in ('free', 'route'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(step_out, free)
+        lanes, lock = lanes_free(free, board)
+        if os.path.isfile(pro):
+            nb._set_protected(pro, {**read_protected_nets(pro), **dict.fromkeys(stay, PAIR_HOLD)})
+        why = route_alone(free, to, short, keys, router_args(pcb, _standing_sizes(board, sj, sizes)[1]), since)
+        if why:
+            return none(why)
+        lock(to, lost)
+        got = parse_kicad_pcb_quiet(to)
+        many = over_vias(pcb, got, lanes - set(lost))
+        if not many:
+            break
+        stay |= many
+    else:
+        return none(f'no way but with four vias on a lane ({", ".join(sorted(keys.get(n, n) for n in many))})')
 
     def parts(p_, n):
         """in how many pieces the net N lies on the board P_"""
@@ -3825,7 +3841,7 @@ def pads_let_out(board, step_out, sj, lost, work, sizes):
     has no place for a via of (_shut_out). What way such a ball has left is narrow, stands in no plan, and is often the only one of another rail's ball beside it as well: whichever of the two the route step
     came to first had it, and the other shipped open. The route step's own repair of a pour's cut pieces (pour_cut_exchange) is asked for the pieces these pads stand on alone, by the least copper -- to the
     main body of the pour, of a net without one to the nearest of its other pieces: with nothing moved; then, for what that leaves and for the pads it shuts in, with the group's lanes free to go aside
-    (lanes_free). As let_out: (the board, its grade, {asked, joined, shut: the pads joined with them for being shut in, moved, left}), the best lap's, where one is joined and the board grades no worse in
+    (lanes_free), but for one that came back with more vias than a lane may have (over_vias). As let_out: (the board, its grade, {asked, joined, shut: the pads joined with them for being shut in, moved, left}), the best lap's, where one is joined and the board grades no worse in
     anything; else (None, SJ's grade, the record)"""
     import dataclasses
 
@@ -3838,10 +3854,10 @@ def pads_let_out(board, step_out, sj, lost, work, sizes):
     from copy_board import copy_board
     from net_rescue import _net_component_info
     os.makedirs(work, exist_ok=True)
-    nxt, got = (os.path.join(work, f'{q}.kicad_pcb') for q in ('next', 'joined'))
+    nxt, got, back = (os.path.join(work, f'{q}.kicad_pcb') for q in ('next', 'joined', 'back'))
     with contextlib.redirect_stdout(io.StringIO()):
         copy_board(step_out, nxt)
-    pcb, was = parse_kicad_pcb_quiet(step_out), parse_kicad_pcb_quiet(board)
+    pcb, was, stay = parse_kicad_pcb_quiet(step_out), parse_kicad_pcb_quiet(board), set()
     keys, ids = net_keys(pcb), {n.name: i for i, n in pcb.nets.items() if n.name}
     full = {keys.get(n, n): n for n in ids}
     net = {f'{p.component_ref}.{p.pad_number}': p.net_name for f in pcb.footprints.values() for p in f.pads}
@@ -3867,9 +3883,10 @@ def pads_let_out(board, step_out, sj, lost, work, sizes):
         if lap:
             # (the lanes only after what is free: asked at once, the nearest ways cross them where they stand thickest, and none comes back. A NET IN PIECES STAYS: which of its pads it joins the
             # repair does not see, and a ball lost the via it had to another's join)
-            lock = lanes_free(nxt, board)
             with contextlib.redirect_stdout(io.StringIO()):
-                may = {n: its for n, its in pour_cut_exchange.laid_since(now, was, set()).items() if n not in legs and _net_component_info(now, ids[n])[0] < 2}
+                copy_board(nxt, back)
+                may = {n: its for n, its in pour_cut_exchange.laid_since(now, was, set()).items() if n not in legs | stay and _net_component_info(now, ids[n])[0] < 2}
+            lanes, lock = lanes_free(nxt, board)
         cfg = dataclasses.replace(served_pairs.make_config(nxt, now, sizes_, rules0.track)[0], **how)
         # (a finer via and a narrower track where it needs them, but no net's clearance less than the group's: the step lays nothing nearer, and is graded so)
         clear = {**dict.fromkeys(ids, rules0.clearance), **{n: max(c, rules0.clearance) for n, c in cfg.net_clearances_by_name(now.nets).items()}}
@@ -3879,6 +3896,12 @@ def pads_let_out(board, step_out, sj, lost, work, sizes):
         if not rec['repaired']:
             if lap:
                 break
+            continue
+        many = over_vias(pcb, parse_kicad_pcb_quiet(nxt), lanes - {net[k] for k in pads}) if lap else ()
+        if many:
+            with contextlib.redirect_stdout(io.StringIO()):
+                copy_board(back, nxt)
+            stay |= many
             continue
         ship_vias.stamp(nxt)
         field_ties.floors_to_drawn(nxt, [dict(width=t.width) for t in rec['new_segments']], [dict(size=v.size, drill=v.drill) for v in rec['new_vias']])
