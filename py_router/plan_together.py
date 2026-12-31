@@ -86,7 +86,7 @@ Here every net's whole route is found with all the others' before any is laid:
   those left wait in a queue. The first is found on the ground as it stands; it may stand on another's at that one's price,
   lifts it, and the lifted one waits. A route's ground is dearer each time it has been placed. Who still needs another's
   ground after TURNS placings is left, and the others settle.
-- WHERE A NET IS LEFT SO, THE ROUNDS GO ON from where they ended, with patience (STALL_ON), and who is left is placed once
+- WHERE A NET IS LEFT SO, THE ROUNDS GO ON from where they ended, with patience (STALL_ON, IDLE_ON), and who is left is placed once
   more: the better of the two stands. Of 90 nets of a board six had no whole route, then one; no other board pays for it.
 - EACH VIA OF A ROUTE PLACED HAS ITS OWN SIZE, the run's or the fab floor's (`small`), whichever is cheaper at its place --
   the floor's costs SMALL vias more -- and keeps the room of that size and no more. Held to the run's via, and the floor's
@@ -216,6 +216,7 @@ import functools
 import math
 import heapq
 import itertools
+import os
 import time
 import collections
 import contextlib
@@ -234,6 +235,7 @@ INF = float('inf')
 ROUNDS = 60
 STALL = 3              # ...and end sooner where this many found no fewer routes on shared ground: who is left is placed
 STALL_ON = 30          # ...so many where the placing left a net in others' way, and the rounds go on from where they ended
+IDLE_ON = 0.5          # ...or, if that is sooner, so much of the work of all rounds before (the routes found) with none better
 STALL_LATE = 8         # ...and a pass after the first (the supply pads' vias found again, the routes give way to
                        # them) where this many found no fewer routes on shared ground than the pass before left
 # What a route pays for standing on another's ground, by what it takes to part the two (the module's text):
@@ -2488,7 +2490,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             elif s['path']:
                 stamp(s, +1)
 
-    def negotiate(first, floor=None, patience=patience, at=None):
+    def negotiate(first, floor=None, patience=patience, at=None, idle=None):
         """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time.
         `floor`: the routes the pass before left on shared ground -- a later pass is held to STALL_LATE rounds with no
         fewer than that. Measured on a board whose routes could not all be settled: each of three later passes ran
@@ -2496,14 +2498,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         supply vias it was for gave way in the first rounds. A LEG IS WHAT GIVES WAY, not the net: of a net's tree the legs
         on shared ground are taken up and searched again from the rest, which stands. Taken up whole for one leg, a
         tree of thirty pads laid all its ground anew each round, and the routes that had settled round it with it.
-        `at`: they go on from there (`ended`'s, the routes as they lay then)"""
+        `at`: they go on from there (`ended`'s, the routes as they lay then). `idle`: so many routes may be found again without
+        fewer on shared ground than ever before"""
         pool = starts
         pf = price[0]
         best = None                 # (A PASS HANDS ON ITS BEST ROUND, not its last -- the routes on shared ground, the
                                     # price and the routes then, the latest of equals: two routes no price could part
                                     # pushed eighteen others onto shared ground in the twelve rounds after it)
         low, low_at = floor, 0      # (the fewest routes on shared ground a round has left, and when)
-        begin = 0
+        begin = found = since = 0
         if at:
             begin, pf, low, low_at, best = at
         for it in range(begin, rounds):
@@ -2512,12 +2515,16 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 break
             if it - low_at >= (patience if floor is None else STALL_LATE):
                 if floor is None and not at:
-                    ended.update(at=(it, pf, low, low_at, best), lie=lying())
+                    ended.update(at=(it, pf, low, low_at, best), lie=lying(), found=found)
                 # (A PASS THAT HAS STALLED: `patience` rounds with no fewer routes on shared ground than the fewest before.
                 # A pass that settles its last two routes took 18 rounds from its low to 0; on a board whose routes
                 # cannot all be settled the count stood within a few of 14 from round 44 to 60, and 45 rounds in a row
                 # in the pass after -- the routes still sharing then are left to the router, as at the last round)
                 break
+            if idle is not None and since >= idle:
+                break
+            found += len(todo)
+            since += len(todo)
             rep['rounds'] += 1
             for k, s in enumerate(todo):
                 tell(k + 1, len(todo), f"Planning the nets together, round {rep['rounds']}")
@@ -2541,7 +2548,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 fought_over(on)
                 n_sh += len(on)
             if low is None or n_on < low:
-                low, low_at = n_on, it
+                low, low_at, since = n_on, it, 0
             if best is None or n_on <= best[0]:
                 best = (n_on, pf, [(s, s['path'], s['full'], s.get('tiny')) for s in pool])
             log(f"  plan round {rep['rounds']}: {len(todo)} route(s) found, {n_sh} shared cell(s), "
@@ -3030,7 +3037,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         upto(progress, 0.85, within=True)
         lack = last_ones()
         shut = sum(bool(s.get('waits')) and not s.get('tap') and not s['path'] for s in starts)
-        if shut and ended and patience < on:
+        if shut and ended and patience >= on:
+            rep['would_go_on'] = shut
+        elif shut and ended:
             # (THE PLACING LEFT NETS IN OTHERS' WAY, so the rounds go on from where three of them had brought nothing, with patience: undone what the placing did. On a board of 90 nets
             # six had no route of their own then, and one or two of them shipped open after four passes of the route step; with the rounds gone on, all but a supply have one, and
             # nothing is open after the first pass. What more rounds bring is taken where fewer have no way of their own; and no other board pays for them)
@@ -3040,9 +3049,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 HIST.add(cells, -4)
                 VHIST.add(places, -4)
             placing.clear()
-            at = ended.pop('at')
+            at, found = ended.pop('at'), ended.pop('found')
             ended.clear()
-            negotiate((), patience=on, at=at)
+            # (...and no more than IDLE_ON of the work before for nothing: where the rounds bring something, the next better state is never farther off than a quarter of it. On a board whose
+            # nets have not the room they need, fifty-seven rounds of some sixty routes took ten times what the plan had taken till then, and brought nothing)
+            negotiate((), patience=on, at=at, idle=IDLE_ON * found)
             now = last_ones()
             rep['on'] = shut, begun, rep['rounds'] - begun, lack, now
             if now >= lack:
@@ -3859,6 +3870,20 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     attach(pcb_data, view._net_keepouts)
 
 
+#: which of its plans a process makes: a run makes one for each side of an isolation barrier (plan_run)
+_NTH = itertools.count()
+
+
+def _asked_for(pcb_data, ids, taps):
+    """WHAT A RUN'S PLAN HANGS ON (kicad_parser.kept): its board with the files beside it, what the run was asked and set to, but for where it
+    writes and whether it is asked for the plan's word alone, the nets, and which of its plans this is"""
+    import sys
+    from kicad_parser import PARSE_STORE, board_key
+    said = [a for i, a in enumerate(sys.argv[1:]) if i > 1 or not a.endswith('.kicad_pcb')]
+    its = sorted((k, v) for k, v in os.environ.items() if k.startswith(('KICAD_', 'KRT_')) and k not in ('KICAD_PLAN_FEWER', PARSE_STORE))
+    return 'plan', board_key(pcb_data.source_path), said, its, list(ids), sorted(taps), next(_NTH)
+
+
 def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progress=None, cancel_check=None):
     """A ROUTE RUN'S PLAN: whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
@@ -3871,7 +3896,7 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     if progress:
         progress(0, 0, 'Planning the nets together: the free room...')
     ncl = net_clearances if net_clearances is not None else (config.net_clearances or {})
-    from kicad_parser import plane_net_ids
+    from kicad_parser import kept, plane_net_ids
     poured = plane_net_ids(pcb_data)
     of_plan = at_rule_width(config, [nid for _name, nid in net_ids if nid not in poured])
     ids = plannable_ids(pcb_data, of_plan, [nid for _name, nid in net_ids], ncl)
@@ -3911,13 +3936,29 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     found = {} if env_knobs.PLAN_ONLY else None
     import held_first
     firsts = held_first.legs(pcb_data, of_plan, ids)
-    routes, rep = plan_routes(pcb_data, of_plan, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS, dbg=found,
-                              log=print if config.verbose else None, taps=taps,
-                              cut=cut_judge(pcb_data, of_plan, taps) if taps else None,
-                              tap_pads=_named_pads() if taps else (),
-                              joins=short_joins(pcb_data, of_plan, {nid for _n, nid in net_ids} - set(ids) - poured), firsts=firsts,
-                              small=small, progress=progress, net_clearances=ncl,
-                              verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY), on=0 if verdict else STALL_ON)
+    made = []
+
+    def plan(on):
+        made.append(1)
+        return plan_routes(pcb_data, of_plan, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS, dbg=found,
+                           log=print if config.verbose else None, taps=taps,
+                           cut=cut_judge(pcb_data, of_plan, taps) if taps else None,
+                           tap_pads=_named_pads() if taps else (),
+                           joins=short_joins(pcb_data, of_plan, {nid for _n, nid in net_ids} - set(ids) - poured), firsts=firsts,
+                           small=small, progress=progress, net_clearances=ncl,
+                           verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY), on=on)
+    # (A PASS WHOSE PLAN WAS ASKED FOR BEFORE IT, to see what it leaves out (autoroute's plan_leaves), lays that plan: on a dense board one takes minutes.
+    # Not where its way is wanted as well as its answer, by a caller or by the movies' trace. Asked for the shorter one (KICAD_PLAN_FEWER -2), whose rounds do not go
+    # on, it is the pass's own too where they would not have)
+    if found is not None or route_trace.enabled() or not getattr(pcb_data, 'source_path', None):
+        routes, rep = plan(0 if verdict else STALL_ON)
+    else:
+        key = _asked_for(pcb_data, ids, taps)
+
+        def whole():
+            short = kept(lambda: (key, 'short'), lambda: None, good=bool)
+            return short if short and not short[1].get('would_go_on') else plan(STALL_ON)
+        routes, rep = kept(lambda: (key, 'short'), lambda: plan(0)) if env_knobs.PLAN_FEWER < -1 else kept(lambda: key, whole)
     if env_knobs.PLAN_WHOLE and rep['boxed'] and not env_knobs.PLAN_ONLY:
         # (a run that counts only with every net joined: one with no way at any size of the run ends it here)
         import json
@@ -4016,7 +4057,7 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
         shut, begun, more, lack, now = rep['on']
         print(f"Plan: {shut} net(s) in others' way after {begun} round(s), so the rounds went on for {more} more: {now} net(s) and pad(s) with no whole way for {lack}{'' if now < lack else ', not taken'}")
     print(f"Plan: {rep['planned']} of {rep['nets']} net(s) routed by a plan made of them together "
-          f"({rep['rounds']} round(s), {rep['vias']} via(s), {time.time() - t0:.1f} s)"
+          f"({rep['rounds']} round(s), {rep['vias']} via(s), {time.time() - t0:.1f} s{'' if made else ': the one asked for before the pass'})"
           + (f"; {len(part)} laid as far as its route reaches, the search's to finish "
              f"({', '.join(n.split('/')[-1] for n in part[:6])}{', ...' if len(part) > 6 else ''})" if part else '')
           + (f"; left to the search: {', '.join(left)}" if left else ''), flush=True)

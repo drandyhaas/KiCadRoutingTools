@@ -2404,7 +2404,7 @@ class ChainEvents:
         """Chain.whose_distance, likewise"""
         return {}
 
-    def plan_leaves(self, board, args):
+    def plan_leaves(self, board, args, short=False):
         """Chain.plan_leaves, likewise"""
 
     def pairs_to_give_up(self, board, pairs, since):
@@ -2671,15 +2671,16 @@ class Chain(ChainEvents):
                 and any(k in it.get('type', '') for k in ('segment', 'via', 'track'))
                 for n in (it.get('net1'), it.get('net2')) if n}
 
-    def plan_leaves(self, board, args):
+    def plan_leaves(self, board, args, short=False):
         """WHAT THE PLAN OF A ROUTE PASS FROM BOARD WITH ARGS LEAVES OUT, asked without the pass, in seconds: {'nets': those the plan is made for,
-        'left': those without a whole route in it} (route.py, KICAD_PLAN_FEWER below 0: plan_together); None where it makes none"""
+        'left': those without a whole route in it} (route.py, KICAD_PLAN_FEWER below 0: plan_together); None where it makes none. SHORT: to compare two of
+        them, whose rounds need not go on where a net is left in others' way: on a dense board that took three quarters of an hour"""
         if not env_knobs.PLAN_TOGETHER:
             return None
         self.say('Asking the plan which nets the next pass would leave open...')
         with tempfile.TemporaryDirectory(dir=self.work) as tmp:
             r = subprocess.run([sys.executable, '-u', '-X', 'utf8', TOOLS['route']] + [{'{IN}': board, '{OUT}': os.path.join(tmp, 'o.kicad_pcb')}.get(x, x) for x in args],
-                               cwd=self.work, capture_output=True, text=True, encoding='utf-8', errors='replace', env=dict(self.child_env(), KICAD_PLAN_FEWER='-1'))
+                               cwd=self.work, capture_output=True, text=True, encoding='utf-8', errors='replace', env=dict(self.child_env(), KICAD_PLAN_FEWER='-2' if short else '-1'))
         m = re.search(r'^JSON_PLAN: (\{.*\})$', r.stdout, re.M)
         return json.loads(m.group(1)) if m else None
 
@@ -4667,16 +4668,20 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     def by_the_plan(k, r):
         """R, the narrower rung K: `priced` as the first is where its plan leaves fewer nets out with the supplies' own layer open to signals. Shut,
         that ground is free for a net the first sizes left open; but where the signals have no room without it, they shut in more than it
-        lets out. The plan of the first pass is asked both ways, seconds each; of two alike the layer stays shut"""
+        lets out. The plan of the first pass is asked both ways, and the pass lays the one taken (plan_together._asked_for); of two alike the layer stays shut"""
         its = [l for l, c in zip(L, costs) if float(c) < 0 and l in a.get('supply_layers', ())]
         if not its or runs_as(k) == runs_as(k - 1):
             return r
-        said = [ch.plan_leaves(start, base_for(q) + ['--layers', *L, '--layer-costs', *rung_costs(a, q, L, costs)]) for q in (r, dict(r, priced=True))]
-        if None in said:
-            return r
-        shut, free = (len(q['left']) for q in said)
-        ch.decide(tags[k][0], True, f"{', '.join(its)}, the supplies' own, {f'open to signals at {SUPPLY_LAYER_COST:g}' if free < shut else 'kept for them'} at the "
-                                    f"{r['name']} sizes: the plan leaves {free} net(s) out with it open and {shut} without", nets_out={'open': free, 'shut': shut})
+        said = []
+        for q in (r, dict(r, priced=True)):
+            said.append(ch.plan_leaves(start, base_for(q) + ['--layers', *L, '--layer-costs', *rung_costs(a, q, L, costs)], short=True))
+            if said[-1] is None:
+                return r
+            if not said[0]['left']:          # (none out with it shut: nothing to ask of the other)
+                break
+        shut, free = len(said[0]['left']), len(said[-1]['left'])
+        ch.decide(tags[k][0], True, f"{', '.join(its)}, the supplies' own, {f'open to signals at {SUPPLY_LAYER_COST:g}' if free < shut else 'kept for them'} at the {r['name']} sizes: the plan leaves "
+                                    + (f"{free} net(s) out with it open and {shut} without" if shut else 'no net out so'), nets_out={'open': free, 'shut': shut} if shut else {'shut': 0})
         print(f"  {ch.decisions[-1]['why']}", flush=True)
         return dict(r, priced=True) if free < shut else r
 

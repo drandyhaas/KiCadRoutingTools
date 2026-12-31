@@ -8,11 +8,14 @@ with ten times the patience, and who is left is placed again: what the placing d
 
 1. that is the plan with so much patience from the start, to the cell, on boards where it leaves fewer nets without a whole way;
 2. where it does not, the plan is the one without it, to the cell;
-3. a board whose placing leaves nobody in others' way is planned as before."""
+3. a board whose placing leaves nobody in others' way is planned as before;
+4. they end once half the work of all rounds before (the routes found) has brought none better: on a board whose nets have not the room they need they took ten
+   times what the plan had taken till then, and brought nothing."""
 import contextlib
 import io
 import os
 import random
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,7 +42,7 @@ def main():
     import plan_together as pt
     from obstacle_map import build_base_obstacle_map
     from routing_config import GridRouteConfig
-    cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], clearance=0.25, track_width=0.25, via_size=0.6, via_drill=0.3, grid_step=0.1)
+    cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], clearance=0.25, track_width=0.25, via_size=0.6, via_drill=0.3, grid_step=0.1, via_cost=75)
     far = pt.STALL_ON
 
     def plan(at, **k):
@@ -60,6 +63,14 @@ def main():
                 left.append(got[0] == without[0] and got[1]['shared'] == without[1]['shared'])
     check('1. the plan with so much patience from the start, to the cell, and more nets have a way', len(taken) >= 2 and all(taken), (taken, seen))
     check('2. where it brings nothing: the plan without it', left and all(left), (left, seen))
+    # (what the log says of each round: how many routes it found again, how many are on shared ground after it)
+    said = []
+    shut, begun, more, lack, now = plan(crowded(0, 90, 28, 24), on=far, log=said.append)[1]['on']
+    rounds = [tuple(map(int, m.groups())) for l in said for m in [re.match(r'  plan round \d+: (\d+) route\(s\) found, \d+ shared cell\(s\), (\d+) route', l)] if m][:begun + more]
+    low = min(range(len(rounds)), key=lambda k: (rounds[k][1], k))
+    before, idle = sum(f for f, _on in rounds[:begun]), sum(f for f, _on in rounds[max(low + 1, begun):])
+    check('4. where nothing better comes they end after half the work of the rounds before', more < far and pt.IDLE_ON * before <= idle < pt.IDLE_ON * before + max(f for f, _on in rounds[begun:]) and now >= lack,
+          ((shut, begun, more, lack, now), before, idle, low))
     at = crowded(0, 26, 18, 16)
     a, b = plan(at, on=far), plan(at)
     check("3. nobody in others' way: as before", 'on' not in a[1] and a[0] == b[0] and a[0], a[1].get('on'))

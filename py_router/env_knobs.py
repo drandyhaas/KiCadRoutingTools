@@ -544,7 +544,8 @@ def refresh() -> None:
     # A RUN THAT COUNTS ONLY WITH FEWER NETS OPEN THAN THIS NUMBER (a later pass of autoroute.py, which sets it for each):
     # where its plan leaves more nets than that with a way only over ground another route keeps, the run ends before it
     # routes anything, no board written (exit code routing_defaults.PLAN_ENDED). 0: no such number. Below 0: the run is
-    # only asked what its plan leaves out (a line JSON_PLAN) and ends there in any case.
+    # only asked what its plan leaves out (a line JSON_PLAN) and ends there in any case; at -2 of a plan whose rounds do
+    # not go on where a net is left in others' way (plan_together.STALL_ON), for whoever compares two.
     g['PLAN_FEWER'] = _i('KICAD_PLAN_FEWER', 0)
     # ...and =0, THE NETS ALONE, without the supply pads' vias that are planned with them (plan_together.plan_run,
     # `taps`).

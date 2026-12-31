@@ -12,7 +12,9 @@ grid, a route laid as far as it reaches, a supply pad without a via) are often j
 1. route.py on three nets before a gap for one, and one with no way at all: with KICAD_PLAN_FEWER=1 it ends after its plan (exit 4,
    no board, the two nets named); with 2, as many as it leaves at the gap, it goes on, and lays the copper it lays without the setting.
 2. autoroute.Chain.run: such a step is done and not failed, says why, and has no board. Chain.plan_leaves: what the plan of a pass leaves out, asked
-   without the pass: nothing is routed, nothing written, no step of the chain begun.
+   without the pass: nothing is routed, nothing written, no step of the chain begun. A pass that comes after such a question lays the plan that was
+   made for it (plan_together._asked_for), and one with another track's width makes its own. Whoever compares two plans asks for shorter ones, whose
+   rounds do not go on where a net is left in others' way; such a one is laid too, but where they would have.
 3. route_passes: the number each pass has to come under; the second pass goes on from the board as it stands where the one with the
    ground cleared has ended; a step laid anew at a finer size that has ended has no second pass.
 4. ...where several nets are shut in and the pass with the ground round all their pads cleared has ended, they are taken one after the
@@ -100,15 +102,31 @@ with tempfile.TemporaryDirectory() as tmp:
             steps, files = len(ch.steps), sorted(os.listdir(tmp))
             told = ch.plan_leaves(src, ['{IN}', '{OUT}', *ARGS]) or {'nets': [], 'left': []}
             alone = ch.plan_leaves(src, ['{IN}', '{OUT}', '--nets', 'A', *ARGS[ARGS.index('--layers'):]])
+            quiet = len(ch.steps), sorted(os.listdir(tmp))
+            # (the steps of a run share a folder: kicad_parser.shared_parses)
+            os.environ['KRT_PARSE_STORE'] = os.path.join(tmp, 'store')
+            os.makedirs(os.environ['KRT_PARSE_STORE'])
+            few, thin = [x for x in ARGS if x not in 'BC'], [{'0.15': '0.14'}.get(x, x) for x in ARGS]
+            for args, short in ((ARGS, False), (few, True), (thin, True)):
+                ch.plan_leaves(src, ['{IN}', '{OUT}', *args], short=short)
+            after = {tag: (ch.run('route', ['{IN}', '{OUT}', *args], tag, hold=True)[0], open(os.path.join(tmp, ch.steps[-1]['log']), encoding='utf-8').read())
+                     for tag, args in (('route_asked', ARGS), ('route_wider', [{'0.15': '0.16'}.get(x, x) for x in ARGS]), ('route_few', few), ('route_thin', thin))}
     finally:
         AP.emit = real
+        os.environ.pop('KRT_PARSE_STORE', None)
     rows = {ev['tag']: ev for what, ev in said if what == 'AUTOROUTE_STEP' and ev['state'] != 'running'}
     check('2. the chain: the step has no board, and the chain stays on the one before it', ended[0] == (None, None, None) and ended[1] is True and ended[2] == os.path.abspath(src), ended)
     check('2. ...it is done and not failed, and its row says why', rows['route_on']['state'] == 'done' and rows['route_on']['board'] is None and 'error_tail' not in rows['route_on']
           and rows['route_on']['result'].startswith('ended by its own plan: 1 of 4 net(s)') and ended[3]['ok'], rows['route_on'])
     check('2. what a pass would leave open, asked of its plan: the net with no way, and two of the three at the gap', told['nets'] == ['A', 'B', 'C', 'SHUT'] and 'SHUT' in told['left'] and len(told['left']) == 3
-          and sum('JSON_PLAN' in str(ev) for _w, ev in said) == 0 and len(ch.steps) == steps and sorted(os.listdir(tmp)) == files, (told, ch.steps, files))
+          and sum('JSON_PLAN' in str(ev) for _w, ev in said) == 0 and quiet == (steps, files), (told, ch.steps, files))
     check('2. ...of one net there is no plan to make, and no pass is run for the question', alone == {'nets': [], 'left': []}, alone)
+    check('2. the pass that comes after the question lays the plan it was asked for, none is made again, and its copper is that of a pass nobody asked about',
+          ': the one asked for before the pass)' in after['route_asked'][1] and copper(after['route_asked'][0]) == copper(on[0]),
+          ([l for l in after['route_asked'][1].splitlines() if l.startswith('Plan:')], copper(after['route_asked'][0]), copper(on[0])))
+    check('2. ...asked for the shorter one, whose rounds do not go on: laid as well where nobody was left in others\' way', ': the one asked for before the pass)' in after['route_few'][1], after['route_few'][1][-900:])
+    check('2. ...and where two were, the pass makes its own, and its rounds go on', 'asked for before' not in after['route_thin'][1] and "in others' way" in after['route_thin'][1], after['route_thin'][1][-900:])
+    check('2. ...at another width it makes its own', 'routed by a plan made of them together' in after['route_wider'][1] and 'asked for before' not in after['route_wider'][1], after['route_wider'][1][-900:])
     check('2. ...one that goes on is a step like any other', on[0] and on[1] is False and rows['route_last']['board'] == on[0], (on, rows['route_last']))
 
 
