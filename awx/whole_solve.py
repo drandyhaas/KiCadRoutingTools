@@ -1129,11 +1129,12 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
     items = whole_frame.via_cut_items(ctx, Fr)
     en_, te_ = (np.array([v_[n] for n in M]) for v_ in (entry, tend))         # (the stretch reaches into the trunk's route)
     run_ = np.array([LD(n) if n in prs else 0.0 for n in M])
-    for (px_, py_), rp_ in items:
-        sp_, op_ = (float(v_) for v_ in spine.project_pt((px_, py_)))
-        yes_, w_ = change_places.beside(sp_, op_, rp_, np.array([whole_frame.ref(Fr, n, sp_) for n in M]), en_, te_, SZ,
+    if items:                                   # (every one against every lane at once)
+        itx_, ity_, itr_ = np.array([(*p_, r_) for p_, r_ in items], float).T
+        its_, ito_ = spine.project(itx_, ity_)
+        yes_, w_ = change_places.beside(its_[:, None], ito_[:, None], itr_[:, None], np.array([whole_frame.ref(Fr, n, its_) for n in M]).T, en_, te_, SZ,
                                         np.array([off_[n] for n in M]), run_)
-        VCUTS += [{'lane': M[i_], 'u': sp_, 'w': float(w_[i_]), 'built': 1} for i_ in np.nonzero(yes_)[0]]
+        VCUTS += [{'lane': M[i_], 'u': float(its_[k_]), 'w': float(w_[k_, i_]), 'built': 1} for k_, i_ in zip(*np.nonzero(yes_))]
     if len(VCUTS) > NVC1:
         print(f'   built-in via cuts at other parts\' pads and the teeth outside the bus: {len(VCUTS) - NVC1}')
     # (the same past the HANDOFF, on a ring lane's ring stretch -- the cuts above read the trunk

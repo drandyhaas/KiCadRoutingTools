@@ -2132,6 +2132,7 @@ def _inside(p, pts, margin):
 
 
 def ref(F, n, s):
-    """lane n's reference offset at s along the trunk: its taut path's"""
+    """lane n's reference offset at s along the trunk (an array: at each of them): its taut path's"""
     m = F.mid[n]
-    return float(np.interp(s, [p[0] for p in m], [p[1] for p in m]))
+    got = np.interp(s, [p[0] for p in m], [p[1] for p in m])
+    return got if np.ndim(s) else float(got)
