@@ -92,7 +92,10 @@ it.)
    their ground, at a price; those join the end of the queue. Each time a route is
    placed its ground gets dearer, so two that keep pushing each other out part in
    the end. A route that still needs another's ground after twenty turns (the via
-   of a supply pad after ten) is left to the ordinary search.
+   of a supply pad after ten) is left over. If any net is left over like that, the
+   rounds go on from where they ended, now until thirty in a row brought no
+   progress, and the last few are placed again. The better of the two arrangements
+   counts; what is left over then is the ordinary search's.
 5. **The pads of planes.** A pad whose net is poured on another layer needs a via.
    That via is a small route of the same plan, from the pad to the pour: within
    1 mm where there is room, up to 5 mm where not. So it is not laid later on
@@ -242,6 +245,7 @@ Further lines:
 
 | Line | Meaning |
 |---|---|
+| `Plan: 2 net(s) in others' way after 17 round(s), so the rounds went on for 42 more: 1 net(s) and pad(s) with no whole way for 5` | [Step 4](#step-by-step) left nets over, and going on helped: one net or pad without a complete route instead of five. `not taken` at the end: it didn't help, and the first arrangement counts |
 | `Plan: N short leg(s) held for their nets before any route (C9 at U1.1, ...)` | The capacitors whose way to their pin came first (above). `with no short way` names those whose pin has none |
 | `..., N of them a track to the large pad of its part` | Pins joined to the thermal pad beside them, with no via of their own |
 | `... left to the plane step: GND at C3.2` | The plan found no place for this pad's via. The plane finalize at the end of the run looks for one |

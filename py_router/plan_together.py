@@ -85,7 +85,9 @@ Here every net's whole route is found with all the others' before any is laid:
   round: ten routes for forty rounds, a third of a plan's time. So the rounds end once a few of them found no fewer, and
   those left wait in a queue. The first is found on the ground as it stands; it may stand on another's at that one's price,
   lifts it, and the lifted one waits. A route's ground is dearer each time it has been placed. Who still needs another's
-  ground after TURNS placings has no way beside it at this grid: it is left, and the others settle.
+  ground after TURNS placings is left, and the others settle.
+- WHERE A NET IS LEFT SO, THE ROUNDS GO ON from where they ended, with patience (STALL_ON), and who is left is placed once
+  more: the better of the two stands. Of 90 nets of a board six had no whole route, then one; no other board pays for it.
 - EACH VIA OF A ROUTE PLACED HAS ITS OWN SIZE, the run's or the fab floor's (`small`), whichever is cheaper at its place --
   the floor's costs SMALL vias more -- and keeps the room of that size and no more. Held to the run's via, and the floor's
   given the run's room, six balls and three supply pins with one strip for their vias had no way beside one another; with
@@ -231,6 +233,7 @@ SQ2 = math.sqrt(2.0)
 INF = float('inf')
 ROUNDS = 60
 STALL = 3              # ...and end sooner where this many found no fewer routes on shared ground: who is left is placed
+STALL_ON = 30          # ...so many where the placing left a net in others' way, and the rounds go on from where they ended
 STALL_LATE = 8         # ...and a pass after the first (the supply pads' vias found again, the routes give way to
                        # them) where this many found no fewer routes on shared ground than the pass before left
 # What a route pays for standing on another's ground, by what it takes to part the two (the module's text):
@@ -845,14 +848,15 @@ def _hole_reach(config, drill, kind='track'):
 
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
                 start_reach=None, whole=None, exits=0.0, taps=None, cut=None, tap_pads=(),
-                joins=(), verdict=False, small=None, progress=None, net_clearances=None, firsts=()):
+                joins=(), verdict=False, small=None, progress=None, net_clearances=None, firsts=(), patience=STALL, on=0):
     """Whole routes for the nets `net_ids` of `pcb`, found together (the module's text), on the base obstacle map
     `base` (built without those nets), at the run's sizes, layers, layer costs and via cost (`config`). `net_clearances`
     {net id: its class's clearance}: `base` and `small`'s map are the run's clearance's (plan_base), those of a larger one are
     made here.
 
     `small`: (a via's size, the base map made with it) for what has no way with the run's own, or None. `progress`: the
-    run's progress_callback, told which route is found; a cancelled run ends there.
+    run's progress_callback, told which route is found; a cancelled run ends there. `patience`: so many rounds may bring
+    nothing before who is left is placed; `on`: so many, where the placing leaves a net in others' way and they go on.
 
     -> (routes {net id: [(way [(gx, gy, layer index), ...], the points of the net's copper the way begins at and
     arrives at), ...]} -- a net's legs, on the router's grid, a change of layer two points at one place --, report: nets,
@@ -1478,14 +1482,17 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 dear[key] = (steps, by, vias_, by / via_mm), its
         return dear[pays[nid]][0] if pays[nid] else None
 
-    fights = [0]
+    fights, placing = [0], []                     # (...; the cells and places fought over in the placing, where the rounds may go on after it)
 
     def fought_over(on):
         """the cells and places ON ('v', the place) dearer by one from now on"""
         nonlocal PRICE
         if on:
-            HIST.add([u for u in on if not isinstance(u, tuple)], 4)
-            VHIST.add([u[1] for u in on if isinstance(u, tuple)], 4)
+            its = [u for u in on if not isinstance(u, tuple)], [u[1] for u in on if isinstance(u, tuple)]
+            HIST.add(its[0], 4)
+            VHIST.add(its[1], 4)
+            if in_turn[0] and ended:
+                placing.append(its)
             fights[0] += 1
             if 4 * fights[0] + 4 > len(PRICE):
                 PRICE = prices(2 * fights[0])
@@ -2460,28 +2467,53 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     progress = loops(progress)
     tell = progress or (lambda i, n, _what: tick(i, n))
 
-    def negotiate(first, floor=None):
+    ended = {}                      # where the rounds ended for want of a gain: 'at' (the round, the price, the fewest routes on shared ground and when, the best round), 'lie' lying()
+
+    def lying():
+        """how every route lies and what is noted of it, for go_back"""
+        return [dict(s) for s in starts]
+
+    def go_back(lie, turns):
+        """the routes as they lay (lying), the placing begun (TURNS) or not"""
+        for s in starts:
+            if s['path']:
+                stamp(s, -1)
+        in_turn[0] = turns
+        no_way.clear()
+        for s, was in zip(starts, lie):
+            s.clear()
+            s.update(was)
+            if s.get('first'):
+                hold_room(s['room'], +1)
+            elif s['path']:
+                stamp(s, +1)
+
+    def negotiate(first, floor=None, patience=patience, at=None):
         """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time.
         `floor`: the routes the pass before left on shared ground -- a later pass is held to STALL_LATE rounds with no
         fewer than that. Measured on a board whose routes could not all be settled: each of three later passes ran
         its 25 rounds or more about the same 31-38 routes the first pass had left, 130 s a pass, while the few new
         supply vias it was for gave way in the first rounds. A LEG IS WHAT GIVES WAY, not the net: of a net's tree the legs
         on shared ground are taken up and searched again from the rest, which stands. Taken up whole for one leg, a
-        tree of thirty pads laid all its ground anew each round, and the routes that had settled round it with it"""
+        tree of thirty pads laid all its ground anew each round, and the routes that had settled round it with it.
+        `at`: they go on from there (`ended`'s, the routes as they lay then)"""
         pool = starts
         pf = price[0]
         best = None                 # (A PASS HANDS ON ITS BEST ROUND, not its last -- the routes on shared ground, the
                                     # price and the routes then, the latest of equals: two routes no price could part
                                     # pushed eighteen others onto shared ground in the twelve rounds after it)
-        low, low_at = None, 0       # (the fewest routes on shared ground a round has left, and when)
-        if floor is not None:
-            low = floor
-        for it in range(rounds):
+        low, low_at = floor, 0      # (the fewest routes on shared ground a round has left, and when)
+        begin = 0
+        if at:
+            begin, pf, low, low_at, best = at
+        for it in range(begin, rounds):
             todo = list(first) if it == 0 else [s for s in pool if s['path'] and shared(s)]
             if not todo:
                 break
-            if it - low_at >= (STALL if floor is None else STALL_LATE):
-                # (A PASS THAT HAS STALLED: STALL rounds with no fewer routes on shared ground than the fewest before.
+            if it - low_at >= (patience if floor is None else STALL_LATE):
+                if floor is None and not at:
+                    ended.update(at=(it, pf, low, low_at, best), lie=lying())
+                # (A PASS THAT HAS STALLED: `patience` rounds with no fewer routes on shared ground than the fewest before.
                 # A pass that settles its last two routes took 18 rounds from its low to 0; on a board whose routes
                 # cannot all be settled the count stood within a few of 14 from round 44 to 60, and 45 rounds in a row
                 # in the pass after -- the routes still sharing then are left to the router, as at the last round)
@@ -2986,12 +3018,37 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     s['room'] = room_of(s, s['first'])
                     hold_room(s['room'], +1)
         moment('supplies', found=sum(bool(s.get('first')) for s in trees))
+
+        def last_ones():
+            """who is left placed, and the wide nets given their room -> how many have no whole way"""
+            place(trees)
+            if ROOM is not None:
+                tell(0, 0, 'Planning the nets together: room for the supplies...')
+                make_room()
+            return sum(not (s['path'] and s['full']) for s in starts)
         negotiate(sorted((s for s in starts if not yields(s)), key=lambda s: (-rank_of(s), s['nid'] not in wide)))
         upto(progress, 0.85, within=True)
-        place(trees)
-        if ROOM is not None:
-            tell(0, 0, 'Planning the nets together: room for the supplies...')
-            make_room()
+        lack = last_ones()
+        shut = sum(bool(s.get('waits')) and not s.get('tap') and not s['path'] for s in starts)
+        if shut and ended and patience < on:
+            # (THE PLACING LEFT NETS IN OTHERS' WAY, so the rounds go on from where three of them had brought nothing, with patience: undone what the placing did. On a board of 90 nets
+            # six had no route of their own then, and one or two of them shipped open after four passes of the route step; with the rounds gone on, all but a supply have one, and
+            # nothing is open after the first pass. What more rounds bring is taken where fewer have no way of their own; and no other board pays for them)
+            was, begun = lying(), rep['rounds']
+            go_back(ended['lie'], False)
+            for cells, places in placing:
+                HIST.add(cells, -4)
+                VHIST.add(places, -4)
+            placing.clear()
+            at = ended.pop('at')
+            ended.clear()
+            negotiate((), patience=on, at=at)
+            now = last_ones()
+            rep['on'] = shut, begun, rep['rounds'] - begun, lack, now
+            if now >= lack:
+                go_back(was, True)
+        ended.clear()
+        placing.clear()
     else:
         negotiate(sorted(starts, key=lambda s: -rank_of(s)))
     # THE PADS THE ROUTES CUT OFF THEIR POUR (`cut`, the text at the taps): the routes as they stand judged, a pass
@@ -3860,7 +3917,7 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
                               tap_pads=_named_pads() if taps else (),
                               joins=short_joins(pcb_data, of_plan, {nid for _n, nid in net_ids} - set(ids) - poured), firsts=firsts,
                               small=small, progress=progress, net_clearances=ncl,
-                              verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
+                              verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY), on=0 if verdict else STALL_ON)
     if env_knobs.PLAN_WHOLE and rep['boxed'] and not env_knobs.PLAN_ONLY:
         # (a run that counts only with every net joined: one with no way at any size of the run ends it here)
         import json
@@ -3955,6 +4012,9 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
                             ('too close as drawn, to a route kept or its own vias to one another', rep['close']),
                             ('inside a keep-out that binds the net, as drawn', rep['keepout'])) if v]
     part = rep['part']
+    if rep.get('on'):
+        shut, begun, more, lack, now = rep['on']
+        print(f"Plan: {shut} net(s) in others' way after {begun} round(s), so the rounds went on for {more} more: {now} net(s) and pad(s) with no whole way for {lack}{'' if now < lack else ', not taken'}")
     print(f"Plan: {rep['planned']} of {rep['nets']} net(s) routed by a plan made of them together "
           f"({rep['rounds']} round(s), {rep['vias']} via(s), {time.time() - t0:.1f} s)"
           + (f"; {len(part)} laid as far as its route reaches, the search's to finish "

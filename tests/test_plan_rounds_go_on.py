@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Where the placing leaves nets in others' way, the rounds of the plan go on from where they ended (plan_together.plan_routes).
+
+  python3 tests/test_plan_rounds_go_on.py
+
+The rounds end when three in a row found no fewer routes on shared ground, and who is left is placed one at a time. On a crowded board some still need another's ground then. The rounds go on from there,
+with ten times the patience, and who is left is placed again: what the placing did (the routes, their ground on the tables, what each cell was fought over) is undone first.
+
+1. that is the plan with so much patience from the start, to the cell, on boards where it leaves fewer nets without a whole way;
+2. where it does not, the plan is the one without it, to the cell;
+3. a board whose placing leaves nobody in others' way is planned as before."""
+import contextlib
+import io
+import os
+import random
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, '..', 'py_router'), os.path.join(HERE, '..', 'rust_router')]
+from test_plan_asks_neighbours import BAD, N, board, check  # noqa: E402
+
+
+def crowded(seed, nets, wide, high):
+    """a board of `wide` by `high` mm with `nets` nets of two pads each, anywhere: (it, the nets)"""
+    rnd, names, pads, taken = random.Random(seed), [f'N{i}' for i in range(nets)], [], []
+    for n in names:
+        for e in 'AB':
+            for _ in range(2000):
+                x, y = rnd.randint(3, wide - 3) + 0.05, rnd.randint(3, high - 3) + 0.05
+                if all(abs(x - a) >= 2 or abs(y - b) >= 2 for a, b in taken):
+                    break
+            taken.append((x, y))
+            pads.append((n + e, n, x, y, 0.8, 0.8, 0))
+    pcb, ids = board(names, pads, (wide, high))
+    return pcb, [ids[n] for n in names]
+
+
+def main():
+    import plan_together as pt
+    from obstacle_map import build_base_obstacle_map
+    from routing_config import GridRouteConfig
+    cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], clearance=0.25, track_width=0.25, via_size=0.6, via_drill=0.3, grid_step=0.1)
+    far = pt.STALL_ON
+
+    def plan(at, **k):
+        """the plan of the board `at`"""
+        pcb, want = at
+        with contextlib.redirect_stdout(io.StringIO()):
+            return pt.plan_routes(pcb, cfg, want, build_base_obstacle_map(pcb, cfg, want), **k)
+    taken, left, seen = [], [], []
+    for at in (crowded(0, 56, 26, 22), crowded(9, 70, 30, 24)):
+        without, whole = plan(at), plan(at, patience=far)
+        for on in (far, pt.STALL + 1):
+            got = plan(at, on=on)
+            shut, begun, more, lack, now = got[1]['on']
+            seen.append((on, got[1]['on']))
+            if now < lack and on == far:
+                taken.append(got[0] == whole[0] and got[1]['planned'] == whole[1]['planned'] > without[1]['planned'] and got[1]['rounds'] == whole[1]['rounds'] == begun + more)
+            elif now >= lack:
+                left.append(got[0] == without[0] and got[1]['shared'] == without[1]['shared'])
+    check('1. the plan with so much patience from the start, to the cell, and more nets have a way', len(taken) >= 2 and all(taken), (taken, seen))
+    check('2. where it brings nothing: the plan without it', left and all(left), (left, seen))
+    at = crowded(0, 26, 18, 16)
+    a, b = plan(at, on=far), plan(at)
+    check("3. nobody in others' way: as before", 'on' not in a[1] and a[0] == b[0] and a[0], a[1].get('on'))
+
+
+if __name__ == '__main__':
+    try:
+        import grid_router
+        grid_router.plan_search
+    except (ImportError, AttributeError):
+        print('SKIP: the crate has no plan_search')
+        sys.exit(77)
+    main()
+    print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
+    sys.exit(1 if BAD else 0)
