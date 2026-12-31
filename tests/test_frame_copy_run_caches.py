@@ -21,6 +21,7 @@ On the in-repo orangecrab board, with a real obstacle map in the cache:
     python3 tests/test_frame_copy_run_caches.py
 """
 import contextlib
+import dataclasses
 import io
 import os
 import sys
@@ -92,7 +93,8 @@ def main():
         got = flip_frame.to_front_frame(own, back, own=True)[0]
     check('the copied board stands as it stood', same)
     check('the board itself, turned', got is own and got.footprints[back].y == want.footprints[back].y)
-    check('all of it as the copy', repr(got) == repr(want))
+    # (as values: the text of a set of names hangs on the order they came in, and one run in twelve differed)
+    check('all of it as the copy', all(getattr(got, f.name) == getattr(want, f.name) for f in dataclasses.fields(want)))
     check('no rescue cache', not hasattr(got, '_rescue_map_cache'))
 
     print('FAILED: ' + ', '.join(failures) if failures else 'ALL PASS')
