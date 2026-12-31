@@ -22,6 +22,8 @@ It prints a `bus` line for each bus it would route and a `not taken` line for ea
 - a **row part** -- a QFN, a TSOP, a fine-pitch connector -- that no track passes between the pads of at these sizes: 8 nets or more, or 4 where another such part off the same side of the array has 8;
 - a **row of small parts** on one line, such as coupling capacitors, 8 or more.
 
+A part whose pads stand less than 3 mm from their balls is none: no lane fits between the two, and the fan-out and the router join them.
+
 ### Ways to run it
 
 | You use | Do this |

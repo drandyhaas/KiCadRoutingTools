@@ -323,7 +323,9 @@ sharing fewer than 8 nets; a part that is neither a ball array nor a row
 part; an edge connector the bus arrives at on both faces, which the row model
 does not take; a row part a
 track passes between the pads of; a row part off a face where none has 8
-nets, or with fewer than 4 beside one that has. A net on both parts that
+nets, or with fewer than 4 beside one that has; a row part or a row of small
+parts whose pads stand less than `NEAR_PART` (3 mm) from their balls: no lane
+fits between the two. A net on both parts that
 the ladder does not admit (another part on it, more than one pad on a part)
 is the router's too (`find_buses`' `left`).
 

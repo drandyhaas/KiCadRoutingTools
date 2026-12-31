@@ -1139,6 +1139,22 @@ def finest_rules(rules, board, escalation=None):
         ft.set_escalation_policy(*was, writeback=writeback)
 
 
+#: mm: a part whose pads stand nearer than this to the balls they belong to (as_near) has no lanes to it: what an array's ways out and a row's
+#: berths take is about as much, and a pair's two lines may run apart that far anyway
+NEAR_PART = 3.0
+
+
+def as_near(pcb, src, refs, names):
+    """how far the pads of the parts REFS stand from SRC's balls of the same nets, of those NAMES: the middle one, in mm"""
+    import statistics
+    names, its = set(names), []
+    for n in pcb.nets.values():
+        a, b = ([p for p in n.pads if p.component_ref in r] for r in ({src}, set(refs)))
+        if n.name in names and a and b:
+            its.append(min(math.hypot(p.global_x - q.global_x, p.global_y - q.global_y) for p in a for q in b))
+    return statistics.median(its) if its else math.inf
+
+
 def bus_plan(pcb, rules, escalation=None):
     """THE BUSES THE STEP ROUTES on `pcb` at the chain's sizes `rules` (resolve_rules), and in what order:
     {'buses': [{src, dest, nets, why}], 'router': [router_buses' entries, each with its why], 'left': [{src, dest,
@@ -1153,6 +1169,8 @@ def bus_plan(pcb, rules, escalation=None):
       nets or more, when one of them has MIN_BUS_NETS or more. (Joined into one bus with one outline round all of its
       parts, no lane could pass between two of them to a third: beside a row of 16 series resistors, 160 pairs of
       lanes out of order that the search of the ends had in order.)
+    None to a part right beside the balls (NEAR_PART): capacitors a card's lanes come by, 2.4 mm from their balls, were given lanes 0.3 mm long and
+    vias on one another, and the group of 136 lines they were in was laid three times for one pair.
     A LINE A SOURCE SHARES WITH SEVERAL ARRAYS (shared_lines) is of the bus to each of them, and of a bus FROM CHIP TO CHIP between two of them (chip_hops): the
     controller's to the first, straight on from there to the next, as a hand lays a controller and two memories.
     Each source's buses are ONE GROUP, its ends chosen in one model (route_buses): its array buses first, a memory
@@ -1212,6 +1230,10 @@ def bus_plan(pcb, rules, escalation=None):
         if not lg_.takes(pcb, t, [p for p in pcb.footprints[t].pads if p.net_name in its]):
             left.append(dict(src=s, dest=t, nets=n, why=f'{t}\'s pads stand in no rows the search of the ends reads: the router\'s'))
             continue
+        off = as_near(pcb, s, [t], its)
+        if off < NEAR_PART:
+            left.append(dict(src=s, dest=t, nets=n, why=f'{t} stands beside its balls ({off:.1f} mm from pad to pad), no lanes\' length away: the router\'s'))
+            continue
         faces[(s, side_of(pcb.footprints[s], pcb.footprints[t]))].append(dict(dest=t, nets=n, gap=rg[1]))
     # (...and EACH ARRAY'S ROWS OF SMALL PARTS (small_rows): a row of series parts is one row part's pins, a bus as a
     # row part is. No track's room between its pads is asked: its parts stand apart, and it is taken so its lanes are
@@ -1221,6 +1243,11 @@ def bus_plan(pcb, rules, escalation=None):
         if not isa(s) or why_tight(s):
             continue
         for row in small_rows(pcb, s):
+            off = as_near(pcb, s, row['refs'], row['names'])
+            if off < NEAR_PART:
+                left.append(dict(src=s, dest='+'.join(row['refs']), nets=len(row['refs']),
+                                 why=f'small parts beside their balls ({off:.1f} mm from pad to pad), no lanes\' length away: the router\'s'))
+                continue
             fps = [pcb.footprints[r] for r in row['refs']]
             box = type('Row', (), {'pads': [p for f in fps for p in f.pads if p.pad_number == row['pads'][f.reference]]})
             # (its middle part first: a bus's first destination part is its frame's)
