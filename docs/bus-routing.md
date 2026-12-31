@@ -55,7 +55,7 @@ The 39 nets of its SDRAM and a row of 8 resistors are laid as buses, then the re
 
 - **OR-Tools**, which no other step uses: `python3 -m pip install -r requirements.txt` installs it. In the plugin, the Bus tab's **Check Python** says whether it is there and offers to install it.
 - **Time**: 1 to 4 minutes for 45 to 75 nets, 15 to 18 minutes for 120 to 230 nets in several buses, twice as long where a group is laid once more (Mac minis; [the table](../awx/README.md#results)). Up to an hour on the largest boards tried so far. `tail -f bus.bus/events.jsonl` follows it.
-- **Memory**: half of 47 boards stayed under 1.5 GB, all the processes of the step together; the largest, with ten buses off one chip, take 4 to 6 GB. Where the machine is short of memory the step runs fewer searches at a time, and so it does where `KICAD_MEMORY_GB=4` says how much a run may take: the result is the same, it only takes longer.
+- **Memory**: half of 46 boards stayed under 1.5 GB, all the processes of the step together; the largest, with ten buses off one chip, take 4 to 6 GB. Where the machine is short of memory the step runs fewer searches at a time, and so it does where `KICAD_MEMORY_GB=4` says how much a run may take: the result is the same, it only takes longer.
 
 ### What you get
 
