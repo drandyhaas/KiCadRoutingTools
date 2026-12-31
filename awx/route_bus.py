@@ -5210,39 +5210,35 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     # (#1363), and an unrouted net is never measured, so the board as it came would always read cleaner than any bus
     length_rows = {}
 
-    def drc(path, tag, *more):
-        """check_drc of `path` STARTED beside this thread (beside: a process of its own, its own files); returns the
-        call that waits for it and gives its count. The checks of one grade wait on none of each other: one after
-        another -- the board as it came, the nets' connectivity, the bus's violations, the board's -- they were 15 s
+    def drc(path, *asks):
+        """check_drc of `path` for `asks` [(its tag, its arguments besides)], the whole board first (whole_route.checks), STARTED beside this
+        thread (beside: a process of its own, its own files); returns the call that waits for it and gives their counts. The checks of one grade
+        wait on none of another's: one after another -- the board as it came, the nets' connectivity, the board's -- they were 15 s
         of a 41-net bus's 28 s grade, each a process that reads its own board"""
-        lp, jp = os.path.join(work, f'drc_{tag}.log'), os.path.join(work, f'drc_{tag}.json')
-        if os.path.exists(jp):
-            os.remove(jp)
         # (the routed board graded AS IT IS: the pull pads the step reads off their nets back on them -- a via of a
         # net standing in its own pull pad is no violation, and read off its net was two on a net put back whole)
-        if path != board:
+        came = path == board
+        if not came:
             # (the step's package escapes in the group its board's rules lift a clearance for, as the board it hands
             # on carries them: pair_rules.stamp_file -- the board as it came graded as it came)
-            escape_stamp(routed_pcb if path == routed_pcb else path)
-        if path == routed_pcb:
-            path = true_view(path, held, os.path.join(work, f'routed_true_{tag}.kicad_pcb'))
+            escape_stamp(path)
+            path = true_view(path, held, os.path.join(work, 'routed_true.kicad_pcb'))
         env_ = awx_settings.environ()
-
-        def run_():
-            wr.run([checker('check_drc.py'), path, *wr.DRC_TOL, '--max-print', '0', '--json', jp, *more],
-                   env_, log_path=lp, own_process=True)
-            return wr.drc_count(jp)
-        ask_ = beside(run_)
+        files = [(os.path.join(work, f'drc_{tag}.json'), os.path.join(work, f'drc_{tag}.log'), more) for tag, more in asks]
+        ask_ = beside(lambda: wr.checks(path, files, env_, came))
 
         def answer():
-            n, length_rows[tag] = ask_()
-            if n is not None:
-                return n
-            txt = open(lp, encoding='utf-8', errors='replace').read()
-            m = re.search(r'FOUND (\d+) DRC VIOLATIONS', txt)
-            return 0 if 'NO DRC VIOLATIONS' in txt else (int(m.group(1)) if m else None)
+            out = []
+            for (tag, _more), (n, rows), (_jp, lp, _m) in zip(asks, ask_(), files):
+                length_rows[tag] = rows
+                if n is None:
+                    txt = open(lp, encoding='utf-8', errors='replace').read()
+                    m = re.search(r'FOUND (\d+) DRC VIOLATIONS', txt)
+                    n = 0 if 'NO DRC VIOLATIONS' in txt else (int(m.group(1)) if m else None)
+                out.append(n)
+            return out
         return answer
-    ask_in = drc(board, 'input')
+    ask_in = drc(board, ('input', ()))
     d_in = None
     # ...and NEVER ALL OR NOTHING: a violation the step made on another net's copper it laid -- an array's other nets,
     # laid with the bus on the group's field -- puts THAT
@@ -5261,11 +5257,11 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
         ask_cc = beside(lambda conn_pcb=conn_pcb, pats=pats, env_c=env_c: wr.run(
             [checker('check_connected.py'), conn_pcb, '--nets'] + pats, env_c,
             log_path=os.path.join(work, 'conn.log'), own_process=True)[0])
-        ask_bus, ask_out = drc(routed_pcb, 'bus', '--nets', *pats), drc(routed_pcb, 'board')
+        ask_out = drc(routed_pcb, ('board', ()), ('bus', ('--nets', *pats)))
         if ask_in is not None:
-            d_in, ask_in = ask_in(), None
+            (d_in,), ask_in = ask_in(), None
         cc = ask_cc()
-        d_bus, d_out = ask_bus(), ask_out()
+        d_out, d_bus = ask_out()
         # (the bus's nets are held clean; what else the board has more of than it came with is named)
         worse = None in (d_out, d_in) or d_out > d_in
         ok_drc = d_bus == 0 and not worse
@@ -6226,7 +6222,6 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     from coherent_nets import net_keys, net_patterns
     from kicad_parser import parse_kicad_pcb
     os.makedirs(work, exist_ok=True)
-    checker = lambda name: os.path.join(HERE, '..', 'py_router', name)  # noqa: E731
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(routed)
     keys = net_keys(pcb)
@@ -6244,24 +6239,18 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     r_open = open_on(pcb, router) if router else []
     pats = net_patterns(names + rnames, keys)
 
-    def drc(path, sub, *more):
-        jp = os.path.join(work, f'{tag}_drc_{sub}.json')
-        if os.path.exists(jp):
-            os.remove(jp)
+    def drc(path, *asks):
+        files = [(os.path.join(work, f'{tag}_drc_{sub}.json'), os.path.join(work, f'{tag}_drc_{sub}.log'), more) for sub, more in asks]
         env = awx_settings.environ()
-
-        def run():
-            wr.run([checker('check_drc.py'), path, *wr.DRC_TOL, '--max-print', '0', '--json', jp,
-                    *more], env, log_path=jp[:-len('.json')] + '.log', own_process=True)
-            return wr.drc_count(jp)[0]
-        return beside(run)
+        ask = beside(lambda: wr.checks(path, files, env, came=path == board))
+        return lambda: [n for n, _rows in ask()]
     # (the checks AT ONCE, each a process of its own that reads its board and writes its own files: one after
     # another they were 3.7 s of a four-bus board's 12.5 s grade)
     bus_events.doing('grading the board')
     if routed != board:
         escape_stamp(routed)
-    asked = [drc(routed, 'bus', '--nets', *pats), drc(routed, 'board'), drc(board, 'input')]
-    ask_r = drc(routed, 'router', '--nets', *net_patterns(rnames, keys)) if rnames else None
+    ask_out = drc(routed, ('board', ()), ('bus', ('--nets', *pats)), *([('router', ('--nets', *net_patterns(rnames, keys)))] if rnames else ()))
+    ask_in = drc(board, ('input', ()))
     # (...and THE GRADE'S OWN WORK BESIDE THEM: the walls, the plane balls and the supply cuts read nothing of the
     # checks' counts, which are taken where the verdict needs them, below -- waited for first, each grade stood three
     # seconds idle before it began, and longer where a group's ties ran the route step's plan beside it)
@@ -6302,8 +6291,8 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     if sup.get('cut'):
         walled = dict(walled, walled=list(walled['walled']) + [k_.split(' ', 1)[0] for k_ in sup['cut']],
                       supply_cut=sup['cut'], supply_cut_at=sup.get('at') or {}, supply_cut_to=sup.get('to') or {})
-    d_bus, d_out, d_in = (ask() for ask in asked)
-    d_router = ask_r() if ask_r else None
+    (d_out, d_bus, *more), (d_in,) = ask_out(), ask_in()
+    d_router = more[0] if more else None
     # (the violations the step made: the board's past those it came with, of which the bus nets' own are a part -- the
     # larger of the two, never their sum, which counted a bus net's new violation twice)
     n_drc = None if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)

@@ -981,7 +981,7 @@ the chain kept the part's next rung, routed the whole board on its fine
 grid for it, and a rail shipped open). The plan is asked of the
 board as it stood and of the tied board while the tied board is graded --
 each check a process of its own beside the step's (`plan_boxed_start`,
-`beside`: `SIDE_PROCS` of them at most, a grade's three `check_drc` runs
+`beside`: `SIDE_PROCS` of them at most, a grade's `check_drc` runs
 among them), since none of the three reads another's answer; the plan and
 the fanouts of the board as it stood start once the pass has pads to tie,
 beside the pass itself, and the fanouts of the tied board while its plan

@@ -1601,6 +1601,43 @@ LENGTH_ROWS = ('length-out-of-range', 'skew-out-of-range')
 DRC_TOL = ('--clearance-margin-mm', '0.0005')
 
 
+def check_board(path, json_path, log_path, env, more=(), came=False):
+    """check_drc of the board at `path` at the step's tolerance, `more` its arguments besides: its JSON at `json_path`, its words at `log_path`.
+    `came`: THE BOARD AS IT CAME to the step, the same to the byte for every bus of a group and for every grade of the step, is checked ONCE a
+    run, and what the check wrote kept for the rest (kicad_parser.kept: some tens of kilobytes a board)"""
+    def ask():
+        run([os.path.join(PYR, 'check_drc.py'), path, *DRC_TOL, '--max-print', '0', '--json', json_path, *more], env, log_path=log_path,
+            own_process=True)
+        return [open(f, 'rb').read() if os.path.isfile(f) else None for f in (json_path, log_path)]
+    if not came:
+        return ask()
+    if PYR not in sys.path:
+        sys.path.insert(0, PYR)
+    from kicad_parser import board_key, kept
+    said = kept(lambda: ('check_drc', board_key(path), DRC_TOL, tuple(more)), ask, good=lambda said: said[0] is not None)
+    for f, text in zip((json_path, log_path), said):
+        if text is not None:
+            with open(f, 'wb') as fh:
+                fh.write(text)
+
+
+def checks(path, asks, env, came=False):
+    """[(violations, length rows)] (drc_count) of the board at `path` for each of `asks` [(its JSON, its log, the arguments besides)], check_board's.
+    THE FIRST IS THE WHOLE BOARD'S, the others are of some of its nets (--nets A B), which leaves rows out and adds none: where the board has none, two
+    buses in three, theirs is not run, and the board's words stand for it. (Of no nets, where no bus told its own: no check and no count)"""
+    out = []
+    for json_path, log_path, more in asks:
+        if os.path.exists(json_path):
+            os.remove(json_path)
+        if out and out[0] == (0, 0) and len(more) > 1:
+            for whole, part in zip(asks[0], (json_path, log_path)):
+                shutil.copyfile(whole, part)
+        else:
+            check_board(path, json_path, log_path, env, more, came)
+        out.append(drc_count(json_path))
+    return out
+
+
 def drc_count(json_path, pulled=None):
     """(violations, length rows) of check_drc's --json: the violations less the rows of the board's length rules
     (LENGTH_ROWS), and those rows; (None, 0) when it wrote none.
