@@ -741,6 +741,10 @@ step says what it took:
 
 A pair that nothing is timed to is asked for once, at the price of the run.
 
+**The lanes of a link** that a clock pair of its own reads (a MIPI camera's, an HDMI port's:
+[which](matched-lengths.md#the-lanes-of-a-link)) are weighed so too, each with all the others:
+whichever comes out longest, the others and the clock are drawn out to it.
+
 Nor may such a pair be too short. No net of a group can be made shorter than the straight
 way between its own pads, so the strobe or clock has to be as long as the longest of these
 ways at least, and the ground beside it is free only now, before everything that is timed to

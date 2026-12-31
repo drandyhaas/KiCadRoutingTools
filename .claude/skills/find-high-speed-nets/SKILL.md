@@ -541,8 +541,9 @@ the same widths.
 The two lines of a fast pair have to arrive together, and the bits of a parallel bus with the
 clock they are read by. The last step of a routed board (`match_lengths.py`, run by
 `autoroute.py` and by its `--finish`) draws the short ones out in meanders. By itself it
-evens out each pair that `list_nets.py` calls `fast`, to 0.1 mm, and the bytes and addresses
-of a DDR memory. For everything else, and where the parts ask for another number, it reads
+evens out each pair that `list_nets.py` calls `fast`, to 0.1 mm, the bytes and addresses
+of a DDR memory, and the lanes of a MIPI, HDMI or LVDS link with the clock pair beside them, to
+10 ps, where the nets' names tell them (`docs/matched-lengths.md`, "The lanes of a link"). For everything else, and where the parts ask for another number, it reads
 what you record here, so look it up while you have the datasheets open:
 
 - **Where it stands:** the layout guide of the chip or module, or its datasheet's chapter on
@@ -551,6 +552,9 @@ what you record here, so look it up while you have the datasheets open:
 - **Record a pair** where the guide gives another number than 0.1 mm, and where a pair is
   fast and `list_nets.py` does not say so (a name without its link, a module's bare pin
   names). Not USB 2, CAN, RS-485 or an amplifier's inputs, unless their part's guide asks for it.
+- **Record the lanes of a link** whose names do not say that they are one (a module's bare pin
+  names, a link that comes to its connector through parts in series), and where the guide
+  gives another number than 10 ps: all its nets, `by` the two of the clock pair, `tolerance_ps`.
 - **Record a bus of single nets** (RGMII, ULPI, SDIO, QSPI, a parallel camera) where the guide
   says how far a bit may be from its clock: `by` names the clock. In ps the nets have to begin
   at one part; where each goes on through a resistor of its own, name the longer halves.

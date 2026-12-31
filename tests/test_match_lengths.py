@@ -41,6 +41,9 @@ A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its s
     an outer layer. A bit at the very edge of its limit stays narrow and is named; so does one that is recorded as matched and that no group here holds; the two
     lines of the strobe stay as they are.
 
+24. a link of pairs that a clock pair of its own reads (a camera's CSI0_D0, CSI0_D1, CSI0_CLK) is matched to that clock, told by the nets' names: each lane from one meander, its two lines
+    beside each other. Not a bus whose clock is one line, nor where the lanes are on record: then as that says. Where the pairs are laid, what one takes too much counts for all others.
+
 THE CHAIN: 14. autoroute.match_lengths ships the board with the meanders where no net more is open and no kind of violation has one
 more, else the board before it; the step stands in the plan after the straightening and before the power tracks, there and where another
 chain is finished, on a board with rules and on one with a DDR; --no-match-lengths leaves it out, and a board with neither has no word of it.
@@ -648,6 +651,42 @@ def drawn_wide(td):
     check('23. no violation, nothing open', not kinds and not broken, f'{kinds} {broken}')
 
 
+def a_link(td):
+    import match_lengths as ML
+    from fast_nets import save_length_groups
+    pairs = lambda its: {f'{n}_{s}': (row + k / 8, more) for n, (row, more) in its.items() for k, s in enumerate('PN')}          # noqa: E731
+    link = pairs({'CSI0_CLK': (0, 0), 'CSI0_D0': (4, 4), 'CSI0_D1': (8, 10)})
+    src, out = memory(td, 'link', link), os.path.join(td, 'link_out.kicad_pcb')
+    whose = lambda f: [(g.name, len(g.nets), g.by) for w in ML.groups_on(read(f), f) for g in w]                                  # noqa: E731
+
+    def far(path):
+        pcb = read(path)
+        g = next(g for w in ML.groups_on(pcb, path) for g in w)
+        g.read(pcb)
+        return {pcb.nets[n].name: ps for n, ps in g.lengths.items()}
+    pcb, said, text = step(src, out)
+    was, now, mm = far(src), far(out), lengths(pcb)
+    check('24. the lanes of a link and the clock pair they are read by are one group, by their names', whose(src) == [('CSI0 (MIPI)', 6, 'clock')], str(whose(src)))
+    check('24. ...each lane arrives within 5 ps of the clock, which was the first by 50', from_lead(was, link, 'CSI0_CLK') > 50 and from_lead(now, link, 'CSI0_CLK') <= 5
+          and said['groups'][0]['apart'] == [4, 0] and 'Group CSI0 (MIPI)' in text, f'{was} {now}')
+    check('24. ...the two lines of each beside each other, as long as each other', all(beside(pcb, f'{n}_P', f'{n}_N')[0] == 0 and 0.5 in beside(pcb, f'{n}_P', f'{n}_N')[1] and abs(mm[f'{n}_P'] - mm[f'{n}_N']) <= 0.1 for n in ('CSI0_CLK', 'CSI0_D0', 'CSI0_D1')),
+          f"{[beside(pcb, f'{n}_P', f'{n}_N') for n in ('CSI0_CLK', 'CSI0_D0', 'CSI0_D1')]} {mm}")
+    kinds, broken = grade(out)
+    check('24. ...no violation, nothing open', not kinds and not broken and not slanted(pcb), f'{kinds} {broken}')
+    timed = ML.timed_pairs(read(src), src)
+    check('24. what a lane takes too much counts for the four other lines of the link, where the pairs are laid', set(timed.values()) == {(4, 30.0)} and len(timed) == 6 and ML.timed_pairs(read(src), src, links=False) == {}, str(timed))
+    alone = {n: v for n, v in link.items() if 'CLK' not in n}
+    check('24. none without a clock pair; none on a bus whose clock is one line', whose(memory(td, 'link1', alone)) == whose(memory(td, 'link2', {'SD_CLK': (0, 0), 'SD_CMD': (1, 0), **{f'SD_D{k}': (2 + k, k) for k in range(4)}})) == [])
+    told = memory(td, 'link3', link)
+    with contextlib.redirect_stdout(io.StringIO()):
+        save_length_groups(told, {'camera': {'nets': sorted(link), 'tolerance_ps': 20, 'by': ['CSI0_CLK_P', 'CSI0_CLK_N'], 'why': 'its datasheet'}})
+    check('24. where the lanes are on record, the record alone counts', [n for n, *_rest in whose(told)] == ['camera, U1 to U2'], str(whose(told)))
+    from fast_nets import clocked_links
+    names = {'HDMI_RX_0_TMDS_CLOCK': 0, 'HDMI_RX_0_TMDS_DATA_2': 4, 'HTXC': 8, 'HTX0': 12, 'DSI_C': 16, 'DSI_D3': 20, 'LVDS7': 24}
+    got = [(n, len(nets)) for n, nets, *_rest in clocked_links(read(memory(td, 'link4', pairs({n: (row, 0) for n, row in names.items()}))))]
+    check('24. lanes and clocks as designers call them', got == [('HDMI RX0 TMDS (HDMI, DVI or DisplayPort)', 4), ('DSI (MIPI)', 4)], str(got))
+
+
 def tuner_bumps(piece):
     """one bump of 1 mm to either side in the middle of a piece"""
     x = math.dist(piece.a, piece.b) / 2
@@ -743,7 +782,7 @@ def a_check_that_follows(td):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='match_lengths_') as td_:
-        for part in (with_rules, an_area_and_kicads_word, a_hole_rule, without_rules, given_back, drawn_apart, drawn_wide, the_chain, a_check_that_follows):
+        for part in (with_rules, an_area_and_kicads_word, a_hole_rule, without_rules, given_back, drawn_apart, drawn_wide, a_link, the_chain, a_check_that_follows):
             part(td_)
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
     sys.exit(1 if BAD else 0)

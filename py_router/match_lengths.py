@@ -12,7 +12,8 @@ grades them (check_drc.length_groups). And, with rules or without, the groups of
 (length_matching.classify_ddr_nets), between the controller and each memory, by the time a signal takes (signal_time): each net of a byte
 to within TOLERANCE ps of its strobe, and to within half of it where there is ground; each address and command, which is read once a clock
 where a bit is read twice, to within ADDRESSES ps of the clock. A net that a rule holds as well stays inside that rule. A synchronous DRAM without strobes, and a HyperRAM, whose strobe is all it
-has of a DDR's, are slow enough to do without. And the groups that a datasheet holds together, as the skill that read it has recorded them
+has of a DDR's, are slow enough to do without. The lanes of a link that a clock pair of its own reads, a MIPI camera's or an HDMI port's (fast_nets.clocked_links):
+each to within TOLERANCE ps of that clock. And the groups that a datasheet holds together, as the skill that read it has recorded them
 (fast_nets), by whichever of the two it says.
 
 THE TWO LINES OF A PAIR are made equally long too, from end to end where it runs on through capacitors or resistors in series: of each
@@ -133,13 +134,14 @@ class Group:
     HIGH ps of the LEADS, the strobe or the clock it is read BY, ENDS {net: (pad, pad)} what it is timed between; MATES {net: its partner in a pair}.
     AIM: the ps from them that it is brought to where there is ground (half of HIGH); STAY: how far off it may stay before others are put out of theirs, or
     step aside, for it (HIGH); LINES: how many ps the two lines of a lead may be from each other (HIGH).
-    TOLD: a datasheet says so, by the record of the skill that read it; MEMORY what kind it is, as far as its nets' names say it (memory_kind)"""
+    TOLD: a datasheet says so, by the record of the skill that read it, or the nets' names, that it is a LINK of pairs (fast_nets.clocked_links); MEMORY what kind it is, as far as
+    its nets' names say it (memory_kind)"""
 
-    def __init__(self, name, kind, nets, low, high, declared=True, ends=None, by='', leads=(), mates=None, told=False, memory='', aim=None, stay=None, lines=None):
+    def __init__(self, name, kind, nets, low, high, declared=True, ends=None, by='', leads=(), mates=None, told=False, memory='', aim=None, stay=None, lines=None, link=False):
         self.name, self.kind, self.nets, self.low, self.high, self.memory = name, kind, list(nets), low, high, memory
         self.aim, self.stay, self.lines = high / 2 if aim is None and high else aim, stay or high, lines or high
         self.declared, self.ends, self.by, self.leads, self.mates, self.told = declared, ends or {}, by, list(leads), mates or {}, told
-        self.unit = 'ps' if kind == 'time' else 'mm'
+        self.unit, self.link = 'ps' if kind == 'time' else 'mm', link
         self.lengths, self.start, self.ways, self.arms = {}, {}, {}, {}
 
     def read(self, pcb, times=None):
@@ -349,7 +351,7 @@ def groups_on(pcb, board, tolerance=None):
     """[[Group]]: what is to be matched on the board PCB, read from the file BOARD, one list after the other: the groups of its rules, those that the skill
     find-high-speed-nets has recorded from datasheets, and of the memory nearest to each controller, then of those further on; [] where there is nothing"""
     from check_drc import length_groups
-    from fast_nets import recorded_groups
+    from fast_nets import clocked_links, recorded_groups
     from signal_time import SignalTime
     ids, times = {n.name: i for i, n in pcb.nets.items() if n.name}, SignalTime(pcb)
     # (a rule in picoseconds, over a tuning profile, is named by the grade: KiCad times such a net by that profile alone)
@@ -365,17 +367,25 @@ def groups_on(pcb, board, tolerance=None):
             rules.append(Group(name, 'skew', nets, None, most['mm'], told=True))
         else:
             _timed_groups(pcb, times, waves, name, nets, most['ps'], 'clock', [n for n in by if n in nets], 2, told=True)
+    # (the lanes of a link and its clock, by their names, where nobody has recorded them. TOLERANCE is less than AMD's UG863 lets a D-PHY's lane be from its clock at 4.5 Gb/s, 17 ps)
+    held |= {n for _name, nets, _most, _by, two in recorded_groups(pcb, board) if not two for n in nets}
+    for name, nets, clock, ends in clocked_links(pcb):
+        if held.isdisjoint(nets):
+            mates = {a: b for k in range(0, len(nets), 2) for a, b in (nets[k:k + 2], nets[k:k + 2][::-1])}
+            waves = waves or [[]]
+            waves[0].append(Group(name, 'time', nets, None, tolerance or TOLERANCE, False, ends, 'clock', clock, mates, told=True, link=True))
     return [rules + (waves[0] if waves else []), *waves[1:]] if rules or waves else []
 
 
-def timed_pairs(pcb, board):
+def timed_pairs(pcb, board, links=True):
     """{either net of a pair: (how many other nets are timed to it, mm of the longest straight way in its group)} for the pairs that a group is read by, the
-    strobes and clocks of the board's memories: what such a pair takes too much, each of the others has to be drawn out by afterwards"""
+    strobes and clocks of the board's memories, and for all pairs of a LINK that a clock of its own reads: what such a pair takes too much, each of the others has to be drawn
+    out by afterwards"""
     out = {}
-    for g in (g for wave in groups_on(pcb, board) for g in wave):
-        others = {n for n in g.nets if n not in g.leads}
-        for n in g.leads if others and g.kind == 'time' else ():
-            if n in g.mates:
+    for g in (g for wave in groups_on(pcb, board) for g in wave if links or not g.link):
+        for n in g.mates if g.kind == 'time' else ():
+            others = {m for m in g.nets if m not in ((n, g.mates[n]) if g.link else g.leads)}
+            if others:
                 had, longest = out.get(n, (set(), 0.0))
                 out[n] = had | others, max(longest, *(_straight(*g.ends[m]) for m in g.nets if m in g.ends))
     return {n: (len(its), longest) for n, (its, longest) in out.items()}

@@ -57,6 +57,46 @@ def is_pair_pin(pin, unsigned):
     return not MANY.search(pin) and bool(re.fullmatch(PAIR_PIN, words(unsigned)) or link_of((), [unsigned]))
 
 
+#: The links whose lanes are pairs that a clock pair beside them is read by. Counted on 643 boards of designers: they lay all lanes of 55 of 78 such links within 2 mm of
+#: one another. They do not where the clock is a single line: 16 of 132 (SD cards, flash memories, Ethernet's MII, a camera's or a display's parallel bus)
+CLOCKED = 'MIPI', 'LVDS', 'HDMI, DVI or DisplayPort'
+#: Which lane a word of a net's name says it is, and that it is the clock's: (what stands before that)
+LANE, CLOCK = re.compile(r'(.*?)(?:[TR]XD?|DA?T?A?|LANE|LN|CH|Y)?\d\d?'), re.compile(r'(.*?)(?:[TR]XC|CLOCK|CLK|CK|(?<![A-Z\d])C)\d?')
+
+
+def clocked_links(pcb):
+    """[(name, [net ids], [the two of the clock], {net: (pad, pad)})]: the links of the board PCB whose lanes a clock pair of their own is read by (CLOCKED), told by the names of
+    their nets, which are alike but for the lane (CSI0_D0_P, CSI0_CLK_P). The lanes are those that go where the clock goes; a link that runs on through parts in series
+    has a stretch on either side of them, each a link of its own here. {net: its way}: match_lengths.ends_of"""
+    from diff_xnet import find_ac_coupled_xnets
+    from match_lengths import FEW, ends_of
+    from net_queries import find_differential_pairs
+    pairs = {k: q for k, q in find_differential_pairs(pcb, ['*']).items() if q.is_complete}
+    its = {(q.p_net_id, q.n_net_id): (link_of_nets(pcb, (q.p_net_id, q.n_net_id)), q.p_net_name, q.n_net_name) for q in pairs.values()}
+    if not any(link in CLOCKED for link, *_names in its.values()):
+        return []
+    ends, lanes = {}, {}
+    for chain in [*([(q.p_net_id, q.n_net_id) for q in x.members] for x in find_ac_coupled_xnets(pcb, pairs)[0]), *([two] for two in its)]:
+        for n, way in (ends_of(pcb, chain) or {}).items():
+            ends.setdefault(n, way)
+    for two, (link, p, n) in its.items():
+        parts = {q.component_ref for q in ends.get(two[0], ()) if len(pcb.footprints[q.component_ref].pads) > FEW} if link in CLOCKED else ()
+        # (what the two names have in common, a number that stands alone drawn to the word before it: TMDS_DATA_2)
+        said = re.sub(r'(?<=[A-Z]) (?=\d\d?( |$))', '', words(''.join(a for a, b in zip(p, n) if a == b))).split()
+        for k in range(len(said) - 1, -1, -1) if parts else ():
+            clock, lane = CLOCK.fullmatch(said[k]), LANE.fullmatch(said[k])
+            if clock or lane:
+                lanes.setdefault((link, *said[:k], (clock or lane)[1], '*', *said[k + 1:]), ([], []))[not clock].append((two, parts))
+                break
+    out = []
+    for (link, *name), (clocks, others) in sorted(lanes.items()):
+        others = [two for two, parts in others if len(clocks) == 1 and parts == clocks[0][1]]
+        if others:
+            nets = [n for two in (clocks[0][0], *others) for n in two]
+            out.append((' '.join([*(w for w in name if w and w != '*'), f'({link})']), nets, list(clocks[0][0]), {n: ends[n] for n in nets}))
+    return out
+
+
 def link_of_nets(pcb, nets):
     """link_of the NETS {id} of one pair, or of one that runs on through parts in series, on the board PCB"""
     return link_of(*called(pcb, nets))
@@ -87,7 +127,7 @@ def fast_pairs(pcb, board, pairs):
     is fast by the names of its nets, by its pins or its connectors (link_of), and USB 2 where nothing says that it runs at full speed only"""
     from match_lengths import timed_pairs
     ids = {n.name: i for i, n in pcb.nets.items() if n.name}
-    timed, record, out = timed_pairs(pcb, board), {n: name for name, nets, *_more in recorded_groups(pcb, board) for n in nets}, {}
+    timed, record, out = timed_pairs(pcb, board, links=False), {n: name for name, nets, *_more in recorded_groups(pcb, board) for n in nets}, {}
     for p in map(tuple, pairs):
         its = [ids[n] for n in p if n in ids]
         what = "a memory's strobe or clock" if any(n in timed for n in its) else next((f'of the link {record[n]} on record' for n in its if n in record), None)
