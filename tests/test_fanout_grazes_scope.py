@@ -18,7 +18,10 @@ Pinned, for qfn_fanout (haasoscope U2) and bga_fanout (interf_u U9):
    check 1 is not passing on a board that lost it;
 3. the scoping counts what is new: the same written board scored against
    the CLEAN input's copper (as if the step had laid those tracks) counts
-   the graze -- so check 1 is not a scope that counts nothing.
+   the graze -- so check 1 is not a scope that counts nothing;
+4. only the nets of that copper are graded (on a large board the grade was
+   half of a small chip's fanout), and at a clearance that makes hundreds of
+   grazes the counts are those of a grade of every net.
 """
 import contextlib
 import io
@@ -124,6 +127,25 @@ def leg(cli, board, part, clearance, at, nets, d, fails):
     if g2.get('segment_segment', 0) < g0.get('segment_segment', 0) + len(ss):
         fails.append(f"{cli} {part}: scored against the clean input, the new "
                      f"tracks' graze is not counted ({g2})")
+    # 4. its own nets alone, and nothing missed by it
+    import check_drc
+    grade, asked = check_drc.run_drc, []
+
+    def all_nets(*a, **k):
+        asked.append(k.pop('net_ids', None))
+        return grade(*a, **k)
+    strict = 2 * clearance
+    few = fanout_drc_grazes(out, strict, base)
+    check_drc.run_drc = all_nets
+    try:
+        every = fanout_drc_grazes(out, strict, base)
+    finally:
+        check_drc.run_drc = grade
+    board_nets = len(_quiet(lambda: parse_kicad_pcb(out)).nets)
+    if few != every or not every['total']:
+        fails.append(f"{cli} {part}: graded by its own nets {few}, by all of them {every}")
+    if not asked or not asked[0] or len(asked[0]) >= board_nets:
+        fails.append(f"{cli} {part}: not only the nets of the step's copper are graded")
 
 
 def main():

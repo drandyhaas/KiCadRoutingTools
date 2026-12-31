@@ -8635,6 +8635,10 @@ def fanout_drc_grazes(out_path, clearance, input_copper, net_classes=False,
     new_segs = segs - input_copper[0]
     new_vias = vias - input_copper[1]
     new_geoms = {k[1:] for k in new_segs}
+    # (a row read below names one of these tracks or vias, so its net: no other net is graded. Copper
+    # of no net at all stands in rows under the other item's net, and the whole board is graded)
+    nets = {s.net_id for s in pcb.segments if (s.layer,) + _seg_geom(s.start_x, s.start_y, s.end_x, s.end_y) in new_segs} \
+        | {v.net_id for v in pcb.vias if (_nm(v.x), _nm(v.y)) in new_vias}
     net_clearances = None
     if net_classes:
         from list_nets import net_clearance_map
@@ -8647,7 +8651,8 @@ def fanout_drc_grazes(out_path, clearance, input_copper, net_classes=False,
         # many-sided paste openings the pass is most of the grade)
         rows = run_drc(out_path, clearance=clearance, quiet=True, max_print=0,
                        check_sizes=False, pcb_data=pcb,
-                       net_clearances=net_clearances, via_in_paste=False)
+                       net_clearances=net_clearances, via_in_paste=False,
+                       net_ids=None if 0 in nets else nets) if nets else []
     # #962: via-in-paste rows (and their accepted protected/inherited twins)
     # are a fab-protection finding, not a clearance graze; a fanout's own
     # stamped via-in-pad would otherwise inflate `total`. #995: an accepted
@@ -8698,7 +8703,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             within_margin: Optional[dict] = None,
             not_graded: Optional[list] = None,
             pattern_accounting: Optional[dict] = None,
-            via_in_paste: bool = True):
+            via_in_paste: bool = True, net_ids=None):
     """Run DRC checks on the PCB file.
 
     Args:
@@ -8772,6 +8777,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         via_in_paste: False skips the via-in-paste pass (#962) and the
             mask-opening one, their rows and their lines: for a caller that
             drops every such row, as `fanout_drc_grazes` does.
+        net_ids: as `net_patterns`, the nets named by their ids: only checks
+            involving at least one of them are made. None (default) = every net.
     """
     if within_margin is not None:
         # Set for this call only, as clearance_margin_mm below is.
@@ -9577,7 +9584,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
         if _scope_note and not quiet:
             print(f"NOTE: {_scope_note}")
     else:
-        matching_net_ids = None
+        matching_net_ids = None if net_ids is None else set(net_ids)
 
     # Check segment-to-segment violations using spatial index
     if not quiet:
