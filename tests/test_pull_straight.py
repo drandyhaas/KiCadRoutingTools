@@ -42,6 +42,7 @@ from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
+from board_shift import shift_board                                      # noqa: E402
 from run_utils import evidence, tool                                     # noqa: E402
 from test_pour_last import BAD, N, check, read, writer                   # noqa: E402
 
@@ -156,8 +157,7 @@ def main():
         check('5. asked again, it changes nothing', ways_of(again) == now and 'in 1 round(s)' in said, said[-300:])
         moved = [f[:-len('.kicad_pcb')] + '_moved.kicad_pcb' for f in (done, given)]
         for f, to in zip((done, given), moved):
-            r = subprocess.run([sys.executable, tool('board_frame.py'), f, to, '--shift', '-0.04086', '0.02223'], capture_output=True, text=True)
-            check('9. the board moves', r.returncode == 0 and 'shifted by' in r.stdout, (r.stdout + r.stderr)[-300:])
+            shift_board(f, to, '-0.04086', '0.02223')
         off, _said = step(moved[0], os.path.join(td, 'off.kicad_pcb'), '--given', moved[1])
         off = {n: (w[0], round(w[1], 3)) for n, w in ways_of(off).items()}
         check('9. moved off round coordinates, every track is pulled as it is on them', off == {n: (w[0], round(w[1], 3)) for n, w in now.items()},
@@ -168,7 +168,7 @@ def main():
                 ('as good', 'new', {'open': 1, 'drc': 0}, 'new'), ('a net more open', 'new', {'open': 2, 'drc': 0}, 'old'),
                 ('a violation more', 'new', {'open': 1, 'drc': 1}, 'old'), ('not graded', 'new', None, 'old'), ('the step failed', None, None, 'old')):
             ended, asked = [], []
-            ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw),
+            ch = SimpleNamespace(cur=None, given='the given', grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw),
                                  run=lambda kind, args, tag, hold=False, made=made: (asked.append((kind, args)), (made, None, None))[1])
             got = AP.pull_straight(ch, {}, 'old', old)
             check(f'6. {why}: {want} ships', got == (want, grade if want == 'new' else old) and len(ended) == 1

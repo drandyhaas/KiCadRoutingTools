@@ -68,12 +68,6 @@ with tempfile.TemporaryDirectory() as d:
     ok('R20' in failed, f'3. ...and runs no audit a route step deferred: {sorted(failed)}')
 
 with tempfile.TemporaryDirectory() as d:
-    shift, back = (f'python3 -X utf8 py_router/board_frame.py {{a}} {{b}} --shift {m}0.04 {m}0.02' for m in ('', '-'))
-    given = FINISH.replace(BOARD, d + '/s1.kicad_pcb')
-    rc, failed, _t = verdict(d, 'shift.sh', shift, ROUTE, given, back)
-    ok(rc == 0 and not failed, f'5. shifted, routed, finished, shifted back: {sorted(failed)}')
-    _rc, failed, _t = verdict(d, 'shift_bare.sh', shift, ROUTE, back)
-    ok(failed == {'R23'}, f'5. ...but not without the finishing command: {sorted(failed)}')
     pour = 'python3 -X utf8 py_router/route_planes.py {a} {b} --nets GND --plane-layers In1.Cu'
     bus = 'python3 -X utf8 awx/route_bus.py {a} {b} --rounds 1 --inproc'
     fan = ("python3 -X utf8 py_router/bga_fanout.py {a} --output {b} --component U1 --nets '*' '!GND' "

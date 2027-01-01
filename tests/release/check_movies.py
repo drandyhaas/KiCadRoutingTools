@@ -13,7 +13,7 @@ today's programs, on small boards of this repository, and held against that run'
 THE FOUR MOVIES, one line each at the end:
 
   routing    py_router/route_movie.py: six runs -- the Autorouter on kicad_files/watchy (nearly every step a board of four
-             layers has), on a generated ball array off the routing grid (the board is shifted, and shifted back), on one
+             layers has), on a generated ball array off the routing grid (it is shifted onto it), on one
              with a supply the route leaves in tracks (it gets an area), on one with a byte of a DDR memory (its nets are
              drawn out to arrive with their strobe), on one with two buses (--bus-step); and a recorded chain that ends
              with the finishing command, as the plan-pcb-routing skill ends every chain
@@ -131,13 +131,10 @@ class Board:
     """a board file as the gate reads it: `copper` its tracks and vias {key}, `pours` {(net, layer): how many}, `parts`
     {reference: (x, y, turn, face)}, `rest` everything else by kind {(kind, what it says): how many}"""
 
-    def __init__(self, path=None, text=None, shift=(0.0, 0.0)):
+    def __init__(self, path=None, text=None):
         if text is None:
             with open(path, encoding='utf-8') as f:
                 text = f.read()
-        if shift != (0.0, 0.0):
-            from board_frame import nm_text, shift_text
-            text = shift_text(text, nm_text(shift[0]), nm_text(shift[1]))
         nets = {}
         self.copper, self.pours, self.parts, self.rest = set(), collections.Counter(), {}, collections.Counter()
         for x in tree(text)[1:]:
@@ -210,7 +207,7 @@ def lines_of(log, token):
 
 def chain_of(log):
     """what an Autorouter run printed of itself -> (the steps behind the board it shipped, in order: [{name, board, input,
-    tag, tool, what, result, shift}], its summary)"""
+    tag, tool, what, result}], its summary)"""
     name = lambda p: os.path.basename(p or '')                                                   # noqa: E731
     plan, summary = lines_of(log, 'AUTOROUTE_PLAN')[-1], lines_of(log, 'AUTOROUTE_SUMMARY')[-1]
     rows, made, last = {r['tag']: r for r in plan['steps']}, {}, None
@@ -218,14 +215,11 @@ def chain_of(log):
         d = json.loads(m.group(2))
         if m.group(1) == 'STEP' and d.get('state') == 'done' and d.get('tool') != 'grade':
             row = next((rows[k] for k in (d['tag'], d.get('parent')) if k in rows and rows[k]['tool'] == d['tool']), {})
-            by = re.search(r' shifted by (\((\S+), (\S+)\) mm)', d.get('result') or '')
-            made[name(d['board'])] = dict(board=d['board'], input=name(d['input']), tag=d['tag'], tool=d['tool'], what=row.get('what', ''),
-                                          result=f'the whole board moved by {by[1]}' if by else d.get('result') or '',
-                                          shift=(float(by[2]), float(by[3])) if by else None)
+            made[name(d['board'])] = dict(board=d['board'], input=name(d['input']), tag=d['tag'], tool=d['tool'], what=row.get('what', ''), result=d.get('result') or '')
             last = name(d['board'])
         elif m.group(1) == 'DECISION' and d.get('board') and name(d['board']) not in made and name(d['board']) != 'input.kicad_pcb':
-            made[name(d['board'])] = dict(board=d['board'], input=last, tag=d.get('step') or d['tag'], tool=None, what=d['why'], result='', shift=None)
-    at = last if summary.get('frame') else name(summary.get('final_step'))
+            made[name(d['board'])] = dict(board=d['board'], input=last, tag=d.get('step') or d['tag'], tool=None, what=d['why'], result='')
+    at = name(summary.get('final_step'))
     line = []
     while at in made and made[at] not in line:
         line.append(dict(made[at], name=os.path.splitext(at)[0]))
@@ -274,11 +268,6 @@ def follow(frames, steps, first, prefix='', did=None):
         on = frames[its[-1]]['copper']
         if on != now.copper:
             fault(f"the copper on screen at its end is not its board's: {len(on - now.copper)} piece(s) the board has not, {len(now.copper - on)} not shown")
-        if s.get('shift'):                                         # (.get: a step of a chain by hand has none)
-            # (the whole board moved: held against the board before it, moved by what the run says)
-            was = Board(first_of(s), shift=s['shift'])
-            if did is not None:
-                did.add(s['tool'])
         if now.copper != was.copper and not any(frames[i]['lit'] for i in its):
             fault('changed copper, and no frame of the movie shows which')
         moved = now.moved(was)
@@ -435,9 +424,9 @@ def a_supply():
 
 
 def off_the_grid():
-    """a ball array a few hundredths of a millimetre off the routing grid (tests/test_autoroute_field_frame.py's board)"""
-    import test_autoroute_field_frame
-    return test_autoroute_field_frame.plain_text()
+    """a ball array a few hundredths of a millimetre off the routing grid (tests/test_parts_onto_the_grid.py's board)"""
+    import test_parts_onto_the_grid
+    return test_parts_onto_the_grid.wired_array()
 
 
 def two_buses():

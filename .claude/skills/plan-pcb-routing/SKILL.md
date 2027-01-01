@@ -3532,10 +3532,11 @@ every step of the chain on `--grid-step 0.05`. Make the choices
    is unlocked and no copper ends on its pads yet, nudge it there first,
    before the planes step:
    `python3 py_placer/place_pose.py IN.kicad_pcb OUT.kicad_pcb set U3 X Y --allow-routed`
-   (at most 0.05 mm on each axis). Stay on 0.05 for the whole chain, as
-   before, when the part is locked off the grid (ask the user to move it --
-   one whose place is mechanical is theirs to move), when it is a grid array
-   (`bga_fanout.py`), or when its pitch is not whole 0.1 mm steps.
+   (at most 0.05 mm on each axis; refused there for a neighbour, the line on the
+   other side). Stay on 0.05 for the whole chain when it is a grid array
+   (`bga_fanout.py`), when its pitch is not whole 0.1 mm steps, or when a part
+   off the grid has to stay where it is (the user's `--keep-placement`, a locked
+   part, copper on its pads).
 2. **Fan it out with `--grid-step 0.1`.** Two stubs never run closer than their
    pins stand, so a pitch that takes the straight escapes takes the whole
    fan-out, and each stub ends on the grid.
@@ -3545,32 +3546,27 @@ every step of the chain on `--grid-step 0.05`. Make the choices
 The grid is whole-board, so halving it quadruples its cells: on a large board
 the 0.05 mm chain is the one that runs out of memory.
 
-**Ball arrays on the routing grid: the whole board is shifted, no part is
-moved.** The way between two neighbouring escape vias of a ball array runs along
-its rows and columns, and the grid passes it only where a line of the grid lies
-inside its few hundredths of a millimetre of spare. An array that stands a hair
-off the grid closes its whole field to every step. `autoroute.py` looks for the
-shift that puts the rows and columns of all arrays on the grid; ask it for that
-number, shift the board after the planes (and the bus step, Step 1a) and before
-the first fanout, and shift the finished board back by the same amount:
+**Tight pins and ball arrays go onto the grid too, each part by itself.** The way
+between two neighbouring escape vias of a ball array runs along its rows and columns,
+and the grid passes it only where a line of the grid lies inside its few hundredths of
+a millimetre of spare: an array a hair off the grid closes its whole field to every
+step. The same goes for a pin between two others where the user's own rules leave a
+track nothing to spare: 0.2 mm wide at 0.2 mm clearance out of 0.2 mm pins at 0.4 mm
+pitch, it fits on the pin's middle alone. `autoroute.py` works out every such shift;
+ask it, **with the flags the user's wishes stand for** (`--board-rules` where the
+board's own rules are kept, `--keep-placement` where no part may move, and
+`--bus-step` where the plan has one), and make them all in one call before the planes
+step:
 
 ```bash
-python3 -X utf8 py_router/autoroute.py board.kicad_pcb /tmp/dry.kicad_pcb --dry-run     # AUTOROUTE_ANALYSIS "frame": {"dx", "dy", "on", "of", ..}, or no "frame": nothing to do
-python3 -X utf8 py_router/board_frame.py board_step1.kicad_pcb board_step1f.kicad_pcb --shift <dx> <dy>
-# ... every fanout, the caps, the pairs, the route steps, the finishing command
-python3 -X utf8 py_router/board_frame.py board_finished_f.kicad_pcb board_finished.kicad_pcb --shift <-dx> <-dy>
+python3 -X utf8 py_router/autoroute.py board.kicad_pcb /tmp/dry.kicad_pcb --dry-run [--board-rules] [--keep-placement] [--bus-step]     # AUTOROUTE_ANALYSIS "moves": {"U3": [dx, dy, x, y, rot], ..}; "grid": the grid step of the whole chain; "later_grid", where it says one: that of every route pass but the first
+python3 -X utf8 py_placer/place_pose.py board.kicad_pcb board_on_grid.kicad_pcb set U3 <x+dx> <y+dy> set U7 <x+dx> <y+dy> --allow-routed
 ```
 
-The finishing command's `--given` board has to stand in the same frame: shift a
-copy of the board the chain started from as well. **Leave the last command, the
-shift back, out of the plan file and run it by hand when the plan has ended**: the
-plan checker takes the finishing command as the last one that writes a board and
-refuses a plan with another after it (R04, R22, R23). The GUI plan has no step for
-the shift; a plan with one is run from its `.sh` form. **With a shift, take a
-fine-pitch part's nudge from the same dry run** (`"moves": {"U3": [dx, dy, x, y,
-rot]}`: set it to x + dx, y + dy, on the board before the shift): it puts the pins on
-the grid of the shifted board. A move worked out on the board as it stands takes them
-off that grid again.
+**Tracks that lie closer on the fine grid.** 0.25 mm wide at 0.2 mm clearance is a track
+every 0.45 mm on the 0.05 mm grid and every 0.5 mm on the other. The first route pass, with
+every net to route, still takes `--grid-step 0.1`, in a fraction of the time; the passes
+after it take `--grid-step 0.05` (`later_grid` above).
 
 ### Power Net Width Options
 

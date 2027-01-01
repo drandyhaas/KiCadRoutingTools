@@ -222,15 +222,6 @@ def main(argv=None):
                   f"{a['track']:g}, via {a['via']:g}/{a['drill']:g}"
                   + (f" -- not the bus step's own, its minimums lowered to what it drew: "
                      f"{', '.join(f'{k} {v}' for k, v in on_bus.items())}" if on_bus else ''), flush=True)
-        # (the frame of the arrays the bus step served, which the chain after it routes in: autoroute.field_frame,
-        # at the chain's sizes and the field's own via)
-        from kicad_parser import parse_kicad_pcb
-        with contextlib.redirect_stdout(sys.stderr):
-            fr = ar.field_frame(parse_kicad_pcb(board),
-                                ar.field_vias(h['served'], a['via'], a['parts'], a['via'], a['fine_via']),
-                                a['track'], a['clearance'])
-        if fr:
-            a['frame'] = fr
         return a
 
     def bus_step(ch, a):

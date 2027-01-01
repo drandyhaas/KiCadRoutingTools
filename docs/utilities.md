@@ -76,7 +76,7 @@ Documented elsewhere: the routing CLIs `route.py` / `route_diff.py` /
 `run_plan.py` in [Claude Skills](claude-skills.md); `analyze_power_paths.py`, the
 analysis behind `/analyze-power-nets`, in [Power Nets](power-nets.md); the
 last steps of a whole-board route (`supply_blocks.py`, `grow_vias.py`,
-`pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `pour_last.py`) and `board_frame.py` under
+`pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `pour_last.py`) under
 [the autorouter](#its-last-steps-by-themselves) below;
 the placer's internals in [the placement README](../py_placer/placement/README.md);
 the release scripts (`package_pcm.py`, `install_plugin.py`, `update_metadata.py`,
@@ -3314,10 +3314,34 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
 1b. **Align** (the `align` row): a four-sided part at 0.5 mm pitch or finer whose pin rows
    stand off the 0.1 mm grid is moved onto it, by at most 0.05 mm on each axis
    (`place_pose.py`). Its escapes then end on the grid, and the board routes on 0.1 mm
-   instead of 0.05, a quarter of the cells. Not with `--keep-placement`, nor for a part
-   that is locked, turned to another angle than 90 degrees, has copper on its pads, or
-   has a pitch that is no whole number of 0.1 mm steps: with one such part, or a grid
-   array at 0.5 mm or finer, the board routes on 0.05 mm (`autoroute.lattice_plan`).
+   instead of 0.05, a quarter of the cells. Not for a part turned to another angle than
+   90 degrees, or with a pitch that is no whole number of 0.1 mm steps: with one such
+   part, or a grid array at 0.5 mm or finer, the board routes on 0.05 mm
+   (`autoroute.lattice_plan`). Pins within 0.005 mm of a line count as on it.
+
+   Each part that needs a line of the grid is moved so, by itself and before anything is
+   laid (`autoroute.room_moves`):
+
+   - *a part with no room beside the way out of its pins* (`autoroute.pin_ways`): a track
+     out of a 0.2 mm pin at 0.4 mm pitch, 0.2 mm wide at 0.2 mm clearance, has the pin's
+     own middle and nothing beside it, so a pin a hundredth of a millimetre off the grid
+     has no way;
+   - *a ball array* (`autoroute.channel_rooms`): every ball is escaped to a via a half
+     pitch off it on each axis, so the channel between two neighbouring vias runs along a
+     ball row or column with a spare of (pitch - via - track - 2 x clearance) / 2 either
+     side of its middle, 0.025 mm for 0.45 mm vias at 0.8 mm and 0.1/0.1 mm. Every channel
+     lies as far off the grid as the balls do, so an array a few hundredths of a millimetre
+     off it closes its whole field. One with no spare at all is left as it is.
+
+   On a board that routes on 0.05 mm they go onto that grid, by 0.025 mm at most. A part
+   another one stands too near to goes to the line on its other side, and where that is
+   refused too it stays. `--keep-placement`, a locked part and one with copper on its pads
+   stay as well; where that is a fine-pitch part or an array off the 0.1 mm grid, the board
+   routes on 0.05 mm.
+
+   Where the tracks lie farther apart on the 0.1 mm grid than on the other, 0.25 mm wide at
+   0.2 mm clearance every 0.5 mm instead of 0.45, only the first route pass goes by it, with
+   every net to route, and the passes after it by the 0.05 mm grid (`autoroute.later_grid`).
 
 2. **Planes first**: on 4+ layer boards, the fewest inner layers that put a
    plane next to every signal layer, so each signal layer has a reference:
@@ -3373,32 +3397,6 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    A setting the environment already gives is kept as it is.
    `awx/chain_after_bus.py` runs that same chain on a board a bus step has already
    routed.
-
-2b. **The frame** (`autoroute.field_frame`, the `frame` row and decision): the
-   fanouts and every step after them route on the board shifted -- rigidly, to
-   the nanometre, by `py_router/board_frame.py` -- so the ball rows and columns
-   of the arrays the chain routes through (those the bus step serves, and
-   every other it fans out) stand on the grid, and the board ships shifted
-   back. The bus step and a fanout escape every ball to a via a half pitch off
-   it on each axis, so the channel between two neighbouring vias runs along a
-   ball row or column with a spare of (pitch - via - track - 2 x clearance) / 2
-   either side of its middle (0.025 mm for 0.45 mm vias at 0.8 mm, 0.1/0.1 mm),
-   and a grid passes it only where one of its lines lies inside that spare.
-   Every channel of an array lies as far off the grid as its balls, so an
-   array placed a few hundredths of a millimetre off the 0.1 mm grid closed its
-   whole field to that grid and the route step found the way only at 0.05 mm
-   (four times the cells). The shift, per axis, is the one that puts the most
-   of the arrays' balls on a row or column inside its spare (an array with no
-   spare has no say), the smaller one on a tie; none when they stand on the
-   grid already. After a bus step it is the 0.1 mm grid's frame. Without one it
-   is the frame of the grid the board routes on, never at the cost of the
-   0.1 mm grid: a board whose fine-pitch parts can go onto the 0.1 mm grid in
-   its own frame but not in the arrays' routes on 0.1 mm in its own, and a
-   board on 0.05 mm routes in the arrays' frame of that grid (none where every
-   row and column lies inside its spare of it already). The fine-pitch parts
-   the align step moves are put on the grid of that frame, the grid decision
-   after the fanouts reads their escapes in it, and the chain's DRC baseline
-   is shifted with the board.
 
 3. **Fanout**: the part's shape is read from its copper pads, in its own
    frame, one land per pin, with each exposed pad set aside together with the
@@ -3853,7 +3851,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    chains joined, the one with the bus step took 9 % fewer vias and 5 % less track, and its
    board was the better on all but two, which were level; it took about twice the time.
    None of the first chain's steps is used again: what a kept bus step hands on changes
-   the grid's frame, the sizes and the fanouts after it. Where that chain's bus step is not
+   the parts' places on the grid, the sizes and the fanouts after it. Where that chain's bus step is not
    kept (2a.) it ends there, for the rest would be the first chain over again.
 
    Where the first chain joins every net the second begins when the first is done: its
@@ -4051,7 +4049,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A route pass that ended by its own plan is `done` with no `board`, and its `result` says why. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent`. A second chain (15.) is one row, `with_bus`: its start carries the `steps` that chain means to run, and the events of those are named `with_bus:<step>` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
 | `AUTOROUTE_OUTPUT` | when the best board so far changes | that board now stands at the output path (`output`): the step that made it (`tag`), its `open` nets, `open_nets` and `drc`, and `finished`, true once one of the last steps has been at it. What a run that is stopped leaves |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), the lines of antennas in tracks narrower than their ohms ask, outside their pads (`narrow_feeds`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`, [why](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), the vias the run laid with a hole finer than a fab's standard class drills (`fine_vias`: `[{net, at, size, drill}]`), the steps that ended with an error, so that the board has nothing of them (`failed`: `{tag: the last word of its log}`, also said in the run's last line: such a board can be whole and clean all the same, its pairs routed as single tracks), of a run with `--bus-step-too` (15.) what became of the second chain (`chains`: the nets then `open`, the grade, vias, mm and seconds of the chain `without` the bus step and of the one `with` it, which `ships` and `why`, or why there was no second one, `not_run`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), the nets that do not count as open because no track can join them as the board is drawn (`as_drawn`), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), what the board is by the rules it came with (`closing`) and the nets left open for one of them (`held_open`), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm, places}}`, [the places](power-nets.md#the-narrow-places-that-remain) with how long, how narrow and at which pad), the lines of antennas in tracks narrower than their ohms ask, outside their pads (`narrow_feeds`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`, [why](crystals-and-antennas.md#how-wide-the-line-to-an-antenna-is)), on a board with length groups the nets out of their limits (`lengths_left`: `{net: {mm, ps}}`, below 0 too short or too early, `ps` for a net of a memory; null where they are not matched), on one with a DDR how far from its strobe or clock the farthest net of each group arrives, before and now, and what that is good for (`memory_timing`: `[{group, from, farthest_ps, good_for}]`), and of the board that ships whether each byte runs on one layer with its strobe and every net arrives in time (`memory`: `good`, `said` in words, `groups` net by net), on one with fast pairs those whose two lines are still apart (`pairs_left`: `{pair: mm}`), each line that took a long way round (`round_ways`: `{net: [its mm, its partner's]}`) and the pairs whose lines hardly run side by side (`not_side_by_side`: `{pair: [mm beside each other, mm of the shorter line]}`), a pair given up whole for a net that would have stayed open (`given_up`: `[{pair, mm, side_by_side_mm}]`), the vias the run laid with a hole finer than a fab's standard class drills (`fine_vias`: `[{net, at, size, drill}]`), the steps that ended with an error, so that the board has nothing of them (`failed`: `{tag: the last word of its log}`, also said in the run's last line: such a board can be whole and clean all the same, its pairs routed as single tracks), of a run with `--bus-step-too` (15.) what became of the second chain (`chains`: the nets then `open`, the grade, vias, mm and seconds of the chain `without` the bus step and of the one `with` it, which `ships` and `why`, or why there was no second one, `not_run`), `seconds`; `note` when no route pass finished and an earlier board ships (`error` then says what each pass died of, and the run exits 1), `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off); with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.
@@ -4073,7 +4071,6 @@ number above.
 
 | Step | Command | Options |
 |------|---------|---------|
-| 2b. shift the board | `py_router/board_frame.py IN OUT --shift DX DY` | `--shift` (required): mm, at most six decimals. Everything on the board moves together; the opposite shift gives the board back to the digit |
 | 7. areas for supplies in tracks | `py_router/supply_blocks.py IN OUT [--track MM] [--leave NET ...]` | `--track` (default 0.3): the width of the tracks that could join a small supply on its own face, which then gets no area. `--leave`: supplies that stay in their tracks |
 | 7a. the small vias' holes, and those at a pad's edge | `py_router/grow_vias.py IN OUT --given BOARD --via-size MM --via-drill MM --holes-only [--clearance MM]` | `--given` (required): a via this board has too stays as it is. `--via-size` with `--via-drill` (required): the via the run was asked for, which none outgrows. `--clearance`: as in 8. |
 | 8. the last look at the tracks | `py_router/pull_straight.py IN OUT [--given BOARD] [--clearance MM]` | `--given`: a track this board has too stays as it is drawn, and a lock it has not is taken for the run's own. Without it every track may be straightened and led to the middle of its pad or via, but a locked one and a way that ends loose, which may be meant so. `--clearance`: the Default net class's, on a board that keeps [its own rules](configuration.md#the-boards-own-rules---escalation-board), whose distance from holes the tracks then keep too; without it the project's, which a step before that narrowed one net has written down |

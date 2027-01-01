@@ -310,12 +310,11 @@ def test_lattice_plan():
     """A fine-pitch four-sided part is put on the 0.1 mm grid rather than the
     board on 0.05: the move that puts its pin rows on the grid, or why not."""
     print("lattice plan")
-    expect(AP._row_offset([179.65, 179.25, 180.05], 0.1) == -0.05 or
-           abs(AP._row_offset([179.65, 179.25, 180.05], 0.1) + 0.05) < 1e-9,
-           "a row 0.05 off the grid moves 0.05 back")
-    expect(AP._row_offset([0.0, 0.5, 1.0], 0.1) == 0.0, "a row on the grid stays")
-    expect(AP._row_offset([0.0, 0.35], 0.1) is None, "rows at two offsets: no one move")
-    expect(AP._row_offset([], 0.1) == 0.0, "no row along this axis: no move")
+    row = lambda *at: AP._onto_lines([(v, 0.0) for v in at], 0.1)                     # noqa: E731
+    expect(row(179.65, 179.25, 180.05) == (-0.05, 3), "a row 0.05 off the grid moves 0.05 back")
+    expect(row(0.0, 0.5, 1.0) == (0.0, 3), "a row on the grid stays")
+    expect(row(0.0, 0.35)[1] == 1, "rows at two offsets: no one move")
+    expect(row() == (0.0, 0), "no row along this axis: no move")
 
     def plan(name, **kw):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -329,14 +328,14 @@ def test_lattice_plan():
     expect('align' in rows and 'U1' in rows['align']['what'],
            f"glasgow: the plan carries the align step ({list(rows)})")
     k = plan('glasgow_revC.kicad_pcb', keep_placement=True)
-    expect(k['grid'] == 0.05 and not k['moves'] and 'keep-placement' in k['fine_why'],
-           f"glasgow --keep-placement: no move, the board on 0.05 ({k['fine_why']})")
+    expect(k['grid'] == 0.05 and not k['moves'] and '--keep-placement' in k['fine_why'],
+           f"glasgow --keep-placement: no move, on 0.05, and why ({k['grid']}, {k['fine_why']})")
     h = plan('haasoscope_pro_max_test.kicad_pcb')
     expect(h['grid'] == 0.1 and h['moves'] == {} and h['lattice_parts'] == ['U2'],
            f"haasoscope: U2 already on the grid, nothing moves ({h['moves']})")
     q = plan('qfn_diffpair_escape.kicad_pcb')
-    expect(q['grid'] == 0.05 and 'copper already ends on its pads' in q['fine_why'],
-           f"copper on the part's pads: it stays, the board on 0.05 ({q['fine_why']})")
+    expect(q['grid'] == 0.05 and not q['moves'] and 'copper' in q['fine_why'],
+           f"copper on the part's pads: it stays, on 0.05 ({q['grid']}, {q['fine_why']})")
     o = plan('orangecrab_ext_pll.kicad_pcb')
     expect(o['grid'] == 0.05 and 'bga_fanout' in o['fine_why'],
            f"a fine grid array keeps the board on 0.05 ({o['fine_why']})")

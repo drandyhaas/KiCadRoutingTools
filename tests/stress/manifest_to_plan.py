@@ -185,11 +185,6 @@ REFUSED_TOOLS = {
     'run_plan.py': (
         'runs a whole GUI plan on the CLI (#507); a plan step cannot hold a '
         'plan. Load that plan in the AI tab instead'),
-    'board_frame.py': (
-        'shifts the whole board rigidly so a chain routes in the frame of its '
-        'ball arrays, and the chain\'s board is shifted back after its last '
-        'step (autoroute\'s frame step); the plan format has no step that moves '
-        'the board and moves it back. Run it on the CLI'),
     'supply_blocks.py': (
         'takes the tracks of supplies off the finished board and pours them on '
         'inner layers, one of autoroute\'s last steps; the plan\'s `finish` step '

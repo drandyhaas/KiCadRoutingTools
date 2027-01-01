@@ -221,14 +221,6 @@ class Plan:
         return [a for a in self.argvs if not is_check(a) and boards_in(a)
                 and tool_of(a)]
 
-    @property
-    def laying(self):
-        """`mutating`, but for the shift of the whole board onto the routing
-        grid and back (board_frame.py): it moves what is there and lays
-        nothing, so the board shifted back after the last step is that
-        step's board."""
-        return [a for a in self.mutating if tool_of(a) != 'board_frame.py']
-
 
 def _plan_sizes(p):
     """{route_bus size keyword: value} from the plan's last route.py step -- the chain's sizes, at which the bus step
@@ -388,7 +380,7 @@ def r_ends_on_route(p):
     final route.py, since a route step after a join may rip its net (#1360,
     #1646). They and the finishing command (is_finishing,
     r_finishing_step_is_last) are the only ones that may come after it."""
-    muts = list(p.laying)
+    muts = list(p.mutating)
     if muts and is_finishing(muts[-1]):
         muts.pop()
     if not muts:
@@ -401,7 +393,7 @@ def r_ends_on_route(p):
     last = tool_of(muts[-1])
     if last != 'route.py':
         after = (' (the hand joins after it do not change that)'
-                 if len(muts) < len(p.laying) else '')
+                 if len(muts) < len(p.mutating) else '')
         return [f'the last board-mutating command is {last}, not route.py{after}. '
                 f'Only route.py finalizes planes, so this ships a board whose '
                 f'welds and taps nothing verified. Only a hand join '
@@ -415,7 +407,7 @@ def r_finishing_step_is_last(p):
     that lays copper finds less room than it would have had, and may leave a
     net open for it, so it is the last command that writes a board, hand joins
     included."""
-    muts = list(p.laying)
+    muts = list(p.mutating)
     early = [k for k, a in enumerate(muts, 1) if is_finishing(a) and k < len(muts)]
     if not early:
         return []
@@ -435,17 +427,17 @@ def r_ends_finished(p):
     the user's, and none is straightened."""
     if not p.mutating:
         return []
-    last = (p.laying or p.mutating)[-1]
+    last = p.mutating[-1]
     if not is_finish(last):
         return ['the last board-mutating command is not the finishing one: end the plan with '
                 '`python3 -X utf8 py_router/autoroute.py <the last board> <the finished one> '
                 '--finish --given <the board the plan starts from>`']
     given, first = (values(last, '--given') or [None])[0], next(iter(boards_in(p.mutating[0])), None)
-    # (the board itself, a copy of it, or it in the frame the plan routes in)
+    # (the board itself or a copy of it)
     same = {os.path.basename(first or '')}
     for argv in p.mutating:
         its = [os.path.basename(b) for b in boards_in(argv)]
-        if tool_of(argv) in ('copy_board.py', 'board_frame.py') and len(its) > 1 and its[0] in same:
+        if tool_of(argv) == 'copy_board.py' and len(its) > 1 and its[0] in same:
             same.add(its[1])
     if given is None or os.path.basename(given) not in same:
         return [f'the finishing command takes --given {first or "<the board the plan starts from>"}'

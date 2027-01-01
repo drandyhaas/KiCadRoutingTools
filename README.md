@@ -847,7 +847,6 @@ KiCadRoutingTools/
 │   ├── via_places.py             # Where a via may stand, and how far apart those that tie a pour's layers together
 │   ├── finish_rules.py           # The rules a step on the finished board holds to, read off the board in one place
 │   ├── ground_finish.py          # Last steps: the ground tied, as far off the other nets as leaves it whole, its pins by spokes
-│   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
 │   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
 │   ├── held_first.py             # The short pieces of nets the plan holds first: a capacitor and its pin, a converter and its coil
 │   ├── converters.py             # Which nets, parts and pads are a converter's, and which pads get hot: the record first, else the circuit

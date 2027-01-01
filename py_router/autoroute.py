@@ -22,11 +22,17 @@ congestion before the router starts:
                    width and gap, the via and the fine via are held at what
                    the board's own .kicad_dru holds every net to
                    (custom_rule_floors)
-  1b. align       a fine-pitch QFN/QFP whose pin rows stand off the 0.1 mm
-                   routing grid is nudged onto it (place_pose), so its
-                   escapes end on the grid; not under --keep-placement, nor
-                   for a locked part, one with copper on its pads, a BGA, or
-                   a pitch the grid cannot hold
+  1b. align        each part that needs a line of the routing grid is shifted
+                   onto one (place_pose), by half a step at the most, before
+                   anything is laid: a fine-pitch QFN/QFP, so its escapes end
+                   on the grid; a ball array, for the channels between its
+                   escape vias (channel_rooms); a part whose pins have less
+                   room beside their way straight out than the grid's step
+                   (pin_ways). On the 0.1 mm grid, or on the 0.05 mm one where
+                   a fine-pitch part or an array cannot come onto that. Where
+                   the tracks lie closer on the finer one, the route passes
+                   after the first take it. Not under --keep-placement, nor a
+                   locked part or one with copper on its pads
   2. planes        on 4+ layer boards the fewest inner layers that put a
                    plane next to every signal layer (In1+In2 on 4 layers,
                    In1+In4 on 6, In1+In3+In6 on 8): GND, then the dominant
@@ -266,7 +272,6 @@ TOOLS = {
     'pose': os.path.join(REPO, 'py_placer', 'place_pose.py'),
     'diff': os.path.join(HERE, 'route_diff.py'),
     'route': os.path.join(HERE, 'route.py'),
-    'frame': os.path.join(HERE, 'board_frame.py'),
     'supply_blocks': os.path.join(HERE, 'supply_blocks.py'),
     'switch_patches': os.path.join(HERE, 'switch_patches.py'),
     'pour_last': os.path.join(HERE, 'pour_last.py'),
@@ -605,20 +610,28 @@ def fanout_parts(pcb):
 NOT_FANNED_MIN_PADS = 16
 
 
-def _row_offset(vals, grid):
-    """The move (mm) that puts every coordinate in VALS on a GRID line, the
-    shorter way; 0.0 for none given; None when they sit at different
-    offsets from the grid, so no one move puts them all on it."""
-    if not vals:
-        return 0.0
-    rs = []
-    for v in vals:
-        r = v / grid - math.floor(v / grid)
-        rs.append(0.0 if r > 1 - 1e-6 else r)
-    if max(rs) - min(rs) > 1e-6:
-        return None
-    r = rs[0] * grid
-    return -r if r <= grid / 2 + 1e-9 else grid - r
+def _onto_lines(its, grid):
+    """(the shift in mm, half a step of GRID at the most and to the nanometre, how many it serves): the one that puts the most of ITS,
+    [(where it stands on an axis, how far off a line of GRID it may stand)] in mm, within their room of a line; of those the one that
+    leaves the tightest of them the most, then the smaller, back at half a step. 0.0 where all of them have a line already."""
+    import numpy as np
+    if not its:
+        return 0.0, 0
+    g = int(round(grid * 1e6))
+    # (those that stand alike to the grid count as one: a large array has thousands of balls)
+    from collections import Counter
+    alike = sorted(Counter((int(round(at * 1e6)) % g, int(math.floor(room * 1e6 + 1e-6))) for at, room in its).items())
+    at, room, n = (np.array(v, dtype=np.int64)[:, None] for v in zip(*((a, r, c) for (a, r), c in alike)))
+    cand = np.unique(np.concatenate([(-at[:, 0]) % g, np.arange(0, g, 10)]))
+    cand = np.where(2 * cand >= g, cand - g, cand)
+    off = (at + cand[None, :]) % g
+    off = np.minimum(off, g - off)
+    served = ((off <= room) * n).sum(axis=0)
+    if int(served[np.flatnonzero(cand == 0)[0]]) == len(its):
+        return 0.0, len(its)
+    left = np.where(off <= room, room - off, g).min(axis=0)
+    best = int(np.lexsort((cand, np.abs(cand), -left, -served))[0])
+    return int(cand[best]) / 1e6, int(served[best])
 
 
 def _pads_carry_copper(pcb, fp):
@@ -636,54 +649,100 @@ def _pads_carry_copper(pcb, fp):
             or any(v.net_id in nets and on(v.x, v.y, v.net_id) for v in pcb.vias))
 
 
-def lattice_plan(pcb, fine_parts, grid, may_move=True, origin=(0.0, 0.0)):
+def pin_rows(fp, ref, tool):
+    """Where the pins of the fine-pitch part FP (REF, fanned out by TOOL) stand along their rows: ([x of a pin of a row along x,
+    which leaves it along y], [y of a pin of a row along y], '') -- or (None, None, why): no four-sided part, or one at an angle."""
+    from qfn_fanout.layout import analyze_qfn_layout, analyze_pad
+    if tool != 'qfn':
+        return None, None, f"{ref} is fanned out by {'bga_fanout' if tool == 'bga' else 'a via-drop'}"
+    lay = analyze_qfn_layout(fp)
+    if lay is None:
+        return None, None, f"{ref}'s pin rows could not be read"
+    xs, ys = [], []
+    for pad in fp.pads:
+        if pad.pad_type == 'np_thru_hole':
+            continue
+        info = analyze_pad(pad, lay)
+        if info.side == 'center':
+            continue
+        ex, ey = info.escape_direction
+        if abs(ex) < 1e-6:
+            xs.append(pad.global_x)        # a row along x, escaping along y
+        elif abs(ey) < 1e-6:
+            ys.append(pad.global_y)
+        else:
+            return None, None, f"{ref} sits at an angle to the grid"
+    return xs, ys, ''
+
+
+def stays(pcb, fp, may_move=True):
+    """Why the part FP stays where it is, or None: MAY_MOVE False (--keep-placement), it is locked, or copper ends on its pads"""
+    if not may_move:
+        return '--keep-placement holds it'
+    if getattr(fp, 'locked', False):
+        return 'it is locked'
+    return 'copper already ends on its pads' if _pads_carry_copper(pcb, fp) else None
+
+
+def lattice_plan(pcb, fine_parts, grid, may_move=True, ways=()):
     """How every fine-pitch part to fan out (FINE_PARTS, [(ref, tool)]) gets
-    its pins onto GRID -- in the frame the fanouts run in, the board shifted by
-    ORIGIN (field_frame) --, so its fanout can end every escape there:
+    its pins onto GRID, so its fanout can end every escape there:
     ({ref: [dx, dy]} for the parts to move -- empty when all are on it
     already -- , '') or (None, why) when one cannot: a grid array (its
     escapes are vias between balls, not stubs), a part whose pin rows are not
     along the grid or not one move off it, or one off it that is locked, has
     copper on its pads, or may not move (MAY_MOVE False, --keep-placement).
     Only the pin rows' positions ALONG each row matter: a stub runs out
-    from its pin and can stop at any grid line."""
-    from qfn_fanout.layout import analyze_qfn_layout, analyze_pad
+    from its pin and can stop at any grid line. On it: within
+    qfn_fanout.ON_GRID_MM, for the pins of a part drawn in inches, or turned,
+    stand a micrometre or two off their pitch -- or within what WAYS
+    (pin_ways) gives the pin, where that is less."""
+    from qfn_fanout import ON_GRID_MM
     moves = {}
     for ref, tool in fine_parts:
         fp = pcb.footprints[ref]
-        if tool != 'qfn':
-            return None, f"{ref} is fanned out by {'bga_fanout' if tool == 'bga' else 'a via-drop'}"
-        lay = analyze_qfn_layout(fp)
-        if lay is None:
-            return None, f"{ref}'s pin rows could not be read"
-        xs, ys = [], []
-        for pad in fp.pads:
-            if pad.pad_type == 'np_thru_hole':
-                continue
-            info = analyze_pad(pad, lay)
-            if info.side == 'center':
-                continue
-            ex, ey = info.escape_direction
-            if abs(ex) < 1e-6:
-                xs.append(pad.global_x + origin[0])        # a row along x, escaping along y
-            elif abs(ey) < 1e-6:
-                ys.append(pad.global_y + origin[1])
-            else:
-                return None, f"{ref} sits at an angle to the grid"
-        dx, dy = _row_offset(xs, grid), _row_offset(ys, grid)
-        if dx is None or dy is None:
-            return None, f"{ref}'s pin pitch is not a whole number of {grid:g} mm steps"
-        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+        xs, ys, why = pin_rows(fp, ref, tool)
+        if why:
+            return None, why
+        room = {(ax, round(at, 6)): r for of, ax, at, r in ways if of == ref}
+        d = []
+        for ax, vals in (('x', xs), ('y', ys)):
+            shift, n = _onto_lines([(v, min(ON_GRID_MM, room.get((ax, round(v, 6)), ON_GRID_MM))) for v in vals], grid)
+            if n < len(vals):
+                return None, f"{ref}'s pin pitch is not a whole number of {grid:g} mm steps"
+            d.append(round(shift, 6) + 0.0)                     # no -0.0
+        if not any(d):
             continue
-        off = f"{ref}'s pins are {max(abs(dx), abs(dy)):g} mm off the {grid:g} mm grid"
-        if not may_move:
-            return None, off + ' and --keep-placement holds it'
-        if getattr(fp, 'locked', False):
-            return None, off + ' and it is locked'
-        if _pads_carry_copper(pcb, fp):
-            return None, off + ' and copper already ends on its pads'
-        moves[ref] = [round(dx, 6) + 0.0, round(dy, 6) + 0.0]   # no -0.0
+        why = stays(pcb, fp, may_move)
+        if why:
+            return None, f"{ref}'s pins are {max(map(abs, d)):g} mm off the {grid:g} mm grid and {why}"
+        moves[ref] = d
     return moves, ''
+
+
+def room_moves(pcb, arrays, ways, grid, may_move=True):
+    """({ref: [dx, dy]}, {ref: why}): the shift, by half a step of GRID at the most, that gives the most rows of a part a line of GRID
+    where a track finds its room: of each of ARRAYS (channel_rooms) the channels between the escape vias of its balls, of each part of
+    WAYS (pin_ways) the ways straight out of its pins. And the parts of ARRAYS with channels that stay off it, with why: one that may
+    not be moved, or whose rows no one shift brings all onto it (at 0.65 mm every second one, on the 0.1 mm grid)."""
+    its = {ref: {ax: [(getattr(p, 'global_' + ax), room) for p in pcb.footprints[ref].pads if p.pad_type != 'np_thru_hole']
+                 for ax in ('x', 'y')} for ref, room in arrays.items()}
+    for ref, ax, at, room in ways:
+        if room < grid / 2 - 1e-6:                              # (one with half a step to either side always has a line)
+            its.setdefault(ref, {'x': [], 'y': []})[ax].append((at, room))
+    moves, held = {}, {}
+    for ref, rows in sorted(its.items()):
+        on = [_onto_lines(rows[ax], grid) for ax in ('x', 'y')]
+        d, why = [round(shift, 6) + 0.0 for shift, _n in on], ''
+        if any(d):
+            why = stays(pcb, pcb.footprints[ref], may_move)
+            if not why:
+                moves[ref] = d
+        if ref in arrays and not why and any(n < len(rows[ax]) for ax, (_s, n) in zip(('x', 'y'), on)):
+            why = 'no one shift brings all its rows onto it'
+        if ref in arrays and why:
+            held[ref] = why
+    return moves, held
 
 
 def plane_layers(n):
@@ -913,25 +972,49 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
             'clearance': bc, 'clearance_why': bc_why, 'track': track}
 
 
-def field_frame(pcb, arrays, track, clearance, grid=GRID_COARSE):
-    """The frame the chain routes in (board_frame): {'dx', 'dy': the shift in mm, 'on', 'of': the ball rows and
-    columns of ARRAYS ({ref: the via its field is laid with}: the ball arrays the bus step serves and every other the
-    chain fans out) it puts within their channels' spare of the GRID grid, of all, 'arrays': those with a channel} --
-    or None when the arrays stand on that grid already, or none of them has a channel.
+def pin_ways(pcb, track, clearance, least=None):
+    """The ways straight out of the pins of PCB that stand in a row between two others, [(part, 'x' or 'y': the axis the row runs
+    along, the middle of the way on it, how far off that middle a track may run)] in mm: a track of TRACK (or LEAST, the narrowest
+    the run may neck to, where TRACK does not fit) runs on the pin and CLEARANCE off its neighbours, or what they ask for themselves.
+    No way where not even LEAST fits; pins with no net, square ones and those wider along their row than across it are left out."""
+    from mask_openings import pad_asks
+    out = []
+    for ref, fp in pcb.footprints.items():
+        pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole' and abs(p.rect_rotation) < 1e-6]
+        for ax in ('x', 'y'):
+            rows = {}
+            for p in pads:
+                at, off, along, across = (p.global_x, p.global_y, p.size_x, p.size_y) if ax == 'x' else (p.global_y, p.global_x, p.size_y, p.size_x)
+                if along < across - 1e-6:
+                    rows.setdefault(round(off, 3), []).append((at, along / 2, p))
+            for row in rows.values():
+                row.sort(key=lambda q: q[0])
+                for (a, ha, pa), (b, hb, pb), (c, hc, pc) in zip(row, row[1:], row[2:]):
+                    if not pb.net_id:
+                        continue
+                    lo = b - hb if pa.net_id == pb.net_id else max(b - hb, a + ha + max(clearance, pad_asks(pa, fp.layer)) + track / 2)
+                    hi = b + hb if pc.net_id == pb.net_id else min(b + hb, c - hc - max(clearance, pad_asks(pc, fp.layer)) - track / 2)
+                    if hi < lo - 1e-6 and least and least < track:
+                        lo, hi = lo - (track - least) / 2, hi + (track - least) / 2
+                    if hi >= lo - 1e-6:
+                        out.append((ref, ax, (lo + hi) / 2, max(0.0, (hi - lo) / 2)))
+    return out
+
+
+def channel_rooms(pcb, arrays, track, clearance):
+    """{ref: how far (mm) a track may run off the middle of the channels of the ball array REF}, of ARRAYS ({ref: the via its field is
+    laid with}: those the bus step serves and every other the chain fans out), one whose channels no track passes left out.
 
     The bus step (and a fanout) escapes every ball of an array to a via beside it, a half pitch off on each axis, so
     the field's channels -- the way between two neighbouring vias -- run along the ball rows and columns, each with a
     spare of (pitch - via - track - 2 x clearance) / 2 either side of its middle: the via the field's own (the
     commonest size inside the array, else the one ARRAYS gives), the track and clearance the chain's. A grid passes
     such a channel only where a line of it lies inside that spare, and every channel of one array lies as far off the
-    grid as its balls; an array a few hundredths of a millimetre off the coarse grid closes its whole field to it.
-    Shifted by this frame, the arrays' rows and columns stand on the grid (board_frame.array_frame, per axis: the most
-    balls, then as far inside their spare as they go; no shift on an axis where every row or column is inside it
-    already)."""
+    grid as its balls: an array a few hundredths of a millimetre off the coarse grid closes its whole field to it. So
+    it is shifted onto the grid before anything is laid (room_moves), as the fine-pitch parts are."""
     from collections import Counter
     from bga_fanout.grid import analyze_bga_grid
-    import board_frame
-    slack = {}
+    out = {}
     for ref in arrays:
         fp = pcb.footprints.get(ref)
         g = analyze_bga_grid(fp) if fp is not None else None
@@ -940,65 +1023,20 @@ def field_frame(pcb, arrays, track, clearance, grid=GRID_COARSE):
         sizes = Counter(round(v.size, 4) for v in pcb.vias
                         if g.min_x <= v.x <= g.max_x and g.min_y <= v.y <= g.max_y)
         v = sizes.most_common(1)[0][0] if sizes else arrays[ref]
-        slack[ref] = (min(g.pitch_x, g.pitch_y) - v - track - 2 * clearance) / 2
-    dx, dy, said = board_frame.array_frame(pcb, slack, grid)
-    if not (dx or dy):
-        return None
-    return {'dx': dx, 'dy': dy, 'on': said['x'][0] + said['y'][0], 'of': said['x'][1] + said['y'][1],
-            'arrays': said['arrays'], 'grid': grid}
+        spare = (min(g.pitch_x, g.pitch_y) - v - track - 2 * clearance) / 2
+        if spare > 1e-6:
+            out[ref] = spare
+    return out
 
 
 def field_vias(served, served_via, parts, via, fine_via):
-    """field_frame's ARRAYS: each ball array the bus step serves (SERVED) with the via it lays (SERVED_VIA), and each
+    """channel_rooms' ARRAYS: each ball array the bus step serves (SERVED) with the via it lays (SERVED_VIA), and each
     other the chain fans out (PARTS' grid arrays) with the via its fanout's first rung takes -- the fine via at
     FINE_VIA_PITCH or finer, else VIA"""
     out = {r: served_via for r in served}
     for ref, tool, pitch in parts:
         if tool == 'bga' and ref not in out:
             out[ref] = fine_via if pitch <= FINE_VIA_PITCH else via
-    return out
-
-
-def frame_text(fr):
-    """the frame's shift as the board file writes it: (dx, dy) decimal strings"""
-    import board_frame
-    return board_frame.nm_text(fr['dx']), board_frame.nm_text(fr['dy'])
-
-
-def enter_frame(ch, fr):
-    """The chain onto the frame FR (field_frame) after the bus step, or after the planes on a board with none, before
-    every fanout: the board it stands on and its baseline (the chain's input, which its DRC grades are measured
-    against) shifted, said as a decision. Refused (the shifted board would not be the board shifted), the chain routes
-    in the board's own frame."""
-    dx, dy = frame_text(fr)
-    out, _, _ = ch.run('frame', ['{IN}', '{OUT}', '--shift', dx, dy], 'frame')
-    if not out:
-        ch.decide('frame', False, "the shift was refused (its log says why): the chain routes in the board's own frame")
-        return
-    if getattr(ch, 'baseline', None):
-        import board_frame
-        base = os.path.join(ch.work, 'baseline_frame.kicad_pcb')
-        with contextlib.redirect_stdout(sys.stderr):
-            ch.baseline = board_frame.shift_board(ch.baseline, base, dx, dy)
-    ch.accept(out)
-    ch.frame = fr
-    ch.decide('frame', True,
-              f"the steps from here on route on the board shifted by ({dx}, {dy}) mm, and it ships shifted "
-              f"back: {fr['on']} of the {fr['of']} ball rows and columns of {', '.join(fr['arrays'])} then lie "
-              f"inside their channels' spare of the {fr.get('grid', GRID_COARSE):g} mm grid -- the channels between "
-              f"the escape vias of their fields, which a grid passes only where a line of it lies inside that spare",
-              shift=[fr['dx'], fr['dy']])
-
-
-def leave_frame(ch, board):
-    """BOARD, routed in the chain's frame, shifted back to the board's own: the board to ship, or None (refused)"""
-    fr = getattr(ch, 'frame', None)
-    if not fr or not board:
-        return board
-    import board_frame
-    ch.cur = board
-    out, _, _ = ch.run('frame', ['{IN}', '{OUT}', '--shift', board_frame.nm_text(-fr['dx']),
-                                 board_frame.nm_text(-fr['dy'])], 'frame_back', parent='frame')
     return out
 
 
@@ -1201,14 +1239,8 @@ def finish_with_patches(ch, a, board, grade):
 
 
 def _given_args(ch):
-    """--given BOARD, the board as the run was given it, in the frame the chain routes in; [] where there is none"""
-    if not ch.given:
-        return []
-    if not ch.frame:
-        return ['--given', ch.given]
-    import board_frame
-    with contextlib.redirect_stdout(sys.stderr):
-        return ['--given', board_frame.shift_board(ch.given, os.path.join(ch.work, 'given_frame.kicad_pcb'), *frame_text(ch.frame))]
+    """--given BOARD, the board as the run was given it; [] where there is none"""
+    return ['--given', ch.given] if ch.given else []
 
 
 def _finish_clearance(a):
@@ -1821,47 +1853,39 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # grid, and the board routes there when every escape ends on it
     # (run_plan decides, after the fanouts).
     fine_parts = [(ref, t) for ref, t, p in parts if p <= GRID_FINE_PITCH]
-
-    def lattice(fr_):
-        """lattice_plan in the frame FR_ (None: the board's own)"""
-        return (lattice_plan(pcb, fine_parts, GRID_COARSE, may_move=not keep_placement,
-                             origin=(fr_['dx'], fr_['dy']) if fr_ else (0.0, 0.0))
-                if fine_parts and not finish else ({}, ''))
-    # The chain routes in the frame of the ball arrays it routes through
-    # (field_frame): those the bus step serves and every other it fans out,
-    # the fine-pitch parts' pins put on the grid of that frame. After a bus
-    # step, the frame of the coarse grid. Without one, the frame of the grid
-    # the board routes on, never at the cost of the coarse grid: when the
-    # fine-pitch parts' pins can go onto the coarse grid in the board's own
-    # frame but not in the arrays', the board routes coarse in its own; when
-    # in neither, it routes fine, in the arrays' frame of the fine grid. A
-    # part may also be refused its move (place_pose, at run time): the board's
-    # own frame is then the one it routes in (own_frame, run_plan).
-    arrays = {} if finish else field_vias(extra['bus']['arrays'] if by_bus else [],
-                                          extra['bus']['via'] if by_bus else None, parts, via, fine_via)
-    fr = field_frame(pcb, arrays, track, clearance) if arrays else None
-    moves, fine_why = lattice(fr)
-    own = None
-    if fr and not by_bus:
-        moves0, why0 = lattice(None)
-        fine_fr = field_frame(pcb, arrays, track, clearance, grid=GRID_FINE)
-        if moves is None:
-            fr, moves, fine_why = (None, moves0, why0) if moves0 is not None else (fine_fr, None, why0)
-        elif moves:
-            own = {'moves': moves0, 'frame': fine_fr, 'fine_why': why0}
-    if fr:
-        extra['frame'] = fr
+    # The chain routes through ball arrays too, those the bus step serves and
+    # every other it fans out: the channels between their escape vias want a
+    # line of the grid (channel_rooms), and so do the ways straight out of pins
+    # with less room beside them than the grid's step (pin_ways). Each part is
+    # shifted onto the grid by itself, by half a step at the most, before
+    # anything is laid: on the coarse grid where that serves every fine-pitch
+    # part and every array, else on the fine one
+    may = not keep_placement
+    arrays = {} if finish else channel_rooms(pcb, field_vias(extra['bus']['arrays'] if by_bus else [],
+                                                             extra['bus']['via'] if by_bus else None, parts, via, fine_via), track, clearance)
+    ways = [] if finish else pin_ways(pcb, track, clearance, rungs[-1]['track'])
+    if not fine_parts or finish:
+        moves, fine_why = {}, ''
+    else:
+        moves, fine_why = lattice_plan(pcb, fine_parts, GRID_COARSE, may, ways)
+    fine = {ref for ref, _t in fine_parts}
+    more, held = room_moves(pcb, arrays, [q for q in ways if q[0] not in fine], GRID_COARSE, may)
+    if moves is not None and held:
+        moves, fine_why = None, '; '.join(f"the channels of {ref} are off the {GRID_COARSE:g} mm grid and {why}" for ref, why in held.items())
+    shifts = {**more, **moves} if moves is not None else room_moves(pcb, arrays, ways, GRID_FINE, may)[0]
 
     def posed(mv):
         """MV ({ref: [dx, dy]}) with each part's pose: {ref: [dx, dy, x, y, rot]}"""
         return {ref: d + [pcb.footprints[ref].x, pcb.footprints[ref].y, pcb.footprints[ref].rotation]
                 for ref, d in (mv or {}).items()}
-    if own is not None:
-        # the plan in the board's own frame, when the align the frame needs is refused (run_plan): its moves
-        # (None: none puts its pins on the coarse grid), and FRAME, the arrays' frame of the fine grid, the one the
-        # board routes in when it routes fine
-        extra['own_frame'] = dict(own, moves=None if own['moves'] is None else posed(own['moves']))
     grid = GRID_FINE if moves is None else GRID_COARSE
+    # (0.25 mm at 0.2 mm of clearance is a track every 0.45 mm on the fine grid
+    # and every 0.5 on the coarse one. The first pass, with every net to route,
+    # takes the coarse one all the same, in a fraction of the time; what it
+    # leaves open has the fine one, for the tenth may be what it lacked)
+    apart, apart_ = (math.ceil((track + clearance) / g - 1e-6) * g for g in (GRID_COARSE, GRID_FINE))
+    if grid == GRID_COARSE and apart > apart_ + 1e-9:
+        extra['later_grid'] = GRID_FINE
     lattice_parts = [ref for ref, _t in fine_parts] if moves is not None else []
     n_nets = sum(1 for n in pcb.nets.values() if n.name and len(n.pads) >= 2)
     congested = n_nets > CONGESTED_NETS or any(t == 'bga' and p <= 0.8 for _, t, p in parts)
@@ -1979,7 +2003,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 # their pins on it ({ref: [dx, dy, x, y, rot]}), and why a
                 # board routes on the fine grid from the start
                 lattice_parts=lattice_parts,
-                moves=posed(moves),
+                moves=posed(shifts),
                 fine_why=fine_why,
                 congested=congested, n_nets=n_nets, pair_nets=pairs, lines=lines,
                 globs=globs,
@@ -2306,9 +2330,6 @@ def step_summary(kind, text, summary, summary_min):
         return d, (f"{d['routed']} pair(s) routed, {d['failed']} failed"
                    + (f", {d['single_ended']} left to the route step"
                       if d['single_ended'] else ''))
-    if kind == 'frame':
-        said = [ln for ln in (text or '').splitlines() if ln.startswith('board_frame: ')]
-        return {}, said[-1][len('board_frame: '):] if said else 'no line printed'
     if kind == 'route':
         m = summary_min or {}
         d = {k: m[k] for k in ('routed', 'failed', 'vias', 'failed_single',
@@ -2471,8 +2492,6 @@ class Chain(ChainEvents):
         # settings of the shared router the steps from here on run with (the bus chain's, once a bus step is kept:
         # run_plan); one the environment already sets is kept as it is (child_env)
         self.env = {}
-        # the frame the fanouts and every step after them route in (field_frame, enter_frame), None in the board's own
-        self.frame = None
         # what the run does between its steps, for the front that runs it as a child (the steps' own come from their logs)
         from progress_stages import line_callback
         say = line_callback()
@@ -2932,9 +2951,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
     if a.get('moves') and not finish:
         row('align', 'pose', 'nudge ' + ', '.join(
                 f'{ref} by ({dx:g}, {dy:g}) mm' for ref, (dx, dy, *_r) in sorted(a['moves'].items())),
-            f'its pins then sit on the {GRID_COARSE:g} mm grid'
-            + (' of the frame the fanouts run in' if a.get('frame') else '')
-            + ', so its fanout ends every escape on the grid the board routes on')
+            f"its pins, or the channels between the vias of its balls, then have a line of the {a['grid']:g} mm grid the board routes on")
     if finish:
         row('input', 'grade', 'grade the input board',
             'it is itself a candidate: a route pass ships only if it beats it')
@@ -2962,14 +2979,6 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
                 + (f"; at {bus['clearance']:g} mm, {bus['clearance_why']}"
                    if bus.get('clearance_why') else '')
                 + (f"; NOT RUN: {bus['missing']}" if bus.get('missing') else ''))
-        if a.get('frame'):
-            fr = a['frame']
-            dx, dy = frame_text(fr)
-            row('frame', 'frame', f'shift the board by ({dx}, {dy}) mm for the fanouts and every step '
-                'after them, and back before it ships',
-                f"{fr['on']} of the {fr['of']} ball rows and columns of {', '.join(fr['arrays'])} then lie inside "
-                f"their channels' spare of the {fr.get('grid', GRID_COARSE):g} mm grid: the ways between the "
-                f"escape vias of their fields, which the grid passes only there")
         by_bus = set(bus.get('arrays') or ()) if bus.get('buses') and not bus.get('missing') \
             else set()
         for ref, tool, pitch in a['parts']:
@@ -3007,6 +3016,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
         + (f" ({GRID_FINE:g} if an escape of {', '.join(a['lattice_parts'])} ends off it)"
            if a.get('lattice_parts') and not finish else '')
         + (f" ({a['fine_why']})" if a.get('fine_why') and not finish else '')
+        + (f", {later_grid(a):g} in the passes after the first: its tracks lie closer there" if later_grid(a) < a['grid'] - 1e-9 else '')
         + (', power nets ' + ', '.join(
             f"{n} at {rail_width(a, n):g} mm" for n in a['power_nets'][:6])
            + (' ...' if len(a['power_nets']) > 6 else '')
@@ -3742,47 +3752,37 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         return route_passes(ch, a, L, costs, effort_factor, finish=True,
                             pairs=dict(before=given, laid=a['pairs_routed']) if given and a.get('pairs_routed') else None)
 
-    # 1b. the fine-pitch parts' pins onto the coarse grid (of the frame the
-    # fanouts run in), so their fanouts end every escape there; refused, the
-    # board fans out and routes fine -- but for a move the frame asks for
-    # (analyze's own_frame): the board then routes in its own frame, its
-    # parts moved onto the grid there, as analyze plans a board whose parts
-    # the frame would cost the coarse grid
+    # 1b. the parts that want one onto a line of the grid, each by itself
+    # (analyze's moves), before anything is laid
     def align(moves, tag, parent=None):
         ops = []
         for ref, (dx, dy, x, y, _rot) in sorted(moves.items()):
             ops += ['set', ref, f'{x + dx:.6f}', f'{y + dy:.6f}']
-        what = ', '.join(f'{ref} by ({dx:g}, {dy:g}) mm'
-                         for ref, (dx, dy, *_r) in sorted(moves.items()))
         out, _, _ = ch.run('pose', ['{IN}', '{OUT}', *ops, '--allow-routed'], tag, parent=parent)
         if out:
             ch.accept(out)
-        return out, what
+        return out
     if a.get('moves'):
-        out, what = align(a['moves'], 'align')
-        own = a.get('own_frame')
-        if out:
-            ch.decide('align', True, f'moved {what}: its pins sit on the {GRID_COARSE:g} mm grid'
-                      + (' of the frame the fanouts run in' if a.get('frame') else ''), board=out)
-        elif own is None:
+        g, went, stay = a['grid'], dict(a['moves']), []
+        if not align(went, 'align'):
+            # (one of them is refused, too near a neighbour there: each by itself, and that one to the line on its other side)
+            for ref, (dx, dy, *pose) in sorted(a['moves'].items()):
+                sides = sorted(((x, y) for x in {dx, dx - math.copysign(g, dx) if dx else 0.0}
+                                for y in {dy, dy - math.copysign(g, dy) if dy else 0.0}), key=lambda d: math.hypot(*d))
+                d = next((d for d in sides if align({ref: [*d, *pose]}, f'align_{ref}', parent='align')), None)
+                if d is None:
+                    stay.append(ref)
+                    del went[ref]
+                else:
+                    went[ref] = [round(d[0], 6), round(d[1], 6), *pose]
+            a['moves'] = went
+        fine = [ref for ref in stay if ref in a['lattice_parts'] or a['parts'] and ref in {r for r, t, _p in a['parts'] if t == 'bga'}]
+        if fine and a['grid'] == GRID_COARSE:
             a['grid'], a['lattice_parts'] = GRID_FINE, []
-            ch.decide('align', False, f'place_pose refused moving {what}; the board '
-                                      f'fans out and routes on {GRID_FINE:g} mm')
-        else:
-            said = f'place_pose refused moving {what} onto the grid of the frame'
-            if own['moves']:
-                out, what = align(own['moves'], 'align_own', parent='align')
-            if own['moves'] is not None and (out or not own['moves']):
-                a['frame'], a['moves'] = None, own['moves']
-                ch.decide('align', True, said + "; the board routes in its own frame" + (
-                    f", where it moved {what}: their pins sit on the {GRID_COARSE:g} mm grid" if out else
-                    f", where its pins sit on the {GRID_COARSE:g} mm grid"), board=ch.cur)
-            else:
-                a['frame'], a['grid'], a['lattice_parts'] = own['frame'], GRID_FINE, []
-                ch.decide('align', False, said + (f', and moving {what} in its own' if own['moves'] else '')
-                          + f': the board fans out and routes on {GRID_FINE:g} mm')
-            if not a['frame']:
-                ch.skip('frame', 'the align step left the board in its own frame')
+        ch.decide('align', bool(went), '; '.join([f'moved {ref} by ({dx:g}, {dy:g}) mm' for ref, (dx, dy, *_r) in sorted(went.items())]
+                                                 + [f'{ref} stays: no line of the {g:g} mm grid beside it clears its neighbours' for ref in stay])
+                  + (f": their pins, or the channels between the vias of their balls, have a line of the {g:g} mm grid" if went else '')
+                  + (f"; the board fans out and routes on {GRID_FINE:g} mm" if fine and g == GRID_COARSE else ''), board=ch.cur)
 
     # 2. planes, first
     if a['planes']:
@@ -3808,9 +3808,6 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         ch.decide('bus_chain', True, "the steps after the bus step run with the bus chain's settings: "
                   + (' '.join(f'{k}={v}' for k, v in said.items()) or 'every one already set in the environment'),
                   env=said)
-    # 2b. the frame of the ball arrays (analyze's field_frame) the fanouts and every step after them route in
-    if a.get('frame'):
-        enter_frame(ch, a['frame'])
     served = h['served'] if h else []
     crossed = costs_after_bus(ch, h, costs)
     a['after_bus'], costs = crossed != costs, crossed
@@ -4052,7 +4049,7 @@ def fanout_tips_off_grid(before, after, refs, grid):
             had[k] -= 1
         else:
             new.append(s)
-    tips = [t for t in QF.copper_tips(pb, new) if not QF.on_grid(t[1], grid)]
+    tips = [t for t in QF.copper_tips(pb, new) if not QF.on_grid(t[1], grid, mm=QF.ON_GRID_MM)]
     return QF.tip_names(pb, tips, refs)
 
 
@@ -4449,8 +4446,13 @@ def finest_sizes(a):
     """The finest sizes any pass of the route step draws, as ways_on's questions take them"""
     rungs = route_rungs(a)
     return dict(track=min(r['track'] for r in rungs), clearance=min(r['clearance'] for r in rungs),
-                via=rungs[-1].get('via', a['via']), drill=rungs[-1].get('drill', a['drill']), grid=a['grid'],
+                via=rungs[-1].get('via', a['via']), drill=rungs[-1].get('drill', a['drill']), grid=later_grid(a),
                 **({'own_rules': True} if a.get('board_rules') else {}))
+
+
+def later_grid(a):
+    """The grid of the passes after a first one: the fine one where the tracks lie farther apart on the coarse (analyze)"""
+    return min(a['grid'], a.get('later_grid') or a['grid'])
 
 
 def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=(), pairs=None):
@@ -4578,8 +4580,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         return b
 
     def later(r, alone=()):
-        """The arguments of every pass at R's sizes but the first: it may cross the planes"""
-        return _later_args(base_for(r, alone) + ['--layers', *L, '--layer-costs', *[
+        """The arguments of every pass at R's sizes but the first: it may cross the planes, and goes by the later grid"""
+        b = base_for(r, alone)
+        b[b.index('--grid-step') + 1] = str(later_grid(a))
+        return _later_args(b + ['--layers', *L, '--layer-costs', *[
             str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in rung_costs(a, r, L, costs)]], getattr(ch, 'env', None))
 
     groups = a.get('route_groups') or []
@@ -4789,7 +4793,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def asked_at(r):
         """R's sizes as the questions of ways_on take them"""
-        return dict(track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=a['grid'],
+        return dict(track=r['track'], clearance=r['clearance'], via=r.get('via', a['via']), drill=r.get('drill', a['drill']), grid=later_grid(a),
                     **({'own_rules': True} if a.get('board_rules') else {}))
 
     waits = {}                         # ({a board and sizes: what whose_distance says of it})
@@ -5225,7 +5229,7 @@ def unlock_lanes(board, given):
 
 class Output:
     """WHAT STANDS AT THE OUTPUT PATH while the run goes on: the best board so far, of whichever chain, from the first route pass that is kept on, as the
-    finished one will: whole, with its project and its rules, in the board's own frame, the bus step's locks off. So a run that is stopped, by hand or by a
+    finished one will: whole, with its project and its rules, the bus step's locks off. So a run that is stopped, by hand or by a
     time limit, leaves that and not nothing"""
 
     def __init__(self, path):
@@ -5235,11 +5239,7 @@ class Output:
         """BOARD of chain CH, graded GRADE, where none better stands there; where one as good does, only a FINISHED one, through the last steps or some of them"""
         if not grade or self.grade and not _improves(grade, self.grade) and not (finished and not _improves(self.grade, grade)):
             return
-        fr = getattr(ch, 'frame', None)
         try:
-            if fr:
-                import board_frame
-                board = board_frame.shift_board(board, os.path.join(ch.work, 'so_far.kicad_pcb'), board_frame.nm_text(-fr['dx']), board_frame.nm_text(-fr['dy']))
             _ship(board, self.path, ch.given)
         except (OSError, ValueError) as e:                  # (the run goes on; what it cannot write in the end it says itself)
             print(f"  {os.path.basename(board)} does not stand at the output: {e}", flush=True)
@@ -5398,7 +5398,7 @@ class WithTheBuses:
     """A SECOND CHAIN WITH THE BUS STEP (--bus-step-too). Where the step's own finder names a bus on the board and what it needs is installed (bus_census), the whole chain
     runs once more from the same board SRC, the buses routed whole before every fan-out, and the better board of the two ships: of 25 boards with a bus that
     both joined, the bus step's took 9 % fewer vias and 5 % less track, and was the better on all but two, which were level. None of the first one's steps is
-    used again: the frame, the sizes and the fan-outs are others then, and the planes take seconds. It ends at its bus step where that is not kept, and an error
+    used again: the parts' places on the grid, the sizes and the fan-outs are others then, and the planes take seconds. It ends at its bus step where that is not kept, and an error
     of it costs the run nothing but its time: the best board so far stands at the output (STANDS).
 
     WHEN: with a net open that another chain may join (Routed.to_be_routed), as soon as the passes at the first sizes are done (route_passes), before a finer one
@@ -5744,18 +5744,6 @@ def main():
         summary['error'] = 'no route pass produced a board' + (f' ({died})' if died else '')
         print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
         return 1
-    if getattr(ch, 'frame', None):
-        # (the chain routed in the frame of its ball arrays: the board ships in its own)
-        summary['frame'] = [ch.frame['dx'], ch.frame['dy']]
-        final = leave_frame(ch, final)
-        ch.end_step()
-        if not final:
-            print("AUTOROUTE: the routed board could not be shifted back out of the chain's frame", flush=True)
-            summary['error'] = "the routed board could not be shifted back out of the chain's frame"
-            print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
-            return 1
-        ships.final = final
-        ships.record()                 # (with the shift back, the last step of the board that ships)
     summary['unlocked'] = ch.unlocked + _ship(final, out, ch.given)
     if summary['unlocked']:
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step is left that has to keep off them",

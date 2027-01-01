@@ -5,8 +5,8 @@ time limit, leaves that and not nothing.
   python3 tests/test_the_best_board_so_far_stands_at_the_output.py
 
 1. a worse board never takes the place of a better one; one as good does where it is a finished one, through the last steps; one that could not be graded never.
-2. it stands there as a finished one will: with its project and its rules, a sibling of an earlier board gone, in the board's own frame though the chain routes
-   in another, and without the locks the bus step set on its lanes (the user's own stay).
+2. it stands there as a finished one will: with its project and its rules, a sibling of an earlier board gone, and without the locks the bus step set on its
+   lanes (the user's own stay).
 3. never half written: where the copy fails the board before stands whole, and the run goes on; a process that is killed while it writes one board after another
    leaves one of them whole, with the project of the same one.
 4. every route pass that is the best so far is given to it, one that is not kept is not, nor the best at finer sizes that is no better than the best of all; and
@@ -30,7 +30,6 @@ import types
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
 import autoroute as AP  # noqa: E402
-import board_frame  # noqa: E402
 from pull_straight import LANES  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 
@@ -91,7 +90,7 @@ AP.emit = lambda what, ev: SAID.append((what, dict(ev)))
 with tempfile.TemporaryDirectory() as TMP:
     at = lambda n: os.path.join(TMP, n + '.kicad_pcb')                                          # noqa: E731
     given = write(at('given'), '')
-    chain = lambda **k: types.SimpleNamespace(**{**dict(given=given, frame=None, work=TMP, under=None, steps=[{'tag': 'route'}]), **k})   # noqa: E731
+    chain = lambda **k: types.SimpleNamespace(**{**dict(given=given, work=TMP, under=None, steps=[{'tag': 'route'}]), **k})   # noqa: E731
 
     # ---- 1
     out, seen = at('out'), []
@@ -117,11 +116,6 @@ with tempfile.TemporaryDirectory() as TMP:
     with contextlib.redirect_stdout(io.StringIO()):
         top.takes(chain(), grade(0), write(at('no_rules'), 'AC'))
     check('2. it carries its project and its rules, and a sibling of the board before it is gone', (first, stands(out)) == ((('A', '', 'A', 'A'), False), ('AC', '', 'AC', None)), (first, stands(out)))
-    with contextlib.redirect_stdout(io.StringIO()):
-        moved = board_frame.shift_board(at('no_rules'), at('moved'), '0.05', '-0.025')
-        AP.Output(out).takes(chain(frame={'dx': 0.05, 'dy': -0.025}), grade(1), moved)
-        pads = [sorted((p.global_x, p.global_y) for f in parse_kicad_pcb(b).footprints.values() for p in f.pads) for b in (out, at('no_rules'), moved)]
-    check("2. ...it is in the board's own frame, though the chain routes in another", pads[0] == pads[1] != pads[2], pads)
     write(given, 'C', locked='C')
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         AP.Output(out).takes(chain(under='with_bus'), grade(1), write(at('lanes'), 'ABC', locked='ABC', lanes='AC'))
@@ -153,7 +147,7 @@ with tempfile.TemporaryDirectory() as TMP:
             write(at('big_' + n), n, rules=True, more=30000 if n == 'A' else 12000)
         out = at('killed')
         write(out, 'A', rules=True)
-        code = ("import sys, types; sys.path[:0] = [sys.argv[1]]\nimport autoroute as AP\nAP.emit = lambda *_a: None\nch = types.SimpleNamespace(given=None, frame=None, work=None, under=None, steps=[])\n"
+        code = ("import sys, types; sys.path[:0] = [sys.argv[1]]\nimport autoroute as AP\nAP.emit = lambda *_a: None\nch = types.SimpleNamespace(given=None, work=None, under=None, steps=[])\n"
                 "n = 0\nwhile True:\n    for b in sys.argv[3:]:\n        AP.Output(sys.argv[2]).takes(ch, {'open': 1, 'drc': 0}, b)\n        n += 1\n        if n == 3:\n            print('ready', flush=True)\n")
         seen, rnd = [], random.Random(1)
         for _ in range(16):

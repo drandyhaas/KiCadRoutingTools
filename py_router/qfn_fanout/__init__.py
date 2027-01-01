@@ -751,12 +751,17 @@ def axis_offset_ladder(pad_width, via_size, step, mode='near'):
     return seq
 
 
-def on_grid(pt, grid_step, tol=1e-6):
-    """Whether point `pt` lies on the routing grid of `grid_step` (every
-    point does where the step is none)."""
+#: How far off a line of the routing grid (mm) the end of a pin's stub still counts as on it: the route takes it on
+#: by a piece that long, and no room round a pin is lost to it.
+ON_GRID_MM = 0.005
+
+
+def on_grid(pt, grid_step, tol=1e-6, mm=0.0):
+    """Whether point `pt` lies on the routing grid of `grid_step`, or MM off
+    it at the most (every point does where the step is none)."""
     if not grid_step or grid_step <= 0:
         return True
-    return all(abs(v / grid_step - round(v / grid_step)) < tol for v in pt)
+    return all(abs(v / grid_step - round(v / grid_step)) < max(tol, mm / grid_step + 1e-6) for v in pt)
 
 
 def copper_tips(pcb_data, segments, tol=1e-4):
@@ -3679,11 +3684,9 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # stub ending on a same-net pad has none). autoroute routes a fine-pitch
     # part's board on the coarser grid only when its fanout leaves none.
     if grid_step and grid_step > 0:
-        def _on_grid(v):
-            return abs(v / grid_step - round(v / grid_step)) < 1e-6
         LAST_STUB_REPORT['off_grid_ends'] = [
             f"{footprint.reference}.{s.pad.pad_number}" for s in stubs
-            if not s.joined_pad and not (_on_grid(s.stub_end[0]) and _on_grid(s.stub_end[1]))]
+            if not s.joined_pad and not on_grid(s.stub_end[:2], grid_step, mm=ON_GRID_MM)]
         if LAST_STUB_REPORT['off_grid_ends']:
             print(f"  {len(LAST_STUB_REPORT['off_grid_ends'])} stub end(s) off the "
                   f"{grid_step:g} mm grid: "

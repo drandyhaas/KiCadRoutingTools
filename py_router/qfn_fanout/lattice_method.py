@@ -2150,7 +2150,7 @@ def _note_grid(ctx, board, refs, tracks, vias, moved):
     full = copy.copy(board)
     full.segments = list(board.segments) + segs
     full.vias = list(board.vias) + vs
-    off = QF.tip_names(board, [t for t in QF.copper_tips(full, segs) if not QF.on_grid(t[1], g)], refs)
+    off = QF.tip_names(board, [t for t in QF.copper_tips(full, segs) if not QF.on_grid(t[1], g, mm=QF.ON_GRID_MM)], refs)
     global LAST_OFF_GRID
     LAST_OFF_GRID = list(dict.fromkeys((LAST_OFF_GRID or []) + off))
     if moved or off:
