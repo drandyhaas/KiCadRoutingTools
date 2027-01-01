@@ -2767,6 +2767,20 @@ class QfnArray(Array):
     def _keep_out(self, pcb, rules):
         """Array's, and A STACKED TWIN'S ROOM (twin_area)"""
         Array._keep_out(self, pcb, rules)
+        if rules.get('own_pad'):
+            # (THE OWN NET'S SMD PADS: no via nearer one than same_net_pad_clearance. A site nearer a pad than the
+            # clearance is its net's alone -- site_nets --: a value above the clearance is held to the clearance here)
+            from check_drc import point_to_pad_distance
+            from net_queries import KICAD_DRC_EPSILON_MM
+            r_, ko = rules.get('via_drawn', rules['via_size']) / 2 + rules['own_pad'] - KICAD_DRC_EPSILON_MM, set()
+            for p in (p for f in pcb.footprints.values() for p in f.pads if p.net_id and not p.drill):
+                reach = math.hypot(p.size_x, p.size_y) / 2 + r_
+                (i0, j0), (i1, j1) = (self.at((p.global_x + s * reach, p.global_y + s * reach)) for s in (-1, 1))
+                ko.update(q for i in range(max(i0, 0), min(i1 + 1, self.ni)) for j in range(max(j0, 0), min(j1 + 1, self.nj))
+                          if self.site_nets.get(q := (i, j)) == p.net_id and point_to_pad_distance(*self.xy(q), p) < r_)
+            for q in ko:
+                del self.site_nets[q]
+            self.ko_sites = frozenset(self.ko_sites | ko)
         if getattr(self, 'twin_area', None) is not None:
             # (A STACKED TWIN'S ROOM: no via of this part nearer it than the via's half and the clearance -- its own net's
             # neither, a via in the twin's pad being one in a pad of a part this lattice does not lay --, and no track

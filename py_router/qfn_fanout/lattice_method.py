@@ -1141,12 +1141,12 @@ def by_thermal_pad(pcb, ref):
 
 
 def _own_pad_clearance(ctx, board):
-    """the same-net pad via clearance: the step's, else the board's record of it"""
+    """the same-net pad via clearance: the step's, else the board's record of it; 0 where neither sets one (read as -1)"""
     snpc = ctx.a.get('same_net_pad_clearance')
     if snpc is None:
         from protected_nets import read_snpc_for_pcb_data
         snpc = read_snpc_for_pcb_data(board)
-    return snpc or 0.0
+    return max(snpc or 0.0, 0.0)
 
 
 def _near_own_pad(board, vias, own_pad):
@@ -1198,6 +1198,7 @@ def _rules_for(ctx, grid):
         # (the net classes: a pad of a net in a wider class kept off at it from the first lattice on -- QfnArray's
         # _pad_more -- as the guard grades it)
         r_['net_class'] = ctx.nc
+        r_['own_pad'] = getattr(ctx, 'own_pad', 0.0)
         # (the pins whose lane dived at the pin -- _dives -- and those whose way the board carries already -- _finished:
         # no lane of the lattice's)
         r_['dive_pins'] = {k_: set(v_) for k_, v_ in getattr(ctx, 'dive_pins', {}).items()}
@@ -2459,6 +2460,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     ctx = _step_context(pcb_data, a_lat, QL, RE, QF, track_floor,
                         parts=[r for r in dict.fromkeys([ref] + list(partner_group(pcb_data, ref))) if r in pcb_data.footprints])
     ctx.prog = prog
+    ctx.own_pad = _own_pad_clearance(ctx, pcb_data)
     # ---- THE PINS WHOSE WAY OUT THE BOARD CARRIES ALREADY (_finished), read before this step's own joins and dives: no
     # lane for them; a part with no other pin that joins anything is laid nothing
     ctx.finished = {ref: _finished(QF, pcb_data, ref)}
