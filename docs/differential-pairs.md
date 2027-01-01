@@ -1056,7 +1056,8 @@ A net with a pour is asked about pin by pin (`GND at U8.3`): a pin that no via h
 yet needs room for one, or a way out for the pour or a track. The two tracks of a wide
 pair that part round the ground pin of a small protection chip can take both. Only what no
 later step moves counts here, for the steps that join such pins to their pour take up
-whatever else stands in the way.
+whatever else stands in the way. A track that gets away from the pin and then comes to
+an end, say between two pairs that close up, is no way out.
 
 ## How a Pair Is Graded: the Copper It Ships (#1303)
 

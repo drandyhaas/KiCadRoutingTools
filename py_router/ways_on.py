@@ -205,6 +205,8 @@ class _Ground:
         """[(a piece of the net that stands in a pocket, the closed cells round it)]: last_word's first half"""
         self.in_step()
         its, router = self.of.pieces(net_id), self.of.router(net_id)
+        if net_id in self.of.pins:          # (a pin of a net with a pour: what meet says of it)
+            return [(its[0], [])] if its and not self.ways(net_id)[1] else []
 
         def pocket(p):
             path, seen, closed = router.route_with_frontier(self.map, p.ends, [c for q in its if q is not p for c in q.ends], LOOK)
@@ -296,12 +298,12 @@ class _Ground:
             a, b = ([c for _all, some in g for c in some] for g in cells)
             return open_ground.between(on, a, b, w.costs(net_id))[0]
 
-    def _way_out(self, net_id, piece, its, more=((), ())):
+    def _way_out(self, net_id, piece, its, more=((), ()), room=None):
         """the way a route comes out of that piece's pocket on the rescue's finer grid, told on the run's: to another piece of the net, or REACH from its pads. With the copper
-        `more` laid as well. None where it does not, () where it stands in no pocket"""
+        `more` laid as well. None where it does not, () where it stands in no pocket. ROOM ((x0, y0), (x1, y1)): out of that square, not the one REACH round it"""
         from net_keepouts import stamp
         w, step, net_id = self.of, min(self.of.config.grid_step, defaults.RESCUE_GRID_STEP), self.of.net(net_id)
-        (x0, y0), (x1, y1) = _around(piece)
+        (x0, y0), (x1, y1) = _around(piece) if room is None else room
         # (the ground beside a window's side is closed as beside the board's edge: the window is that much wider)
         side = max(w.config.board_edge_clearance, w.config.clearance) + w.config.track_width + 4 * step
         half, half_y = (x1 - x0) / 2 + side, (y1 - y0) / 2 + side
@@ -321,6 +323,20 @@ class _Ground:
             with _ends_marked(on, [all_] + [a for a, _some in others]):
                 path, seen, _closed = w.router(net_id).route_with_frontier(on, mine, out, FAR)
         return w.told(path, step) if path is not None else () if seen >= FAR else None
+
+    def _dead_end(self, net_id, path, more):
+        """whether that way out of a pin of a net with a pour, REACH from it, comes to nothing: it stays on the pin's layer, and the room it leads into ends farther on without
+        a place for a via or a via of the net. Between two pairs that close up 2.3 mm from a connector its ground pin had such a way, and shipped open"""
+        its = self.of.pieces(net_id)
+        if not path or len({c[2] for c in path}) > 1 or path[-1] in its[1].cells:
+            return False
+        every = [c for r in self.of._hangs(self.of.net(net_id))[2] for c in self.of.cells(SimpleNamespace(runs=[r], pads=[]), self.of.coord)[1]]
+        on, seen, closed = self._asked(net_id, self.map, lambda: self.of.router(net_id).route_with_frontier(self.map, its[0].ends + [path[-1]], every, LOOK))
+        if on is not None or seen >= LOOK or not closed:
+            return False
+        # (a via may fit that the run's grid rounds away: the whole room is looked at on the finer one)
+        at = np.array([self.of.coord.to_float(*c[:2]) for c in closed])
+        return self._way_out(net_id, its[0], its, more, (at.min(0), at.max(0))) is None
 
     def _finer(self, net_id, me, rest, more):
         """a way between those two groups of its pieces on the rescue's finer grid, in the window it retries their gap in, told on the run's: a fit too exact for any
@@ -347,7 +363,7 @@ class _Ground:
             if not ways:
                 path = self._asked(net_id, self.map, lambda: self._search(self.map, router, its[0].ends, its[1].ends))
                 path = self._way_out(net_id, its[0], its, more) if path is None else path
-                ways = [] if path is None else [(0, 1, path)]
+                ways = [] if path is None or self._dead_end(net_id, path, more) else [(0, 1, path)]
             return ([{0, 1}] if ways else [{0}, {1}]), ways
         piece, group = {}, {i: {i} for i in range(len(its))}
 
