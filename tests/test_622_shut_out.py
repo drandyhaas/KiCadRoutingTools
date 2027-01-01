@@ -31,6 +31,9 @@ And X with a second pad between the lanes, 2.5 mm from the first:
 13. each of the two has a way, to the other, and neither one to the third: X is joined as in 1, whole. (It read as a net with a way, and a rail without a pour, parted so on a board, shipped open.)
     Where it would still lie in two pieces nothing of it is laid. Asked for after the others, and on a board without inner layers alone: with them a later step pours such a rail.
 
+14. the nearest way down to X's third pad goes between the two pads of Y, and shuts them in: asked for together with X, both are joined and whole. (A rail laid whole had the last way of a line to a
+    resistor, the board graded worse for it, and the rail shipped open.)
+
 And right after a lay that walled in a ball of a rail with many pads, none of them joined yet:
 
 11. the ball is asked for by itself, and route.py is not asked: it is joined to the nearest of them with one lane aside, the board is clean and the rest of the rail lies as it lay. (The whole rail, laid
@@ -240,6 +243,17 @@ def main():
         ok('13. ...and said', rec and (rec['asked'], rec['joined'], rec['moved'], rec['left']) == (['X'], ['X'], ['B'], {}) and 'left in pieces with no way between them' in said and 'shut_out' not in sj, (rec, said))
         laid, out, sj, said = stage(td, 'two_pair', a='L_P', b='L_N', more=two)
         ok('13. ...where no lane may go aside nothing of it is laid', out == laid and not copper(out).get('X') and sj['parted']['joined'] == [] and list(sj['parted']['left']) == ['X'] and RB.left_out(sj) == ['X'], (sj.get('parted'), said))
+        asked, planned = [], RB.laid_as_planned
+        beside = [*two, part('R3', 11.5, 12.6, [pad(1, 0, 0, 'Y', (0.5, 0.5))]), part('R4', 13.5, 12.6, [pad(1, 0, 0, 'Y', (0.5, 0.5))]), *(CLOSED(x0, x1, n).replace(' 7)', f' {y0})').replace(' 13)', f' {y1})') for n, (x0, x1, y0, y1) in enumerate([(1, 29, 14.4, 19), (1, 4.7, 1, 14.4), (20.3, 29, 1, 14.4)], 3)),
+                  track(10.3, 13.4, 10.3, 14.2, 'A', '(locked yes) ')]       # (copper of the bus beside Y, by itself: the step asks after the pads near its own)
+        RB.laid_as_planned = lambda *_a: {}         # (a rail's necked tracks: it lies as route.py lays it)
+        try:
+            laid, out, sj, said = stage(td, 'beside', more=beside, asked=asked)
+        finally:
+            RB.laid_as_planned = planned
+        rec = sj.get('parted') or {}
+        ok('14. the net whose pads its way shuts in is asked for with it, and both are whole', asked[-2:] == [['X'], ['X', 'Y']] and all(joined(out, n) for n in 'XYB') and rec.get('joined') == ['X', 'Y'] and rec['left'] == {}
+           and RB._group_key(sj) == (0, 0, 0), (asked, rec, sj['grade'].get('walled'), said))
         was, laid, sj, new, clean, said, asked = lay(td, 'open')
         a, b = copper(was), copper(laid)
         moved = [n for n in 'AB' if b[n] != a[n]]           # (either lane may give way)

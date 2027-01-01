@@ -2440,6 +2440,7 @@ def _transplant(path, src, pcb, names):
 #: a tie step's ties are graded again this many times at most, what they still cut or wall answered each time
 #: (_tie_gate)
 TIE_LAPS = 3
+SHUT_IN_LAPS = 2     # how often a net laid whole is asked for again, each time with the nets whose pads its ways shut in (let_out)
 
 
 #: the step's side processes at once, at most (beside): with the process that starts them, a job's share of a
@@ -3829,14 +3830,15 @@ def over_vias(was, now, lanes):
     return {n for n in lanes if has[n] > max(LANE_VIAS, had[n])}
 
 
-def let_out(board, step_out, sj, lost, work, sizes, whole=False):
+def let_out(board, step_out, sj, lost, work, sizes, whole=False, laps=SHUT_IN_LAPS):
     """THE NETS `lost` (their full names) LET OUT OF WHAT THE GROUP'S LANES CLOSED, the lanes in their way laid again with them. No later step may move a lane; here they are the step's own still:
     what STEP_OUT (the group's board, its summary SJ) has over BOARD, the one the group came in with, their locks off while route.py is asked (lanes_free). It joins such a net as the board stands, and
     where it cannot it asks for it together with the routes in its way (route_alone's `since`; the legs of a pair stay). Two or three lanes go a track aside in seconds, where laying the group again takes a
     quarter of an hour. A lane that comes back with more vias than a lane may have (over_vias) stays where it is, and the question is asked once more. (Asked with the lanes locked, as they are handed on, nothing but the router's own copper could give way.) THE NET
     ITSELF then lies as the plan of all nets has it (laid_as_planned), where that has a whole route for it: laid by itself, a line across the board to a connector stands in others' way. One of the
     buses' own, which the lay had left open, is a lane from then on (made_lanes).
-    WHOLE: they are nets whose pieces the lanes parted, and one is joined where it lies in one piece then: laid as far as it reaches a rail takes ground and closes nothing.
+    WHOLE: they are nets whose pieces the lanes parted, and one is joined where it lies in one piece then: laid as far as it reaches a rail takes ground and closes nothing. A net whose pad their ways
+    shut in is asked for WITH them then (SHUT_IN_LAPS times at the most): a rail laid whole had the last way of the line beside it to a resistor, and asked for together each had one.
     (the board, its grade, {asked, joined, moved: the nets laid again, left: {net: why}}): where more of them are joined and the board grades no worse in anything (nets open, violations, pads
     walled in); else (None, SJ's grade, the record)"""
     import shutil
@@ -3902,6 +3904,12 @@ def let_out(board, step_out, sj, lost, work, sizes, whole=False):
     rank = lambda g_: (len(g_['open']) + len((g_.get('router') or {}).get('open') or ()),       # noqa: E731
                        math.inf if g_['drc']['n'] is None else g_['drc']['n'], len(g_['walled']['walled']))
     if any(a > b for a, b in zip(rank(g), rank(sj['grade']))):
+        if whole and laps:
+            now, net = parse_kicad_pcb_quiet(nxt), {f'{p.component_ref}.{p.pad_number}': p.net_name for f in pcb.footprints.values() for p in f.pads}
+            shut = {n for n in {net[k] for k in set(g['walled']['walled']) - set(sj['grade']['walled']['walled']) if net.get(k)} - set(lost) if parts(now, n) > 1}
+            more = let_out(board, step_out, sj, sorted({*lost, *shut}), work, sizes, True, laps - 1) if shut else (None,)
+            if more[0]:
+                return more
         return none(f'the board grades worse with their ways: {rank(g)} against {rank(sj["grade"])} (nets open, violations, walled)')
     own = {n for n in joined if parts(got, n) == 1} & {full.get(k, k) for *_ends, nets in bus for k in nets}
     if own:
@@ -5788,6 +5796,11 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
         id_ = {f'{r}.{p.pad_number}': p.net_id for r in {*asked, *pads_} for p in b_out.footprints[r].pads}
         by_all = [k for k in shut if id_[k] not in poured_]
         walled, shut = walled + by_all, [k for k in shut if id_[k] in poured_]
+    if walled:
+        # (A NET THAT LIES WHOLE has nothing left to reach, whatever shuts its pads in)
+        whole_ = _whole_nets(b_out, {p.net_id for r in {*asked, *pads_} for p in b_out.footprints[r].pads if f'{r}.{p.pad_number}' in walled})
+        of_ = {f'{r}.{p.pad_number}' for r in {*asked, *pads_} for p in b_out.footprints[r].pads if p.net_id in whole_}
+        walled, sited, pocket, by_all = ([k for k in ks if k not in of_] for ks in (walled, sited, pocket, by_all))
     if field and walled:
         balls_ = {f'{r}.{n}' for r, ns in asked.items() for n in ns}
         on_field = caged_of(field, [k for k in walled if k in balls_ and k not in sited], balls=True) | \
@@ -5830,6 +5843,14 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
         log(f'  SHUT IN AS THE COPPER STANDS at {rung[0]}/{rung[1]}/{rung[2]}, a poured net\'s, its pour\'s steps\' to join (named, not '
             f'counted): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in shut))
     return out
+
+
+def _whole_nets(pcb, ids):
+    """those of the nets IDS that no zone of PCB pours and whose pads its copper joins to one piece (a poured one's are its pour's to join, as KiCad fills it)"""
+    from net_rescue import _net_component_info
+    poured = {z.net_id for z in pcb.zones or () if z.net_id}
+    with contextlib.redirect_stdout(io.StringIO()):
+        return {i for i in ids if i and i not in poured and len(_net_component_info(pcb, i)[2]) == 1}
 
 
 def _bare_board(routed, board, dst):

@@ -1052,8 +1052,11 @@ inner layers: a rail of which two balls have a way to each other and none to the
 rest. The plan's verdict took it for one with a way, and left every net of more
 than six pads out; it names such a net by itself now (`parted`,
 KICAD_PLAN_PARTED). It is kept only where it then lies in one piece: a rail laid
-in part takes ground and closes nothing. With inner layers a later step pours
-such a rail, and it is not asked for.
+in part takes ground and closes nothing. Laid whole it may take the last way of a
+net beside it: that net, whose pad the board then grades walled in, is asked for
+together with it (SHUT_IN_LAPS). With inner layers a later step pours such a
+rail, and it is not asked for. (A pad whose net lies whole is never counted
+walled in: it has nothing left to reach.)
 
 The balls and pins of the group's own parts on a poured net are asked too
 (`pads_let_out`), where the grade has a ball cut off its pour, by KiCad's fill:

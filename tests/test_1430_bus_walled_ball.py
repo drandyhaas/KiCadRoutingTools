@@ -15,7 +15,9 @@ round that ball on every copper layer -- the copper a bus's lanes leave there.
 2. the same ring with a gap on either layer walls nothing -- the ball leaves
    through the gap (by a via in its own pad where the gap is on the other layer)
    -- nor does a ring on one layer only;
-3. the control: a board graded against itself walls nothing.
+3. the control: a board graded against itself walls nothing;
+4. a ball whose net lies whole has nothing to reach: its own track leaves the ring by a gap that no later
+   track fits through, and it is not named; with that track cut short it is.
 """
 import contextlib
 import io
@@ -121,6 +123,17 @@ def test_ring_of_a_net_a_later_step_moves_walls_it_in_too():
     assert got['walled'] == got['by_all'] == got['shut'] == [], got                       # (so on the board as it came)
 
 
+def test_a_net_that_lies_whole_is_not_walled():
+    slit = [(CY - RING, CY - 0.17), (CY + 0.17, CY + RING)]
+    out = lambda x: ''.join(f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width 0.1) (layer "F.Cu") (net {n}) (uuid "way-{k}"))\n'      # noqa: E731
+                            for k, (x0, y0, x1, y1, n) in enumerate([(CX + RING, a, CX + RING, b, 2) for a, b in slit] + [(CX, CY, x, CY, 1)]))
+    sides = board(rings=('F.Cu', 'B.Cu'), gap='F.Cu').replace(f'(start {CX - RING} {CY - RING}) (end {CX} {CY - RING})', f'(start {CX - RING} {CY - RING}) (end {CX + RING} {CY - RING})').replace(
+        f'(start {CX} {CY + RING}) (end {CX - RING} {CY + RING})', f'(start {CX + RING} {CY + RING}) (end {CX - RING} {CY + RING})')
+    for x, walled in ((CX + 10, []), (CX + 0.3, ['U1.5'])):
+        got, lines = grade(board(), sides.rstrip()[:-1] + out(x) + ')\n')
+        assert got['walled'] == walled, (x, got, lines)
+
+
 def test_unchanged_board_walls_nothing():
     """a board graded against itself walls nothing: a ball is named only when the step made it unreachable"""
     walled = board(rings=('F.Cu', 'B.Cu'))
@@ -135,5 +148,7 @@ if __name__ == '__main__':
     print('named apart ok')
     test_ring_with_a_gap_walls_nothing()
     print('gap ok')
+    test_a_net_that_lies_whole_is_not_walled()
+    print('whole ok')
     test_ring_walls_the_ball_in()
     print('ok')
