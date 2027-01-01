@@ -5,7 +5,9 @@
 
 1. rasters made up at random, one to six layers, places for a via many, few or none: the answer is that of a flood over the cells of every
    layer, which steps between the layers where a via fits; both answers come up, on one layer alone and only by way of a third;
-2. the way asked for is there exactly then.
+2. the way asked for is there exactly then;
+3. the grade (supply_cuts) asks for the board without the lanes only where a load is not reached on the board with them, and for those loads alone: one reached
+   there is cut off, one that was not is none of the lanes'.
 """
 import os
 import sys
@@ -83,5 +85,31 @@ for turn in range(120):
 check('1. as a flood over every cell', not wrong, wrong[:5])
 check('1. ...no, yes on one layer, yes by vias alone: each often', len(tally) == 3 and min(tally.values()) > 9, tally)
 check('2. the way is there exactly then', not ways, ways[:5])
+
+# ---- 3: an island with three loads, C1 on its balls' piece
+import kicad_exact_fill as KF  # noqa: E402
+import kicad_parser as KP  # noqa: E402
+
+square = [(0, 0), (10, 0), (10, 10), (0, 10)]
+loads = {n: NS(component_ref=n, pad_number='1', global_x=float(k + 2), global_y=5.0, size_x=0.4, size_y=0.4, net_id=1, layers=['F.Cu']) for k, n in enumerate(('C1', 'C2', 'C3'))}
+island = NS(nets={1: NS(name='V', pads=list(loads.values()))}, footprints={})
+asked = []
+RB.supply_islands = lambda _pcb: [('In1.Cu', 1, square, (0, 0, 10, 10))]
+RB._balls_piece = lambda *_a: ([], [], {'pads': [loads['C1']], 'islands': [0]}, [('In1.Cu', [(40, 40), (41, 40), (41, 41)])])
+RB._fixed_nets, RB._cut_box, RB._clip_box = (lambda *_a: ()), (lambda *_a: [0, 0, 1, 1]), (lambda *_a: [])
+RB._bare_board = lambda _routed, _board, dst: asked.append('bare')
+KP.parse_kicad_pcb = lambda path: NS(nets=island.nets, footprints={}, at=path)
+KF.refill_islands_ex = lambda path: (asked.append('fill'), ({}, None))[1]
+
+
+def reached(now, before):
+    asked.clear()
+    RB._pour_reach = lambda pcb, pad, *_a: (asked.append(pad.component_ref), pad.component_ref in (before if 'bare' in pcb.at else now))[1]
+    return RB.supply_cuts('routed', 'board', log=lambda *_a: None, work='.')['cut'], list(asked)
+
+
+check('3. every load is reached: nobody asks for the board without the lanes', reached(('C2', 'C3'), ()) == ([], ['fill', 'C2', 'C3']), asked)
+check('3. ...one is not and was: it is cut off, and asked for alone', reached(('C2',), ('C3',)) == (['C3.1 (V)'], ['fill', 'C2', 'C3', 'bare', 'fill', 'C3']), asked)
+check('3. ...and one that was not either', reached(('C2',), ()) == ([], ['fill', 'C2', 'C3', 'bare', 'fill', 'C3']), asked)
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

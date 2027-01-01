@@ -6105,9 +6105,9 @@ def supply_cuts(routed, board, log=print, work=None):
     r = _rules.active()
     arrays = {ref for ref, f in pcb0.footprints.items() if is_array(f)}
 
-    def reach(path, where=None, to=None):
+    def reach(path, where=None, to=None, asked=None):
         """{(layer, net name): {'REF.PAD' of its loads its balls' piece reaches}} on the board at `path`, None without
-        KiCad. With `where` {}: for each load it does not reach, (layer, net name) -> 'REF.PAD' -> the box (x0, y0, x1,
+        KiCad. `asked`: keyed the same, the loads asked for alone (None: all). With `where` {}: for each load it does not reach, (layer, net name) -> 'REF.PAD' -> the box (x0, y0, x1,
         y1) of the piece the load is on -- its pads, copper and fill -- grown by its distance to the balls' piece and a
         via with its clearance: where a tie joins the two (_cut_ties). With `to` {}: and, keyed the same, the balls'
         piece's fill inside that box [[layer, polygon]] -- what a tie of the load has to reach (field_ties.way)"""
@@ -6120,7 +6120,7 @@ def supply_cuts(routed, board, log=print, work=None):
         for L, nid0, poly, _box in isl:
             nm = pcb0.nets[nid0].name
             nid = next((i for i, n_ in pcb.nets.items() if n_.name == nm), None)
-            if nid is None:
+            if nid is None or asked is not None and not asked.get((L, nm)):
                 continue
             il, cl_all, main, mpolys = _balls_piece(pcb, nid, nm, fill, arrays)
             if main is None:
@@ -6133,7 +6133,8 @@ def supply_cuts(routed, board, log=print, work=None):
             fixed = None
             got = set()
             for p in pcb.nets[nid].pads:
-                if p.component_ref in arrays or not _in_poly_((p.global_x, p.global_y), poly):
+                if p.component_ref in arrays or not _in_poly_((p.global_x, p.global_y), poly) \
+                        or asked is not None and f'{p.component_ref}.{p.pad_number}' not in asked[(L, nm)]:
                     continue
                 if (p.component_ref, p.pad_number) in joined_:
                     got.add(f'{p.component_ref}.{p.pad_number}')
@@ -6167,10 +6168,13 @@ def supply_cuts(routed, board, log=print, work=None):
     after = reach(routed, where_, to_)
     if after is None:
         return dict(skipped='no KiCad to pour with', secs=round(time.time() - t0, 1))
-    bare_dir = work or os.path.dirname(os.path.abspath(routed))
-    bare = os.path.join(bare_dir, 'supply_cuts.bare.kicad_pcb')
-    _bare_board(routed, board, bare)
-    before = reach(bare) or {}
+    # (what the board without the lanes is asked for is who of those not reached was: with all of them reached, nobody has been cut off)
+    before = {}
+    if where_:
+        bare_dir = work or os.path.dirname(os.path.abspath(routed))
+        bare = os.path.join(bare_dir, 'supply_cuts.bare.kicad_pcb')
+        _bare_board(routed, board, bare)
+        before = reach(bare, asked=where_) or {}
     cut, islands, at, to = [], [], {}, {}
     for (L, nm), got0 in sorted(before.items()):
         lost = sorted(got0 - after.get((L, nm), set()))
@@ -6720,12 +6724,12 @@ def _cage_pads(pcb, refs, bus, segs, vias):
     # must reach as any other is -- left out as "the bus's", it was asked by no test, and the step handed on a board
     # the route step's own plan had no way for
     import field_ties
-    out = {}
+    out, own = {}, field_ties.copper_by_net(pcb)
     for r, foot in pcb.footprints.items():
         if r in refs:
             continue
         ps = [p for p in foot.pads if p.net_id and p.net_name
-              and (p.net_name not in bus or not field_ties.joined(pcb, p))
+              and (p.net_name not in bus or not field_ties.joined(pcb, p, own))
               and p.pad_type != 'np_thru_hole' and len(pcb.nets[p.net_id].pads) > 1 and near(p)]
         if ps:
             out[r] = ps
@@ -7225,6 +7229,7 @@ def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
               & (np.minimum(S[:, 1], S[:, 3]) - S[:, 4] <= box[3] + 1.0))
     near_v = ((V[:, 0] + V[:, 2] >= box[0] - 1.0) & (V[:, 0] - V[:, 2] <= box[2] + 1.0)
               & (V[:, 1] + V[:, 2] >= box[1] - 1.0) & (V[:, 1] - V[:, 2] <= box[3] + 1.0))
+    pcb.overlaid_pads(0)            # (read once, off the board: every window has it from there)
     walls = _copy.copy(pcb)
     walls.segments = [s_ for s_, k_, n_, nr_ in zip(pcb.segments, a.seg_keep, a.seg_net, near_s)
                       if (k_ or n_ == nid) and (nr_ or getattr(s_, 'graphic_ring', None))]
@@ -7959,21 +7964,26 @@ def _poured_layers(pcb):
     return out
 
 
-def _supply_pad(pcb, p, poured):
+def _supply_pad(pcb, p, poured, own=None):
     """whether pad `p` is a SUPPLY PAD whose way is a via: on a poured net (`poured`: _poured_layers) with no pour on
     any of its layers, a surface pad (no drill, no *.Cu), its net of two pads or more, and no copper of its net joining
-    it (field_ties.joined: a via in it, a track ending on it -- the copper the lanes are told it keeps left out)"""
+    it (field_ties.joined: a via in it, a track ending on it -- the copper the lanes are told it keeps left out).
+    `own`: _own_copper's, by a caller that asks about many pads of the board"""
     import field_ties
     if not p.net_id or p.net_id not in poured or p.net_id not in pcb.nets or (p.drill or 0) > 0 \
             or '*.Cu' in p.layers or p.pad_type == 'np_thru_hole' or poured[p.net_id] & set(p.layers) \
             or len(pcb.nets[p.net_id].pads) < 2:
         return False
-    if not any(_kept_copper(o) for o in list(pcb.segments) + list(pcb.vias)):
-        return not field_ties.joined(pcb, p)
+    return not field_ties.joined(pcb, p, own or _own_copper(pcb))
+
+
+def _own_copper(pcb):
+    """field_ties.copper_by_net of `pcb`, without the copper the lanes are told it keeps"""
+    import field_ties
     real = copy.copy(pcb)
     real.segments = [s for s in pcb.segments if not _kept_copper(s)]
     real.vias = [v for v in pcb.vias if not _kept_copper(v)]
-    return not field_ties.joined(real, p)
+    return field_ties.copper_by_net(real)
 
 
 def _way_reached(walls, pad, rung, view, band):
@@ -8050,7 +8060,7 @@ def _supply_way(pcb, pad, fixed, rung, crop=None):
 def _ways_closed(pcb, keys, fixed, rung, crops=None, drop=None):
     """['REF.PAD'] of `keys` ({ref: [pad number]}) that are SUPPLY PADS (_supply_pad) WITH NO WAY on `pcb`, `fixed`'s
     copper the walls (_supply_way; `crops`: {ref: _cropped}, reused; `drop`: ids of copper of `pcb` no wall)"""
-    poured = _poured_layers(pcb)
+    poured, own = _poured_layers(pcb), _own_copper(pcb)
     out = []
     for r, nums in keys.items():
         foot = pcb.footprints.get(r)
@@ -8060,7 +8070,7 @@ def _ways_closed(pcb, keys, fixed, rung, crops=None, drop=None):
         crop = None
         for n in nums:
             pad = by_num.get(str(n))
-            if pad is None or not _supply_pad(pcb, pad, poured):
+            if pad is None or not _supply_pad(pcb, pad, poured, own):
                 continue
             if crop is None:
                 crop = crops[r] if crops and r in crops else _cropped(pcb, foot)
@@ -8081,11 +8091,11 @@ def _by_ref(keys):
     return dict(out)
 
 
-def _bare_pad(pcb, q):
-    """whether pad `q` is BARE: a surface pad no copper of its net joins (field_ties.joined) -- a pad later routes
-    must reach, which joins nothing on"""
+def _bare_pad(pcb, q, own=None):
+    """whether pad `q` is BARE: a surface pad no copper of its net joins (field_ties.joined, `own` its) -- a pad later
+    routes must reach, which joins nothing on"""
     import field_ties
-    return not (q.drill or 0) and '*.Cu' not in q.layers and q.pad_type != 'np_thru_hole' and not field_ties.joined(pcb, q)
+    return not (q.drill or 0) and '*.Cu' not in q.layers and q.pad_type != 'np_thru_hole' and not field_ties.joined(pcb, q, own)
 
 
 def _pocketed(pcb, keys, fixed, rung, drop=None):
@@ -8101,7 +8111,8 @@ def _pocketed(pcb, keys, fixed, rung, drop=None):
     from kicad_parser import is_immutable_copper
     gone = (lambda o: id(o) in drop) if drop else (lambda o: False)
     keep = lambda o: not gone(o) and (o.net_id in fixed or is_immutable_copper(o) or _peer(o))      # noqa: E731
-    bare = {}
+    import field_ties
+    bare, own = {}, field_ties.copper_by_net(pcb)
     out = []
     for r, nums in keys.items():
         foot = pcb.footprints.get(r)
@@ -8118,7 +8129,7 @@ def _pocketed(pcb, keys, fixed, rung, drop=None):
                     and abs(q.global_y - p.global_y) <= CAGE_VIEW]
             for q in near:
                 if id(q) not in bare:
-                    bare[id(q)] = _bare_pad(pcb, q)
+                    bare[id(q)] = _bare_pad(pcb, q, own)
             lift = [q for q in near if bare[id(q)]]
             if not lift or len(lift) == len(others):
                 continue

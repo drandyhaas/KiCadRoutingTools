@@ -238,16 +238,26 @@ def without_outer_pours(path, outer, also=()):
     return len(hit)
 
 
-def joined(pcb, p):
+def joined(pcb, p, own=None):
     """whether copper of its own net joins the pad `p`: a via standing in it, or a track ending on it on a layer of
-    its"""
+    its. `own`: copper_by_net's, by a caller that asks about many pads of a board"""
     hx, hy = p.size_x / 2 + 1e-6, p.size_y / 2 + 1e-6
-    if any(v.net_id == p.net_id and abs(v.x - p.global_x) <= hx and abs(v.y - p.global_y) <= hy for v in pcb.vias):
+    segments, vias = (pcb.segments, pcb.vias) if own is None else own.get(p.net_id, ((), ()))
+    if any(v.net_id == p.net_id and abs(v.x - p.global_x) <= hx and abs(v.y - p.global_y) <= hy for v in vias):
         return True
     return any(s.net_id == p.net_id and (s.layer in p.layers or '*.Cu' in p.layers)
                and abs(x - p.global_x) <= hx and abs(y - p.global_y) <= hy
-               for s in pcb.segments if not getattr(s, 'graphic', False)
+               for s in segments if not getattr(s, 'graphic', False)
                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
+
+
+def copper_by_net(pcb):
+    """{net id: (its segments, its vias)} of `pcb`, as long as none is laid or taken up: `joined`'s `own`"""
+    out = {}
+    for k, its in enumerate((pcb.segments, pcb.vias)):
+        for o in its:
+            out.setdefault(o.net_id, ([], []))[k].append(o)
+    return out
 
 
 def _tie_view(board, bare_nets=()):
