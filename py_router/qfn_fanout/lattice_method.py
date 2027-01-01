@@ -1330,10 +1330,11 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
         # (THE AREA: a lane left with no way at every rung laid again with the lanes round it -- those whose pins stand
         # within AREA_PITCHES pitches of its pin, a round each, the area doubling -- at the smallest rung; where that lets
         # more out than it takes in, at the mildest rung that does as well. A few smaller vias and tracks in a small area,
-        # never the whole part's)
+        # never the whole part's. Where the board's own rules allow none smaller, at the sizes it has)
+        rungs = rungs or [sizes]
         for mult in AREA_PITCHES:
             stuck = [k for k in base[0]['no_way'] if (among is None or k in among) and not no_rung(k)]
-            if not stuck or not rungs:
+            if not stuck:
                 break
             pins = base[0]['pins']
             at_xy = {k: (pads_by[pins[k]].global_x, pads_by[pins[k]].global_y) for k in pins if pins[k] in pads_by}
@@ -1351,7 +1352,8 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
                     got = g2
                     break
             base = got
-        return base
+        # (a lane laid again at `sizes` themselves is on no rung)
+        return base[0], base[1], {k: v for k, v in base[2].items() if any(abs(v[q] - sizes[q]) > 1e-9 for q in SIZE_KEYS)}
 
     def near_lanes(ks, mult, rep_):
         """the lanes whose pins stand within `mult` of the part's pin pitches of a pin of lanes `ks`, and `ks`"""
@@ -1447,7 +1449,7 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
                 out |= set(ns_)
         return out
 
-    def drop_ties(base):
+    def drop_ties(base, poured=()):
         """THE SUPPLY COPPER THAT DOES NOT CLEAR, NOT LAID: where the guard names no lane's copper -- a piece of a net no
         lane of the part carries (a supply pin's stub, its via, a strap, a rail's way) across another net's copper that
         is no lane's either (the board's, or the part's supply copper), in a filled shape foreign to it, in a keep-out
@@ -1455,6 +1457,7 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
         a net class's above that, which the ladder lays the whole part again at)
         -- that piece is taken off with every piece of its net joined to it, its pin left to the route after; of two
         such pieces, the first named. Where a lane's copper is named, class_relay lays the lane again, as before.
+        A piece of a net of POURED goes where a lane's copper is named with it, too (past_the_supply).
         Returns (base, [{'net', 'at', 'pieces', 'why'}]): what was taken off, where the piece the guard named stood"""
         rep_, cop_, at_ = base
         lane_ids = {names[k] for k in set(rep_['exits']) | set(rep_['no_way']) if k in names}
@@ -1463,10 +1466,10 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
         while True:
             hit = None
             for b in guard((rep_, {'tracks': tracks_, 'vias': vias_}, at_), named=True):
-                if not (b.get('cross') or b['c'] is None or b['c'] <= step['clearance'] + 1e-9):
-                    continue
                 sides = [(b['a'], b.get('ia'))] + ([(b['b'], b.get('ib'))] if b['b_new'] else [])
                 if any(net in lane_ids for net, _ix in sides):
+                    sides = [q for q in sides if q[0] in poured]
+                elif not (b.get('cross') or b['c'] is None or b['c'] <= step['clearance'] + 1e-9):
                     continue
                 hit = next(((ix, net, b['why']) for net, ix in sides if ix is not None and net), None)
                 if hit is not None:
@@ -1509,6 +1512,36 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
         rep2 = dict(rep_)
         rep2['supply'] = dict(rep_['supply'], vias=max(0, rep_['supply']['vias'] - (len(cop_['vias']) - len(vias_))), dropped=gone)
         return (rep2, {'tracks': tracks_, 'vias': vias_}, at_), gone
+
+    def past_the_supply(base, sizes):
+        """THE SUPPLY GIVES WAY: a lane still with no way laid again past the copper of the poured supplies round its pin -- within
+        AREA_PITCHES pitches of it, a round each --, every other lane held, and the pieces of that copper that do not clear it then taken
+        off, their pins left to the route after (drop_ties): a ground pin finds a via elsewhere, a signal shut in between the vias of two
+        of them no way at all. (base, [what was taken off]); BASE as it was where no lane comes out so, or the whole would not clear"""
+        gone, poured = [], {z.net_id for z in getattr(pcb_data, 'zones', None) or () if z.net_id}
+        for mult in AREA_PITCHES:
+            rep_, cop_, at_ = base
+            stuck = [k for k in rep_['no_way'] if not no_rung(k)]
+            if not stuck:
+                break
+            give = poured - {names[k] for k in set(rep_['exits']) | set(rep_['no_way']) if k in names}
+            pins = [pads_by[rep_['pins'][k]] for k in stuck if rep_['pins'].get(k) in pads_by]
+
+            def near(*ends):
+                return any(math.hypot(x - p_.global_x, y - p_.global_y) <= mult * pitch + 1e-9 for p_ in pins for x, y in ends)
+            round_ = ([t_ for t_ in cop_['tracks'] if t_['net_id'] in give and near(t_['start'], t_['end'])],
+                      [v_ for v_ in cop_['vias'] if v_['net_id'] in give and near((v_['x'], v_['y']))])
+            if not any(round_):
+                continue
+            left = {q: [o for o in cop_[q] if not any(o is s_ for s_ in its)] for q, its in zip(('tracks', 'vias'), round_)}
+            got = sub_lay((rep_, left, at_), mates(stuck, rep_), sizes, handoff=sizes['clearance'] + sizes['track_width'],
+                          stage=f'{len(stuck)} lane(s) with no way laid past the supply copper round them ({mult} pitches)')
+            if len(got[0]['no_way']) >= len(rep_['no_way']):
+                continue
+            got, off = drop_ties((got[0], {'tracks': got[1]['tracks'] + round_[0], 'vias': got[1]['vias'] + round_[1]}, got[2]), poured=give)
+            if off and not guard(got):
+                base, gone = (got[0], got[1], {k: v for k, v in got[2].items() if any(abs(v[q] - sizes[q]) > 1e-9 for q in SIZE_KEYS)}), gone + off
+        return base, gone
 
     def class_relay(base):
         """THE CLASS RUNG, LOCAL: where the copper breaks a pairwise class clearance, the lanes it names laid again at
@@ -1637,6 +1670,10 @@ def _ladder(ctx, board, ref, partners=None, ends=None, cross=None, plan=True, pr
     lat_secs[0] = round(time.time() - lat_t0, 2)
     if took is None:
         return failed('clearance', "the lattice's copper does not clear " + ' | '.join(why_refused)[:400] + '; its copper dropped')
+    if rep['no_way']:
+        with contextlib.redirect_stdout(io.StringIO()), _ledger_kept():
+            (rep, cop, at), gone = past_the_supply((rep, cop, at), sizes)
+        ties_dropped += gone
     if ties_dropped:
         print(f"QFN lattice method: {ref}: {len(ties_dropped)} piece(s) of supply copper did not clear and are not laid, "
               f"their pins left to the route: " + '; '.join(f"{g['net']} at ({g['at'][0]:g}, {g['at'][1]:g}): {g['why']}"
