@@ -10,12 +10,13 @@ with the log on stderr the refill takes 0.8 s).
 
 Invariants:
 1. (any python) `kicad_exact_fill._REFILL_SCRIPT`, run against stand-in `wx`
-   and `pcbnew` modules, has a wx.App and a wx.LogStderr target in place when
-   it calls LoadBoard, and finishes REFILL_OK.
-2. (any python) with no display, where wx.App raises SystemExit (headless
-   Linux), the same script still sets the stderr target and finishes
-   REFILL_OK instead of exiting before LoadBoard.
-   The stand-in pcbnew refuses to import once a wx.App exists, as the real
+   and `pcbnew` modules, has an app and a wx.LogStderr target in place when
+   it calls LoadBoard, and finishes REFILL_OK. The app is a console one: a
+   window's starts a helper of macOS's that 27.2 lets start once in ten
+   seconds, so that each fill waited nine.
+2. (any python) where no app can be made at all the same script still sets
+   the stderr target and finishes REFILL_OK instead of exiting before LoadBoard.
+   The stand-in pcbnew refuses to import once an app exists, as the real
    one does with a display (KiCad 10.0.6, wxPython 4.2.5 GTK3: "SystemError:
    initialization of _pcbnew raised unreported exception"), so 1 also holds
    the order: pcbnew is imported before the app is made.
@@ -59,14 +60,17 @@ class Log:
         Log.active = t
 _app = None
 import os as _os
-NO_DISPLAY = bool(_os.environ.get('FAKE_WX_NO_DISPLAY'))
+NO_APP = bool(_os.environ.get('FAKE_WX_NO_APP'))
 class App:
     def __init__(self, redirect=True):
+        print("WINDOWS: an app with windows of its own")
+class AppConsole:
+    def __init__(self):
         global _app
-        if NO_DISPLAY:             # wx's own message and exception
+        if NO_APP:                 # wx's own message and exception
             raise SystemExit("Unable to access the X Display, is $DISPLAY set properly?")
         _app = self
-        Log.active = None          # wx.App resets the target, as the real one does
+        Log.active = None          # an app resets the target, as the real one does
 def GetApp():
     return _app
 '''
@@ -75,11 +79,11 @@ FAKE_PCBNEW = '''\
 import sys
 import wx
 if wx.GetApp() is not None:
-    # the real _pcbnew fails to initialise once a wx.App exists (GTK3, display)
+    # the real _pcbnew fails to initialise once an app exists (GTK3, display)
     raise SystemError("initialization of _pcbnew raised unreported exception")
 def LoadBoard(path):
-    # with no display no app can exist, so no modal can open
-    if ((wx.GetApp() is None and not wx.NO_DISPLAY)
+    # where no app can exist no modal can open
+    if ((wx.GetApp() is None and not wx.NO_APP)
             or not isinstance(wx.Log.active, wx.LogStderr)):
         print("MODAL: LoadBoard with the default wx log target")
         sys.exit(5)
@@ -104,7 +108,7 @@ def save_board(save, dst, board, **kw):
 '''
 
 
-def _fake_refill(td, no_display):
+def _fake_refill(td, no_app):
     fakes = os.path.join(td, 'fakes')
     if not os.path.isdir(fakes):
         os.makedirs(fakes)
@@ -116,9 +120,9 @@ def _fake_refill(td, no_display):
     with open(script, 'w', encoding='utf-8') as f:
         f.write(kicad_exact_fill._REFILL_SCRIPT)
     env = dict(os.environ, PYTHONPATH=fakes)
-    env.pop('FAKE_WX_NO_DISPLAY', None)
-    if no_display:
-        env['FAKE_WX_NO_DISPLAY'] = '1'
+    env.pop('FAKE_WX_NO_APP', None)
+    if no_app:
+        env['FAKE_WX_NO_APP'] = '1'
     # argv[3] is the fakes dir, so the script's kicad_exact_fill import fails
     # and the repin is skipped, as it degrades in the field.
     return subprocess.run([sys.executable, script, os.path.join(td, 'in.kicad_pcb'),
@@ -128,17 +132,18 @@ def _fake_refill(td, no_display):
 
 def part1(td):
     print('1. the refill script quiets wx before LoadBoard')
-    r = _fake_refill(td, no_display=False)
+    r = _fake_refill(td, no_app=False)
     check('REFILL_OK' in r.stdout and 'MODAL' not in r.stdout,
-          'LoadBoard runs with a wx.App and the stderr log target',
+          'LoadBoard runs with an app and the stderr log target',
           f'rc={r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}')
+    check('WINDOWS' not in r.stdout, 'the app is none with windows of its own', r.stdout[-300:])
 
 
 def part2(td):
-    print('2. no display: wx.App raises SystemExit, the refill goes on')
-    r = _fake_refill(td, no_display=True)
+    print('2. no app can be made: the refill goes on')
+    r = _fake_refill(td, no_app=True)
     check('REFILL_OK' in r.stdout and 'MODAL' not in r.stdout,
-          'with no display the refill still reaches LoadBoard and finishes',
+          'without an app the refill still reaches LoadBoard and finishes',
           f'rc={r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}')
 
 
