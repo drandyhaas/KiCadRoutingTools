@@ -952,7 +952,7 @@ def fight(tired=None):
     S, said = side(), []
     S.agents = [ball(S, 'X', 8, (5, 4), [(5, 5)]), ball(S, 'Y', 9, (5, 6), [(5, 5)])]
     s = OS.Search([S], [], {}, [], log=lambda t, **_k: said.append(t), pads=[pad(S, 'C', 7, (2.0, 2.2), [(2, 2)]), way_on(S, 'on', 'C')])
-    s.TIRED = tired or s.TIRED
+    s.TIRED, s.LEAST = tired or s.TIRED, 0
     return s, s.rounds() or s.turns(), said
 
 
@@ -961,6 +961,11 @@ n = [int(t.split('after ')[1].split()[0]) for t in said if 'set aside' in t]
 check('18. two balls with one place between them: one of them has it, the other is set aside after four times as many placings as there are parties, and the way on that waited has its turn',
       not ok and s.way.get('on') is not None and len(s.left) == 1 and s.left[0] in ('X', 'Y') and n and 16 <= n[0] <= 24 and s.placings <= n[0] + 2, (ok, s.left, n, s.placings, s.way.get('on')))
 s, ok, said = fight(tired=99)
+S, said = side(), []
+S.agents = [ball(S, 'X', 8, (5, 4), [(5, 5)]), ball(S, 'Y', 9, (5, 6), [(5, 5)])]
+two = OS.Search([S], [], {}, [], log=lambda t, **_k: said.append(t))
+two.LEAST = 0
+check('18. ...nor is anybody set aside where no other waits for its turn', not two.rounds() and not two.turns() and not [t for t in said if 'set aside' in t], said)
 check('18. ...where the two fight on, it is never asked (the path under test)', not ok and s.way.get('on') is None and s.placings >= 40, (s.way, s.placings))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')

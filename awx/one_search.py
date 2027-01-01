@@ -1727,14 +1727,16 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
     #                       way on to find, still had 48 of 453 parties waiting at the limit, fewer and fewer, and served every one of them after 36 a party. But for so many
     #                       placings no more than LONG in all: with 1530 parties a placing takes ten times as long, and one search with half of them waiting took 1000 s to
     #                       come to the limit)
-    TIRED = 4           # (...and after so many times as many placings as there are parties with no fewer waiting, those that wait then are SET ASIDE and the others have their turn: of 541
-    #                       searches that settled nine stood still for so long. Two pins that fought for one place kept 320 pads, which wait till no lane, ball or pin does, from ever being asked)
+    TIRED, LEAST = 4, 3000      # (...and after TIRED times as many placings as there are parties, LEAST at the least, with no fewer waiting, those that wait then are SET ASIDE where others wait for
+    #                       their turn after them: two pins that fought for one place kept 320 pads, which wait till no lane, ball or pin does, from ever being asked. Of 158 searches that
+    #                       settled, those of 46 boards at two sizes each, two stood still for longer. A SMALL GROUP HAS AS MANY AS A LARGER ONE: one of 129 parties on two layers stood still for
+    #                       up to 1500 from each of its four orders and settled from all, where ten a party had ended it from two)
 
     def turns(self, lim=None, say=500, old=None):
         """`old` {party: way}: from these ways, nothing laid yet; else from those that stand. In `lim` placings; where none are given in EACH a party, and the whole search, from no ways of a
         field before, goes on from there for as long as it comes to fewer that wait"""
         whole = lim is None and old is None
-        lim, kept = self.EACH * len(self.order) if lim is None else lim, old is not None
+        lim, kept = max(self.EACH * len(self.order), self.LEAST) if lim is None else lim, old is not None
         most = max(lim, min(self.MOST * lim, self.LONG)) if whole else lim
         if old is None:
             old = dict(self.way)
@@ -1848,8 +1850,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                         self.set_(h, w_)
                 qs, since, back, self.stuck, m = [collections.deque(d) for d in best[1]], n, back + 1, True, low
                 shut.clear()
-            if m == low and any(m) and n - fell >= self.TIRED * len(self.order):
-                r = next(r for r in range(3) if qs[r])
+            r = next((r for r in range(3) if qs[r]), 0)
+            if m == low and sum(m) > len(qs[r]) and n - fell >= max(self.TIRED * len(self.order), self.LEAST):
                 self.log(f'  ONE SEARCH: {len(qs[r])} set aside after {n} placings, {sum(m) - len(qs[r])} others to have their turn: {[str(k) for k in qs[r]][:12]}', flush=True)
                 aside += qs[r]
                 qs[r].clear()

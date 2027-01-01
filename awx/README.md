@@ -1631,9 +1631,11 @@ cuts), which the lay after it reads. A group has one round.
   `ends` stage's `progress` events). One that ends by an error is named on the
   step's console, and the best of the others is taken; only where every one
   fails does the group end.
-- **How long a search goes on**: ten placings a party, counted from where fewer
-  last waited, forty in all, and past the ten no more than 20000 placings: on a
-  board of 1530 parties each takes ten times as long. An array of 204 balls on
+- **How long a search goes on**: ten placings a party, 3000 at the least, counted
+  from where fewer last waited, four times as many in all, and past the ten no more
+  than 20000 placings: on a board of 1530 parties each takes ten times as long. Of a
+  group of 129 parties on two layers all four orders settled so, after standing still
+  for up to 1500 placings, two with ten a party alone. An array of 204 balls on
   two layers, where each ball without a pour has a way on to find, still had 48
   of its 453 parties waiting after ten, fewer and fewer; after 36 every one was
   served, and by fewer vias. The balls left waiting had been walled in by the
@@ -1645,11 +1647,11 @@ cuts), which the lay after it reads. A group has one round.
   for a way round at a price of a hundred vias looks through everything that costs
   less, and the turns settle it in less time. A lane that has no way at all holds
   nobody up, and is asked again only once somebody has made room. And a fight for
-  one place, no fewer waiting after four placings a party, is **set aside**: those
-  who wait then are left without, and the others have their turn. Two pins that
-  wanted one place had kept 320 pads and ways on, which wait till no lane, ball or
-  pin does, from ever being asked (`tests/test_622_one_search.py` 23,
-  `tests/test_622_lattice_pads_searched.py` 18).
+  one place, no fewer waiting after four placings a party and 3000 at the least, is
+  **set aside** where others wait for their turn after it: those who wait then are
+  left without, and the others are asked. Two pins that wanted one place had kept 320
+  pads and ways on, which wait till no lane, ball or pin does, from ever being asked
+  (`tests/test_622_one_search.py` 23, `tests/test_622_lattice_pads_searched.py` 18).
 - **Which of the four is laid** (`one_sides.worth`): the one that costs least by
   the prices the search paid, which are the lanes' route's own: a via, a run on
   a plane's layer or beside small parts, a net past two vias. On two layers

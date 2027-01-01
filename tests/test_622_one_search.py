@@ -36,7 +36,7 @@
 21. what a lane would pay with nobody there is asked for over and over: its ways over the bare lattices are found once a search, and the price is the one a search
    says that never asked before, whatever its ends cost by then;
 22. a whole search is not cut off while fewer and fewer wait: its limit of placings counts from where fewer last did, four times as long in all at the most, and past the limit for
-   no more than so many placings in all; one that goes on from the ways of a field before, or is given its placings, takes no more than it is given. An array of 453 parties was left with 48 of them waiting at the limit, where three
+   no more than so many placings in all, a small group's being that of a larger one; one that goes on from the ways of a field before, or is given its placings, takes no more than it is given. An array of 453 parties was left with 48 of them waiting at the limit, where three
    times as many placings served every one;
 23. the rounds stop where no lane shares, whoever has no way at all, and where nobody has taken another way for two on end; who had no way is asked again only once somebody has made room.
 """
@@ -599,10 +599,10 @@ now = [Q.alone(f'L{k}') for k in range(6)], [Q2.alone(f'L{k}') for k in range(6)
 check('21. ...and it says what a new search says, also once its places have become dearer', was == fresh and now[0] == now[1] and any(a_ > b_ for a_, b_ in zip(now[0], was)), (was, fresh, now))
 
 # ---- 22. how long it goes on
-def cut_off(nl, each, old=None, lim=None, long=20000):
+def cut_off(nl, each, old=None, lim=None, long=20000, least=0):
     """(settled, placings, how many wait) of a search for `nl` lanes that all find a place at their first, `each` placings a party"""
     Q, _A, _B = bus(nl, list(range(nl)), nj=2 * nl + 8)
-    Q.EACH, Q.LONG = each / nl, long
+    Q.EACH, Q.LONG, Q.LEAST = each / nl, long, least
     Q.shut_ways(True)
     Q.way, Q.cu, Q.off_grid, Q.off_vias, Q._laid, Q._through = {}, {}, {}, {}, None, None
     return Q.turns(lim, old=old), Q.placings, len(Q.left)
@@ -616,6 +616,8 @@ got = [cut_off(12, 2, long=5), cut_off(12, 6, long=5)]
 check('22. ...and for no more than so many placings in all, but its own limit always', got == [(False, 5, 7), (False, 6, 6)], got)
 got = [cut_off(5, 2, lim=2), cut_off(5, 2, old={})]
 check('22. ...and no more than two where two are given, or where it goes on from a field before', got == [(False, 2, 3)] * 2, got)
+got = cut_off(12, 2, least=3000)
+check('22. ...a small group has as many as a larger one', got == (True, 12, 0) and OS.Search.LEAST == 3000, got)
 
 # ---- 23. what comes to nothing does not go on
 def told(nl, order_b, shut=()):
