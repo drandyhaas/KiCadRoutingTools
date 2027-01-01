@@ -3569,8 +3569,8 @@ board's own rules are kept, `--keep-placement` where no part may move, and
 `--bus-step` where the plan has one), and make them all in one call before the planes
 step. The parts beneath a shifted array go along with it ("moves" lists them too, and
 "along" says with which one): the designer set them between its vias. Where the call is
-refused because a part would touch a small one beside it (`courtyard_error_pairs`), give
-that one the same shift and ask again:
+refused because a part would touch a small one beside it (its `JSON_SUMMARY` names the
+two), give that one the same shift and ask again:
 
 ```bash
 python3 -X utf8 py_router/autoroute.py board.kicad_pcb /tmp/dry.kicad_pcb --dry-run [--board-rules] [--keep-placement] [--bus-step]     # AUTOROUTE_ANALYSIS "moves": {"U3": [dx, dy, x, y, rot], ..}; "grid": the grid step of the whole chain; "later_grid", where it says one: that of every route pass but the first

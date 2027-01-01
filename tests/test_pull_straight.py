@@ -178,8 +178,8 @@ def main():
         a = AP.analyze(done)
         tags = [r['tag'] for r in AP.plan_steps(a)['steps']]
         check('6. in the plan, before the power tracks', 'straight' in tags and (
-            'rails' not in tags or tags.index('straight') < tags.index('rails')) and max(i for i, t in enumerate(tags) if t.startswith('route'))
-            < tags.index('straight'), f'{tags}')
+            'rails' not in tags or tags.index('straight') < tags.index('rails')) and max(i for i, t in enumerate(tags) if t.startswith('route') and t != AP.AGAIN)
+            < tags.index('straight'), f'{tags}')                    # (AGAIN: the pass for what is still open once they are straight)
         check('6. and where another chain is finished', 'straight' in [r['tag'] for r in AP.plan_steps(a, finish=True)['steps']])
         text = open(out, encoding='utf-8').read()
         g = next(i for i, n in pcb.nets.items() if n.name == 'G')

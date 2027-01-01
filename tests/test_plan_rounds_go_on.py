@@ -10,7 +10,8 @@ with ten times the patience, and who is left is placed again: what the placing d
 2. where it does not, the plan is the one without it, to the cell;
 3. a board whose placing leaves nobody in others' way is planned as before;
 4. they end once a good half of the work of all rounds before (the routes found) has brought none better: on a board whose nets have not the room they need they took
-   nine times what the plan had taken till then, and brought nothing."""
+   nine times what the plan had taken till then, and brought nothing;
+5. nor do they in a route run that one at finer sizes follows (KICAD_PLAN_LEAVES): who is left has its room there."""
 import contextlib
 import io
 import os
@@ -71,6 +72,17 @@ def main():
     before, idle = sum(f for f, _on in rounds[:begun]), sum(f for f, _on in rounds[max(low + 1, begun):])
     check('4. where nothing better comes they end after so much of the work of the rounds before', more < far and pt.IDLE_ON * before <= idle < pt.IDLE_ON * before + max(f for f, _on in rounds[begun:]),
           ((shut, begun, more, lack, now), before, idle, low))
+    import env_knobs
+    was, out = env_knobs.PLAN_LEAVES, {}
+    for share in (0.0, 0.1):
+        pcb, want = crowded(9, 70, 30, 24)
+        env_knobs.PLAN_LEAVES = share
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            pt.plan_run(pcb, cfg, [(pcb.nets[n].name, n) for n in want])
+        out[share] = text.getvalue()
+    env_knobs.PLAN_LEAVES = was
+    rounds = {share: int(re.search(r'made of them together \((\d+) round', text).group(1)) for share, text in out.items()}
+    check('5. ...and not in a run that one at finer sizes follows', 'so the rounds went on' in out[0.0] and 'so the rounds went on' not in out[0.1] and rounds[0.1] < rounds[0.0], (rounds, out))
     at = crowded(0, 26, 18, 16)
     a, b = plan(at, on=far), plan(at)
     check("3. nobody in others' way: as before", 'on' not in a[1] and a[0] == b[0] and a[0], a[1].get('on'))

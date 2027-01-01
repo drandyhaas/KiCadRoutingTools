@@ -87,7 +87,8 @@ Here every net's whole route is found with all the others' before any is laid:
   lifts it, and the lifted one waits. A route's ground is dearer each time it has been placed. Who still needs another's
   ground after TURNS placings is left, and the others settle.
 - WHERE A NET IS LEFT SO, THE ROUNDS GO ON from where they ended, with patience (STALL_ON, IDLE_ON), and who is left is placed once
-  more: the better of the two stands. Of 90 nets of a board six had no whole route, then one; no other board pays for it.
+  more: the better of the two stands. Of 90 nets of a board six had no whole route, then one; no other board pays for it. (Not in a pass
+  that one at finer sizes follows.)
 - EACH VIA OF A ROUTE PLACED HAS ITS OWN SIZE, the run's or the fab floor's (`small`), whichever is cheaper at its place --
   the floor's costs SMALL vias more -- and keeps the room of that size and no more. Held to the run's via, and the floor's
   given the run's room, six balls and three supply pins with one strip for their vias had no way beside one another; with
@@ -3958,14 +3959,17 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     # (A PASS WHOSE PLAN WAS ASKED FOR BEFORE IT, to see what it leaves out (autoroute's plan_leaves), lays that plan: on a dense board one takes minutes.
     # Not where its way is wanted as well as its answer, by a caller or by the movies' trace. Asked for the shorter one (KICAD_PLAN_FEWER -2), whose rounds do not go
     # on, it is the pass's own too where they would not have)
+    # (THE ROUNDS DO NOT GO ON IN A PASS THAT ONE AT FINER SIZES FOLLOWS, KICAD_PLAN_LEAVES: who is left has its room there. Of 53 such plans that went on, with 2 to 91 nets
+    # left, 25 came to fewer, by one to three, and the rounds that went on were more than half of their time)
+    on = 0 if verdict or env_knobs.PLAN_LEAVES else STALL_ON
     if found is not None or route_trace.enabled() or not getattr(pcb_data, 'source_path', None):
-        routes, rep = plan(0 if verdict else STALL_ON)
+        routes, rep = plan(on)
     else:
         key = _asked_for(pcb_data, ids, taps)
 
         def whole():
             short = kept(lambda: (key, 'short'), lambda: None, good=bool)
-            return short if short and not short[1].get('would_go_on') else plan(STALL_ON)
+            return short if short and not (on and short[1].get('would_go_on')) else plan(on)
         routes, rep = kept(lambda: (key, 'short'), lambda: plan(0)) if env_knobs.PLAN_FEWER < -1 else kept(lambda: key, whole)
     if env_knobs.PLAN_WHOLE and rep['boxed'] and not env_knobs.PLAN_ONLY:
         # (a run that counts only with every net joined: one with no way at any size of the run ends it here)

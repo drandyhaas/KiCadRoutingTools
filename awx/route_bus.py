@@ -2589,7 +2589,8 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False, join
         env['KICAD_PLAN_PARTED'] = '1'
     if lay:
         del env['KICAD_PLAN_ROUNDS']
-        env['KICAD_PLAN_COPPER'] = json.dumps(sorted(lay))
+        # (its longer rounds are for the last nets that find no place in it: on a board of 400 nets they were half of the three minutes each such question took)
+        env.update(KICAD_PLAN_COPPER=json.dumps(sorted(lay)), KICAD_PLAN_LEAVES='1')
 
     found, no_via, copper, apart, left = {}, set(), {}, set(), set()
     g_, box = _route_grid(pcb), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4

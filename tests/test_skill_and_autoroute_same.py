@@ -44,7 +44,7 @@ a = dict(planes=[('GND', 'In1.Cu')], layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
          clearance=0.1, track=0.127, via=0.45, drill=0.2, fine_via=0.25, fine_drill=0.15, pair_gap=0.1, pair_width=0.1,
          lengths=[{'name': 'a byte', 'nets': 11, 'declared': True}])
 rows = [[r['tag'] for r in AP.plan_steps(a, finish=how)['steps']] for how in (False, True)]
-last = [r[max(i for i, t in enumerate(r) if t.startswith('route') and t != 'route_supplies') + 1:] for r in rows]
+last = [r[max(i for i, t in enumerate(r) if t.startswith('route') and t not in ('route_supplies', AP.AGAIN)) + 1:] for r in rows]
 expect(last[0] == last[1] and len(last[0]) >= 7, f'2. ...runs the steps the autorouter ends a board with: {last}')
 
 env = dict(AP.Chain('/nowhere', 'in.kicad_pcb').child_env())
