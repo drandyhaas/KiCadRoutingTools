@@ -32,6 +32,8 @@
    clearance above every class is kept.
 3c. `lanes_ask` on that board: what the wider class asks where a net of it has a pad on both ends of a bus,
    0 where it has one on one end only.
+3d. with --board-rules the step's sizes are the least the board allows, its Board Setup's minimum track, via and
+   hole, whatever its class draws and whatever the chain's own last sizes are; without it the chain's.
 4. `run_plan` with a scripted chain: after a kept bus step no fanout runs on
    a ball array it served, every other fanout excludes the nets it handed on
    protected, a four-sided package it served is fanned out for its other
@@ -397,6 +399,21 @@ def test_bus_clearance():
            f"lanes_ask: what the class of a net from {a} to {b} asks; nothing where its other end is not the bus's")
 
 
+def test_own_sizes():
+    from copy_board import copy_board
+    with tempfile.TemporaryDirectory() as td:
+        board = os.path.join(td, 'b.kicad_pcb')
+        _quiet(copy_board, BUS, board)
+        with open(board[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as f:
+            json.dump({'board': {'design_settings': {'rules': {'min_clearance': 0.0889, 'min_track_width': 0.0889, 'min_via_diameter': 0.35, 'min_through_hole_diameter': 0.15,
+                                                               'min_via_annular_width': 0.05, 'min_hole_clearance': 0.15, 'min_hole_to_hole': 0.2}}},
+                       'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.0889, 'track_width': 0.2, 'via_diameter': 0.6, 'via_drill': 0.3}]}}, f)
+        own, ours = (_quiet(AP.analyze, board, board_rules=r, bus_step='first')['bus'] for r in (True, False))
+    got = lambda b: (b['track'], b['via'], b['drill'])      # noqa: E731
+    expect(own['buses'] and got(own) == (0.0889, 0.35, 0.15), f"the board's own rules: the least track, via and hole they allow: {got(own)}")
+    expect(ours['buses'] and got(ours) != got(own) and ours['track'] >= 0.1, f"...else the chain's sizes: {got(ours)}")
+
+
 def test_run_plan():
     print("run_plan after the bus step, with a scripted chain")
     a = _quiet(AP.analyze, BUS, bus_step=True)
@@ -619,6 +636,7 @@ def main():
     test_keep_placement()
     test_bus_step()
     test_bus_clearance()
+    test_own_sizes()
     test_run_plan()
     test_handoff()
     test_summary()

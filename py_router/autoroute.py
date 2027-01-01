@@ -945,12 +945,15 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
     last rung's {'clearance', 'track'}). At the chain's wider ones its lanes
     found no room beside those vias, and it routed the group again a rung
     down, up to twice. WITH BOARD_RULES it takes the least track and via the
-    board allows from the start (FLOOR, the chain's last rung by the board's
-    own rules), at the clearance of its class. So do designers in an array,
-    whatever the class says: of 46 boards with buses 40 kept the rules they
-    declare, and nearly all of those drew their arrays at the least sizes, or
-    within a hundredth or two of them. At the class's, often a 0.6 or 0.8 mm
-    via, a group was laid up to four times, and its hour was over.
+    board allows from the start (route_bus.finest_rules, the last size the step
+    would come down to), at the clearance of its class. So do designers in an
+    array, whatever the class says: of 46 boards with buses 40 kept the rules
+    they declare, and nearly all of those drew their arrays at the least sizes,
+    or within a hundredth or two of them. At the class's, often a 0.6 or 0.8 mm
+    via, a group was laid up to four times, and its hour was over; at a
+    hundredth of a millimetre over the board's least track the lanes of one
+    were laid for half an hour and left two nets open, at it for ten minutes
+    and none.
     Read-only, in this process: route_bus.bus_plan, as `route_bus.py --find`
     prints it."""
     def pitch(ref):
@@ -977,8 +980,10 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
         if not arrays:
             return None
         bc, bc_why = bus_clearance(board, pcb, clearance, board_rules, arrays)
-        if board_rules and floor:
-            track, via, drill = floor['track'], floor.get('via', via), floor.get('drill', drill)
+        if board_rules:
+            with contextlib.redirect_stdout(sys.stderr):
+                least = rb.finest_rules(rb.resolve_rules(board, log=lambda *a, **k: None, track_width=track, fanout_track_width=track, via_size=via, via_drill=drill, clearance=bc), board, 'board')
+            track, via, drill = _num(least.track), _num(least.via_size), _num(least.via_drill)
         plan, served, fine = found(bc, track)
         if fine and floor and not board_rules:
             bc, track = floor['clearance'], floor['track']

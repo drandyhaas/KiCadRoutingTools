@@ -3383,9 +3383,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    two layers, 0.09 and 0.1 mm on more): beside those vias wider lanes find no
    room. With `--board-rules` no class is clamped: the step lays every lane at one
    clearance, so it takes the widest that a net class declares for a net with a pad
-   on the ball arrays. And it takes the least track and via that the board allows, its
-   last size rung, from the start: so do designers in an array, whatever the class says,
-   and a class's 0.6 or 0.8 mm via leaves no track beside it there.
+   on the ball arrays. And it takes the least track and via that the board allows, the
+   last size it would come down to (`--escalation board`), from the start: so do
+   designers in an array, whatever the class says, and a class's 0.6 or 0.8 mm via leaves
+   no track beside it there.
 
    *Kept* when it laid copper on an array it serves, and the board it hands on has
    no violation more than the board before it (a net's length or skew rule aside: that is
