@@ -131,6 +131,13 @@ try:
     lay, seen = group([['U1.1'], ['U1.1']])
     got = rb._lay_taught(lay, td, 'b', {}, said.append, ['U1'])
     check('2. no better: the first stands, nothing laid a third time', os.path.basename(got[0]) == 'b.kicad_pcb' and got[3]['own_via']['kept'] is False and len(seen) == 2, seen)
+    for tag, n, laid in (('l', rb.LAID_AGAIN, 2), ('m', rb.LAID_AGAIN + 1, 1)):
+        lay, seen = group([['U1.1'], []])
+        with open(os.path.join(td, f'{tag}.bus.json'), 'w') as f:
+            json.dump(dict(routed=[f'N{i}' for i in range(n)]), f)
+        big = lambda t, first=(): (lambda g: (*g[:3], dict(g[3], buses=[dict(summary=os.path.join(td, f'{tag}.bus.json'))]), *g[4:]))(lay(t, first))          # noqa: E731, B023
+        got = rb._lay_taught(big, td, tag, {}, said.append, ['U1'])
+        check(f'2. a group of {n} lanes is laid {laid} time(s)', len(seen) == laid and ('own_via' in got[3]) == (laid > 1) and (laid > 1 or f'a group of {n} lanes' in said[-1]), (seen, said[-1]))
     for tag, walled in (('c', []), ('d', ['U1.2', 'C1.1'])):
         lay, seen = group([walled])
         got = rb._lay_taught(lay, td, tag, {}, said.append, ['U1'])

@@ -1605,6 +1605,11 @@ def _nets_of(sj, routed):
     return {n.name for n in pcb.nets.values() if n.name and keys.get(n.name, n.name) in its}
 
 
+#: The most lanes of a group that is laid whole a second time for what its first lay taught (_lay_taught): of 31 laid again so the groups of up to 64 took six to ten minutes each time, one of 89
+#: twenty-five, with its remedies, and the rest of its board did not come within the hour
+LAID_AGAIN = 64
+
+
 def _lay_taught(lay, work, name, env, log, refs=()):
     """A GROUP LAID (`lay(tag, first)`: _lay_group's of one group, into WORK/TAG.kicad_pcb) AND, WHERE ITS LAY TEACHES IT,
     LAID AGAIN WITH THE LESSON: a pocket the lanes left with fewer ways out than pads, whose poured nets' pads had no
@@ -1618,7 +1623,7 @@ def _lay_taught(lay, work, name, env, log, refs=()):
     shipped open on a board with no rung left. The lay made again stands where it grades better (nets open, violations,
     pads walled in: _group_key), else the one before as it was. ONCE MORE only where that lay is better and teaches something
     new: taught to tie the pads of two pockets first, one left a third pocket elsewhere, and its net shipped open; every lay
-    has to be better than the last, so they end. Returns the lay that stands, its summary with `ties_first` / `own_via` {pads,
+    has to be better than the last, so they end. NO GROUP OF MORE THAN LAID_AGAIN LANES is. Returns the lay that stands, its summary with `ties_first` / `own_via` {pads,
     first, again: the keys of the lay that taught it and of the last one made, kept: does that one stand} where the group was laid again"""
     import awx_settings
     num = lambda key: [None if v == math.inf else v for v in key]       # noqa: E731
@@ -1628,6 +1633,10 @@ def _lay_taught(lay, work, name, env, log, refs=()):
         flat = let_out_flat(got[0], ((got[3].get('grade') or {}).get('walled') or {}).get('walled') or (), set(refs))
         flat = [p for p in flat and let_out_flat(got[0], flat, set(refs), _nets_of(got[3], got[0])) if p not in lessons.get('own_via', ())]
         if not first and not flat:
+            break
+        lanes = sum(len(_bus_nets(r) or ()) for r in got[3].get('buses') or ())
+        if lanes > LAID_AGAIN:
+            log(f'route_bus: {len(first) + len(flat)} pad(s) left that a second lay may free ({", ".join([*first, *flat][:6])}{" .." if len(first) + len(flat) > 6 else ""}) -- not laid again, a group of {lanes} lanes')
             break
         if first:
             log(f'route_bus: pockets: {len(first)} pad(s) of poured nets in a pocket the lanes left over-full, no tie inside '
