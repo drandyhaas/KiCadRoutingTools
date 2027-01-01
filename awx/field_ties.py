@@ -514,8 +514,9 @@ def floors_to_drawn(board, tracks, vias):
     [{'size', 'drill'}] laid on it -- copper laid on a finer rung of the fab ladder graded at its own sizes, as a route
     step's writeback grades what it lays. (was, now) where a minimum was lowered, else None"""
     import json
+    import route_bus
     pro = board[:-len('.kicad_pcb')] + '.kicad_pro'
-    if not (tracks or vias) or not os.path.isfile(pro):
+    if not (tracks or vias) or not os.path.isfile(pro) or route_bus.keeps_board_rules():       # (the board's own rules stay as they came: fanout_from_plan.copy_pro)
         return None
     with open(pro, encoding='utf-8') as f:
         pj = json.load(f)

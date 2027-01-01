@@ -25,8 +25,9 @@ values the stricter one holds and the project ships as it came:
      used to break: KiCad (our own check where there is none) finds no error of
      the route's making, the project ships as it came, no net is closed nearer than
      its rules ask, and one that does not fit is left open and named with the rule
-  5. the bus step ships the project as it came, its sizes raised as a routing
-     step's are, and holds the board's minimums as floors under every rung
+  5. the bus step ships the project as it came, and every board between has it so,
+     its sizes raised as a routing step's are, and holds the board's minimums as
+     floors under every rung
 
     python3 tests/test_2244_boards_own_rules.py
 """
@@ -220,6 +221,15 @@ def the_bus_step(d):
     rb.own_project(out, board)
     check('its output has the project as it came, and the records of its own tools', shipped(out) == came
           and tool_records.effective_namespace(out).get('protected_nets') == {'A': 'bus'})
+    # (...and every board between has it: the step's own grades read it there, and the route steps it runs)
+    import fanout_from_plan
+    import field_ties
+    for given in ({rb.ESCALATION_SETTING: 'board'}, {}):
+        between = stage(d, 'bus_between', came)
+        with awx_settings.given(given):
+            quiet(fanout_from_plan.copy_pro, board, between)
+            quiet(field_ties.floors_to_drawn, between, [{'width': 0.05}], [{'size': 0.2, 'drill': 0.1}])
+        check(f'{given or "by default"}: a board between, a finer via laid on it, {"has the project as it came" if given else "is graded by what it holds"}', (shipped(between) == came) == bool(given))
     sizes = dict(clearance=0.15, track_width=0.11, via_size=0.3, via_drill=0.15)
     for given, want in (({rb.ESCALATION_SETTING: 'board'}, (0.16, 0.12, 0.4, 0.2)),
                         ({rb.ESCALATION_SETTING: 'board', rb.CEILING_SETTING: '0.15'}, (0.15, 0.11, 0.3, 0.15)),

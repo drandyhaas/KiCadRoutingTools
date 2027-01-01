@@ -812,8 +812,10 @@ def write(ctx, board, out, base_s, base_v):
                                net_id_to_name={i: n.name for i, n in ctx.pcb.nets.items()})
     from copy_board import copy_siblings
     copy_siblings(board, out)           # (the project and the .kicad_dru's per-layer rules with it)
-    fix_project_for_output(out, board, clearance=cfg.clearance, track_width=cfg.track_width,
-                           via_diameter=cfg.via_size, via_drill=cfg.via_drill, verbose=False)
+    import route_bus
+    if not route_bus.keeps_board_rules():           # (fanout_from_plan.copy_pro)
+        fix_project_for_output(out, board, clearance=cfg.clearance, track_width=cfg.track_width,
+                               via_diameter=cfg.via_size, via_drill=cfg.via_drill, verbose=False)
     # (a via laid in a pad or a paste opening declares Type VII, as the fanout's do (#962): a lane's
     # change right at its tooth stood 0.15 mm into its own ball's paste opening on the zynq LVDS bus, and check_drc
     # graded the board's only violation, via-in-paste)

@@ -58,6 +58,11 @@ def copy_pro(src_board, dst_board):
     # every sibling: the project, and the .kicad_dru's per-layer rules (#498) a bus step on inner layers must keep
     from copy_board import copy_siblings
     copy_siblings(src_board, dst_board)
+    # (WHERE THE STEP KEEPS THE BOARD'S OWN RULES ITS PROJECT STAYS AS IT CAME on every board between: lowered to this stage's sizes, hole distance and all, the step's own grades passed what the
+    # chain then refused the whole step for, and an inner route step, told to keep the board's rules, read the lowered ones as its and set a 0.25 mm via on a board that allows 0.3)
+    import route_bus
+    if route_bus.keeps_board_rules():
+        return
     # ...and stamp the floor this stage fans out at (0.1 / 0.1 / the braid's
     # via), lower-only, as the
     # production CLIs do: a bare copy was not enough (a Default class

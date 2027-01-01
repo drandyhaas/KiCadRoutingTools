@@ -2422,11 +2422,16 @@ def router_args(pcb, sizes):
     for n in ROUTER_SIZES:
         if sizes.get(n) is not None:
             out += ['--' + n.replace('_', '-'), f'{sizes[n]:g}']
-    # (THE STEP'S OWN POLICY: under the board's own rules a route of these nets too goes no finer than the board allows and lowers nothing in the project. Left to route.py's default it set
-    # three 0.25 mm vias on a board that allows 0.45 and lowered the project's hole distance, by which the step then graded its board clean: the chain refused it, and half an hour's lanes with it)
+    return out + step_escalation()
+
+
+def step_escalation():
+    """THE STEP'S OWN POLICY AS ROUTE.PY TAKES IT, for every route step it runs: under the board's own rules such a one goes no finer than the board allows and lowers nothing in the project. Left to
+    route.py's default one set three 0.25 mm vias on a board that allows 0.45 and lowered the project's hole distance, by which the step then graded its board clean: the chain refused it, and
+    half an hour's lanes with it"""
     import awx_settings
     policy = awx_settings.get(ESCALATION_SETTING)
-    return out + (['--escalation', policy] if policy else [])
+    return ['--escalation', policy] if policy else []
 
 
 def _standing_sizes(board, sj, sizes):
@@ -2566,8 +2571,8 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False, join
     argv = [sys.executable, '-X', 'utf8', os.path.join(field_ties.PYR, 'route.py'), path, '--output',
             os.path.join(tmp, 'out.kicad_pcb'), '--nets', '*', '--no-bga-zones', '--layers', *layers,
             '--layer-costs', *(f'{c:g}' for c in costs), '--grid-step', f'{_route_grid(pcb):g}',
-            '--clearance-ceiling', f'{clear:g}', '--track-width', f'{track:g}',
-            '--via-size', f'{via:g}', '--via-drill', f'{drill:g}']
+            '--clearance' if keeps_board_rules() else '--clearance-ceiling', f'{clear:g}', '--track-width', f'{track:g}',
+            '--via-size', f'{via:g}', '--via-drill', f'{drill:g}', *step_escalation()]
     env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ONLY=rep, **({} if joint else {'KICAD_PLAN_ROUNDS': '1'}))
     if not pads and not joint:
         env['KICAD_PLAN_TAPS'] = '0'
@@ -5343,9 +5348,10 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     import group_ends
     shutil.copyfile(base, fanned)
     fp.copy_pro(base, fanned)
-    with contextlib.redirect_stdout(sys.stderr):
-        fix_project_for_output(fanned, clearance=te.SPEC_CLEARANCE, track_width=sr.FAN_TRACK,
-                               via_diameter=te.VIA_SIZE, via_drill=te.VIA_DRILL, verbose=False)
+    if not keeps_board_rules():             # (fanout_from_plan.copy_pro)
+        with contextlib.redirect_stdout(sys.stderr):
+            fix_project_for_output(fanned, clearance=te.SPEC_CLEARANCE, track_width=sr.FAN_TRACK,
+                                   via_diameter=te.VIA_SIZE, via_drill=te.VIA_DRILL, verbose=False)
     failed = []
     # (the run's nets and their order the model's: the ladder, one net a line)
     mine_ = {short(n) for n in names}
