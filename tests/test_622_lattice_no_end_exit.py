@@ -15,7 +15,9 @@ room at these sizes, room on a rung below" (group_ends.NO_ROOM) that the group's
      below it; where that rung gives every lane its ends, it stands, clean;
   3. ...where no rung does, the last rung lays the group without the lane and stands, the lane open in its grade and
      the step's router's to route (bus_leftovers names it), the bus's own summary refusing it as a net with no ends in
-     group.json; no run of the group ends with nothing routed.
+     group.json; no run of the group ends with nothing routed;
+  4. an array in which no track passes between two vias of the first sizes, a designer's own 0.8 mm vias at 1 mm pitch (negotiated_buses.no_line): the same, a rung down, before anything is
+     read or searched. (The search of the ends raised an error there, and every bus of the group was handed on as it came, though the board's rules allowed a via with room beside it.)
 
     python3 tests/test_622_lattice_no_end_exit.py
 """
@@ -171,6 +173,33 @@ with tempfile.TemporaryDirectory() as td:
     bus_sj = json.load(open(got[3]['buses'][0]['summary']))
     check('3. ...and the bus\'s own summary refuses it as a net with no ends in the group\'s model',
           bus_sj['refused'].get(LANE) == 'no ends in the group\'s model', bus_sj['refused'])
+
+with tempfile.TemporaryDirectory() as td:
+    # 4. no line for a track at the first sizes
+    import negotiated_buses as nbs
+    board, wide, pair = _board(td), dict(clearance_ceiling=0.1, track_width=0.5, fanout_track_width=0.5, via_size=0.8, via_drill=0.4), [('U1', 'U2')]
+    with awx_settings.given({**awx_settings.environ(), rb.ESCALATION_SETTING: 'fab'}):
+        run, _policy, rungs = rb._ladder(board, wide)
+        with rb._installed(run):
+            shut = nbs.no_line(board, pair)
+        with rb._installed(rungs[-1]):
+            free = nbs.no_line(board, pair)
+    check('4. both arrays shut at the first sizes, with how far apart their balls stand; neither at the last', [(r_, round(mm, 3)) for r_, mm in shut] == [('U1', 1.0), ('U2', 1.0)] and free == [], (shut, free))
+    out, js, told, real = os.path.join(td, 'g.kicad_pcb'), os.path.join(td, 'g.summary.json'), [], nbs._capture_all
+
+    def asked(*_a, **_k):
+        told.append('CAPTURED')
+        return {'U2': False}
+    nbs._capture_all = asked
+    try:
+        with awx_settings.given({**awx_settings.environ(), rb.ESCALATION_SETTING: 'fab'}), rb._installed(run):
+            got = nbs.route_grouped(board, out, pair, None, True, told.append, js, rungs_below=rb._below(rungs), **wide)
+            sj = json.load(open(js))
+            nbs.route_grouped(board, out, pair, None, True, told.append, None, rungs_below=None, **wide)
+    finally:
+        nbs._capture_all = real
+    check('4. the group ends there with no room, a rung below to answer, and no bus of it is read', got == (1, []) and rb._no_room(sj) and sj['ends']['no_line'] == ['U1', 'U2'] and 'no track passes between two vias of U1' in told[0]
+          and told.index('CAPTURED') > 1, (got, sj, told))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 if BAD:

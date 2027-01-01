@@ -596,6 +596,20 @@ def ends_of(out):
     return os.path.join(out[:-len('.kicad_pcb')] + '.bus', 'group')
 
 
+def no_line(board, buses):
+    """[(part, mm)] THE BALL ARRAYS OF `buses` THAT HAVE NO LINE FOR A TRACK at the sizes in force (lattice_array.too_tight), with how far apart their rows of balls stand: a via of 0.6 mm
+    in an array of 0.8 mm pitch leaves no track between it and the next. The search of the ends ended there with an error, and no finer size was tried for it"""
+    import route_bus as rb
+    import rules as _rules
+    from kicad_parser import parse_kicad_pcb
+    from lattice_array import too_tight
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(board)
+    at, several = rb._rules_dict(_rules.active()), len(pcb.board_info.copper_layers or ()) > 1
+    refs = dict.fromkeys(r_ for s_, d_ in buses for r_ in (s_, *d_.split('+')) if r_ in pcb.footprints and rb.is_array(pcb.footprints[r_]))
+    return [(r_, mm) for r_ in refs for mm in [too_tight(pcb.footprints[r_], at, several)] if mm]
+
+
 def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=None,
                   t0=None, rungs_below=None, capture_board=None, whole=None, after=None, **sizes):
     """The buses off one array routed from THE GROUP'S ENDS (awx/group_ends.py): each bus
@@ -604,7 +618,7 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     with no fanout and no end of its own (route_on_field, GROUP_ENDS), each a plain bus there. No fallback: a bus with
     no capture, or a field that ends with no state, is the step's result, named.
     `rungs_below` [(the lanes' track, the via)] of the escalation's rungs
-    below these sizes: a field that leaves a bus net NO END at these sizes ends there where a rung is left
+    below these sizes: an array with no line for a track at these sizes (no_line), and a field that leaves a bus net NO END at them, ends there where a rung is left
     (group_ends --rungs-below) -- nothing routed, the summary's `ends` {exit: ENDS_NO_ROOM} for the escalation to
     answer. `capture_board`: the board the buses are captured on, where it is not
     `board` -- the group's escalation's, a kept board with these buses' arrays bare (route_bus._bare_arrays); the
@@ -622,6 +636,14 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     import route_bus as rb
     of = (whole or buses)[0][0]
     names = {rb.bus_name(b, of): b for b in buses}
+    shut = no_line(board, buses) if rungs_below else []
+    if shut:
+        log(f'route_bus: {", ".join(names)} off {of}: no track passes between two vias of ' + ', '.join(f'{r_}, its balls {mm:.2f} mm apart,' for r_, mm in shut)
+            + ' at these sizes -- nothing routed at them: a rung below')
+        if json_out:
+            with open(json_out, 'w', encoding='utf-8') as f:
+                json.dump(dict(out=out, ends=dict(exit=ENDS_NO_ROOM, no_line=[r_ for r_, _mm in shut]), secs=int(time.time() - t0)), f, indent=1)
+        return 1, []
     log(f'route_bus: {len(buses)} bus{"" if len(buses) == 1 else "es"} off {of} from the group\'s ends -- ' + ', '.join(names))
     bus_events.emit('capture', 'start', group=of, bus=None, buses=[f'{s}:{d}' for s, d in buses])
     of_group = buses_setting(whole or buses)
