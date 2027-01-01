@@ -4114,7 +4114,8 @@ def _shut_out(board, step_out, step_json, sj, grp, log, sizes):
     asked every other net lies. By the plan of the chain's route step itself (plan_boxed) a net or two had a way on BOARD, the one the group came in with, and none on STEP_OUT, on 4 boards of 24:
     a ball's line to its resistor, a connector's pin to a test point. Each shipped open or at a price; they are let out here (let_out). So is, on a board without inner layers, a net whose pieces had a way to one another on BOARD and have none
     on STEP_OUT: a rail in two rooms with the lanes between. (With inner layers a later step pours it: of 41 boards that all ended whole four had such a rail.) AND THE SUPPLY PADS OF THE GROUP'S PARTS THAT THAT PLAN HAS NO PLACE
-    FOR A VIA OF, and had one on BOARD (pads_let_out): what leads them out is the group's own. (A capacitor's the later steps join.) Returns (OUT, its summary's path, its summary with `shut_out`, `cut_off`,
+    FOR A VIA OF, and had one on BOARD (pads_let_out): what leads them out is the group's own. (A capacitor's the later steps join, but for one the walls' grade names as left without a way, `no_way`:
+    its net shipped open.) Returns (OUT, its summary's path, its summary with `shut_out`, `cut_off`,
     `parted` {asked, joined, moved, left, secs}); as they came where none has lost its way"""
     from copy_board import copy_board
     t0 = time.time()
@@ -4126,6 +4127,10 @@ def _shut_out(board, step_out, step_json, sj, grp, log, sizes):
     if lost or pads:
         ask = plan_boxed_start(board, **how(pads))
         lost, pads = lost - (ask() or set()), pads - ask.pads() if pads else pads
+    pcb = parse_kicad_pcb_quiet(step_out)
+    two, still = len(pcb.board_info.copper_layers or ()) <= 2, None
+    none = set(((sj.get('grade') or {}).get('walled') or {}).get('no_way') or ()) if not two else set()
+    pads |= {f'{p_.net_name} at {k_}' for f_ in pcb.footprints.values() for p_ in f_.pads for k_ in (f'{p_.component_ref}.{p_.pad_number}',) if k_ in none}
 
     def split():
         """the nets whose pieces had a way to one another and have none now, once the others have been let out (a net laid whole for it takes the ground of a ball that had one way out)"""
@@ -4150,7 +4155,6 @@ def _shut_out(board, step_out, step_json, sj, grp, log, sizes):
         ask_ = plan_boxed_start(path, joint=True)
         ask_()
         return ask_.left()
-    two, still = len(parse_kicad_pcb_quiet(step_out).board_info.copper_layers or ()) <= 2, None
     for its, key, fn, what in ((lost, 'shut_out', let_out, 'net(s) that the group\'s copper left no way'), (pads, 'cut_off', pads_let_out, 'supply pad(s) that the group\'s copper left no place for a via'),
                                (split, 'parted', functools.partial(let_out, whole=True), 'net(s) that the group\'s copper left in pieces with no way between them'),
                                (islands, 'islands', pads_let_out, 'pad(s) of poured nets that the group\'s copper, as it lies now, left no place for a via')):

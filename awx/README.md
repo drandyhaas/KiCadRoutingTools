@@ -1071,7 +1071,8 @@ walled in: it has nothing left to reach.)
 The balls and pins of the group's own parts on a poured net are asked too
 (`pads_let_out`), where the grade has a ball cut off its pour, by KiCad's fill:
 those the route step's plan has no place for a via of, and had one before the
-lanes. On a board without inner layers they are asked for once more at the end,
+lanes. So is every pad, whosever part it is, that the walls' grade names as left without a way
+(`no_way`): a capacitor beside the lanes, whose net shipped open. On a board without inner layers they are asked for once more at the end,
 and with them those of every other part (`islands`): there the ground is one pour
 on the lanes' own layer, and no later step joins a capacitor the lanes cut off it. The lanes ring the piece of pour a ball was led to; what way it has left
 is narrow, stands in no plan, and is often the only one of another rail's ball

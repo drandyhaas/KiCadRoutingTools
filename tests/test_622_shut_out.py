@@ -34,6 +34,8 @@ And X with a second pad between the lanes, 2.5 mm from the first:
 13. each of the two has a way, to the other, and neither one to the third: X is joined as in 1, whole. (It read as a net with a way, and a rail without a pour, parted so on a board, shipped open.)
     Where it would still lie in two pieces nothing of it is laid. Asked for after the others, and on a board without inner layers alone: with them a later step pours such a rail.
 
+15. (of 8's board, of four layers) the pad of a supply that the walls' grade names as left without a way is asked for too, whosever part it is.
+
 14. the nearest way down to X's third pad goes between the two pads of Y, and shuts them in: asked for together with X, both are joined and whole. (A rail laid whole had the last way of a line to a
     resistor, the board graded worse for it, and the rail shipped open.)
 
@@ -145,9 +147,10 @@ def walled(td, name='walled'):
     return lay(td, name, parts=parts, own=('A', 'B'), worse=True)
 
 
-def strip(td, name, worse=False, cut=True, left=None):
+def strip(td, name, worse=False, cut=True, left=None, no_way=(), inner=False):
     """_shut_out on the board with one exit for two rails, 'GND' of U1.4 and 'V' of U1.5: (the board as it was laid, the one it hands on, its summary, what it said, how the plan was asked). WORSE: a
-    violation in each grade after the first; CUT False: the grade names no ball cut off; LEFT: what the plan of all nets is made to leave out, one set each time it is asked"""
+    violation in each grade after the first; CUT False: the grade names no ball cut off; LEFT: what the plan of all nets is made to leave out, one set each time it is asked; NO_WAY: the supply pads that
+    the grade names as left without a way; INNER: a board of four layers"""
     pins, dot = [('A', 0, -0.5), ('N', 0, 0), ('B', 0, 0.5)], (0.3, 0.3)
     own = lambda more=(): [pad(i, x, y, n, dot) for i, (n, x, y) in enumerate([*pins, *more], 1)]       # noqa: E731
     shut = lambda x0, x1, n: NO_VIAS.replace('00aa', f'00b{n}').replace('(xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)', f'(xy {x0} 9) (xy {x1} 9) (xy {x1} 11) (xy {x0} 11)')        # noqa: E731
@@ -157,6 +160,11 @@ def strip(td, name, worse=False, cut=True, left=None):
     parts = [part('U1', 5, 10, own([('GND', 3, 0), ('V', 13, 0)])), part('J1', 20, 10, own()), part('C1', 7, 14, [pad(i + 1, i, 0, 'V', dot) for i in range(7)]),
              part('C2', 25, 5, [pad(1, 0, 0, 'GND'), pad(2, 0, 2, 'GND')]), pour, shut(4, 13.65, 1), shut(14.35, 21, 2), track(7, 14, 13, 14, 'V')]
     given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9.5, 'A'), lane(10.5, 'B')]), 'A', 'B')
+    for path in (given, laid) if inner else ():
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text.replace('(2 "B.Cu" signal)', '(4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)', 1))
     js = laid[:-len('.kicad_pcb')] + '.summary.json'
     with open(js, 'w', encoding='utf-8') as f:
         json.dump(dict(routed=['A', 'B'], refused={}), f)
@@ -177,7 +185,7 @@ def strip(td, name, worse=False, cut=True, left=None):
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             g = real(given, laid, [('U1', ['J1'], ['A', 'B'])], os.path.join(td, name), log=lambda *_a: None)
-            sj = dict(buses=[dict(src='U1', dest='J1', exit=0, summary=js)], grade=g if cut else dict(g, plane_balls=dict(g['plane_balls'], cut=[])))
+            sj = dict(buses=[dict(src='U1', dest='J1', exit=0, summary=js)], grade=g if cut else dict(g, plane_balls=dict(g['plane_balls'], cut=[]), walled=dict(g['walled'], no_way=[*no_way])))
             with RB._installed(RB._standing_sizes(given, sj, SIZES)[0]):
                 out, _js, new = RB._shut_out(given, laid, js, sj, [('U1', 'J1')], said.append, SIZES)
     finally:
@@ -332,6 +340,12 @@ def two_rails(td, kf):
     laid, out, g, new, said, asked = strip(td, 'strip_worse', worse=True)
     rec = new.get('cut_off') or {}
     ok('9. a board that grades worse for it is not kept, and it says so', out == laid and rec.get('joined') == [] and 'grades worse' in rec['left']['U1.4'] and new['grade'] is g, (rec, said))
+    laid, out, g, new, said, asked = strip(td, 'strip_named', cut=False, no_way=['U1.4'], inner=True)
+    rec = new.get('cut_off') or {}
+    ok("15. no ball cut off by the fill, and a supply pad that the walls' grade names as left without a way: joined as in 8, the plan asked for the nets alone", asked == [['verdict']]
+       and (rec.get('asked'), rec.get('joined'), rec.get('shut'), rec.get('left')) == (['U1.4'], ['U1.4'], ['U1.5'], {}) and all(joined(out, n) for n in 'ABV') and RB._group_key(new) == (0, 0, 0), (asked, rec, said))
+    laid, out, g, new, said, asked = strip(td, 'strip_unnamed', cut=False, inner=True)
+    ok('15. ...none named: handed on as it came', out == laid and asked == [['verdict']] and 'cut_off' not in new, (asked, new.get('cut_off'), said))
     laid, out, g, new, said, asked = strip(td, 'strip_none', cut=False)
     ok('10. with no ball cut off the plan is asked for the nets alone, and then whether all of them together leave anything out: nothing', out == laid and asked == [['verdict'], ['joint']] and new['plan_leaves'] == [] == RB.left_out(new)
        and not {'cut_off', 'parted', 'islands'} & set(new), (asked, said, new.get('plan_leaves')))
