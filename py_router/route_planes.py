@@ -134,8 +134,10 @@ def find_via_position(
         pending_pads: Optional list of pad_info dicts for pads that still need vias.
             Via positions too close to these pads' boundaries will be skipped to ensure
             routes can still reach them.
-        position_filter: Optional (x, y) -> bool predicate; positions failing it are
-            skipped. Used to keep a plane-tap via INSIDE its net's zone polygon on a
+        position_filter: Optional (x, y) -> bool predicate, or several of them;
+            positions failing one are skipped. One with a `.many` (arrays of x and
+            of y -> array) is asked that for all the cells of the search at once.
+            Used to keep a plane-tap via INSIDE its net's zone polygon on a
             Voronoi-shared layer (issue #287) -- a via in the inter-cell gap reaches
             no fill and leaves the pad floating while reporting success.
         position_preference: Optional (x, y) -> bool SOFT ranking (never excludes):
@@ -161,9 +163,15 @@ def find_via_position(
     def _pref_ok(_x, _y):
         return position_preference is None or position_preference(_x, _y)
 
+    _filters = ([position_filter] if callable(position_filter)
+                else list(position_filter or ()))
+
+    def _site_ok(_x, _y):
+        return all(ok(_x, _y) for ok in _filters)
+
     # Try pad center first - if not blocked, use it (no routing needed)
     if via_place_open(obstacles, pad.global_x, pad.global_y, coord):
-        if position_filter is None or position_filter(pad.global_x, pad.global_y):
+        if _site_ok(pad.global_x, pad.global_y):
             if _pref_ok(pad.global_x, pad.global_y):
                 return (pad.global_x, pad.global_y)
             _inpad_fallback = (pad.global_x, pad.global_y)
@@ -191,7 +199,7 @@ def find_via_position(
                     continue  # outside the (rotated) pad copper
                 # (the map first: it answers at once)
                 if not obstacles.is_via_blocked(gx, gy):
-                    if position_filter is not None and not position_filter(bx, by):
+                    if not _site_ok(bx, by):
                         continue  # e.g. outside the net's Voronoi cell (issue #287)
                     if _pref_ok(bx, by):
                         return (bx, by)
@@ -252,9 +260,10 @@ def find_via_position(
     # step (125k cells x filters, repeated per pad). The failed-position and
     # pending-pad filters are pure arithmetic -- run them as array passes, in
     # the ORIGINAL order (both run before bin consumption, so a bin is never
-    # consumed by a cell one of them would have skipped). Only position_filter
-    # (an arbitrary Python predicate) still needs a per-cell loop, and it now
-    # runs over the pre-filtered survivors only.
+    # consumed by a cell one of them would have skipped), and with them each
+    # position filter that answers for arrays. Only one that does not (an
+    # arbitrary Python predicate) still needs a per-cell loop, and it runs
+    # over the survivors only.
     if open_cells:
         _oc = np.asarray(open_cells, dtype=np.int64).reshape(-1, 2)
         _ogx, _ogy = _oc[:, 0], _oc[:, 1]
@@ -267,8 +276,12 @@ def find_via_position(
             _keep &= ~((_ogx >= _mnx) & (_ogx <= _mxx)
                        & (_ogy >= _mny) & (_ogy <= _mxy))
         _sel = np.nonzero(_keep)[0]
+        for ok in _filters:
+            if hasattr(ok, 'many') and _sel.size:
+                _sel = _sel[ok.many(_ogx[_sel] * coord.grid_step, _ogy[_sel] * coord.grid_step)]
+        _one_by_one = [ok for ok in _filters if not hasattr(ok, 'many')]
 
-        if position_filter is not None:
+        if _one_by_one:
             # Arbitrary predicate: per-cell loop over survivors. A bin is
             # taken by a cell that passes it, and one in a bin that is taken is
             # not asked about.
@@ -279,7 +292,7 @@ def find_via_position(
                 if bin_key in seen_bins:
                     continue
                 fx, fy = coord.to_float(gx, gy)
-                if not position_filter(fx, fy):
+                if not all(ok(fx, fy) for ok in _one_by_one):
                     continue
                 if via_bin:
                     seen_bins.add(bin_key)

@@ -58,6 +58,7 @@ the plane-fragility field), else the zone outlines, which over-cover.
 from __future__ import annotations
 
 import collections
+import functools
 import math
 import os
 import struct
@@ -451,23 +452,52 @@ def barrier_track_clear_fn(config, pcb_data):
     return clear_of
 
 
-def _via_enters(row, x, y, size) -> bool:
-    from check_drc import _point_to_polys_distance
-    _net, _layer, polys, (x0, y0, x1, y1), clear = row
-    reach = clear + size / 2
-    if not (x0 - reach <= x <= x1 + reach and y0 - reach <= y <= y1 + reach):
-        return False
-    return _point_to_polys_distance(x, y, polys) < reach - 1e-6
+@functools.lru_cache(maxsize=256)
+def _island_shape(ring):
+    """An island prepared for the distance to many places: the few a run has
+    are asked about in each of its via searches."""
+    import shapely
+    shape = shapely.Polygon(ring)
+    shapely.prepare(shape)
+    return shape
+
+
+def _island_shapes(row):
+    return [_island_shape(tuple(map(tuple, ring))) for ring in row[2] if len(ring) > 2]
+
+
+def _vias_enter(row, shapes, xs, ys, size) -> np.ndarray:
+    """Per place (arrays): whether a via of `size` there enters the barrier
+    `row`, whose islands are `shapes`."""
+    import shapely
+    _net, _layer, _polys, (x0, y0, x1, y1), clear = row
+    reach, into = clear + size / 2, np.zeros(len(xs), dtype=bool)
+    near = np.flatnonzero((x0 - reach <= xs) & (xs <= x1 + reach)
+                          & (y0 - reach <= ys) & (ys <= y1 + reach))
+    if len(near):
+        at = shapely.points(xs[near], ys[near])
+        for shape in shapes:
+            into[near] |= shapely.dwithin(shape, at, reach - 1e-6)
+    return into
 
 
 def barrier_via_site_filter(config, pcb_data, via_size: float):
     """An (x, y) -> bool predicate: may a through via sit at (x, y) outside
     every pour barrier's keep-out? None when the run has no barrier. For the
-    pad taps' via search, which `add_pour_barrier_obstacles` never reaches."""
-    rows = _barrier_keepouts(config, pcb_data)
+    pad taps' via search, which `add_pour_barrier_obstacles` never reaches.
+    `.many` answers for arrays of places: such a search asks for every open
+    cell it can reach, a hundred thousand and more in a run."""
+    rows = [(r, _island_shapes(r)) for r in _barrier_keepouts(config, pcb_data)]
     if not rows:
         return None
-    return lambda x, y: not any(_via_enters(r, x, y, via_size) for r in rows)
+
+    def many(xs, ys):
+        return ~np.logical_or.reduce([_vias_enter(*r, xs, ys, via_size) for r in rows])
+
+    def may(x, y):
+        return bool(many(np.array([x]), np.array([y]))[0])
+    may.many = many
+    return may
 
 
 #: sample pitch (mm) along a trace when its part on its own pad is set aside
@@ -539,7 +569,8 @@ def barrier_entered(config, pcb_data, segments, vias, own_pads=()) -> Optional[s
     from check_drc import _segment_to_polys_distance
     for row in _barrier_keepouts(config, pcb_data):
         net, layer, polys, _bbox, clear = row
-        if any(_via_enters(row, v.x, v.y, v.size) for v in vias):
+        if vias and any(_vias_enter(row, _island_shapes(row), np.array([v.x]), np.array([v.y]), v.size)[0]
+                        for v in vias):
             return net
         pads = [p for p in own_pads or () if _pad_on_layer(p, layer)]
         for s in segments:

@@ -391,6 +391,24 @@ def test_barrier_geometry():
     check("a via site inside the island is refused", not ok(15, 15))
     check("...and one whose keep-out reaches it (0.7 off, needs 0.8)", not ok(9.3, 15))
     check("...and one clear of it is accepted (0.9 off)", ok(9.1, 15))
+    # every open cell of a via search at once: the answer for each one, which
+    # is its distance from the islands, here one of 300 corners with bays
+    import math
+    import numpy as np
+    from check_drc import _point_to_polys_distance
+    bays = [(15 + (4 + math.sin(k / 3)) * math.cos(k * math.pi / 150),
+             15 + (4 + math.sin(k / 3)) * math.sin(k * math.pi / 150)) for k in range(300)]
+    cfg.pour_barriers = [{'net': 'ZONE_NET', 'layer': 'F.Cu', 'polygons': [bays, poly[:3]], 'clearance': 0.5},
+                         {'net': 'ZONE_NET', 'layer': 'B.Cu', 'polygons': [[(30, 10), (31, 10), (31, 11)]]}]
+    ok = pour_guard.barrier_via_site_filter(cfg, pcb, 0.6)
+    at = [(x * 0.23, y * 0.23) for x in range(30, 145) for y in range(30, 100)]
+    got = ok.many(*(np.array(v) for v in zip(*at))).tolist()
+    want = [all(_point_to_polys_distance(x, y, b['polygons']) >= max(0.2, b.get('clearance', 0)) + 0.3 - 1e-6
+                for b in cfg.pour_barriers) for x, y in at]
+    check("many sites at once: each as far from every island as it has to be", got == want
+          and 1000 < sum(got) < len(at) - 1000, f"{sum(got)} and {sum(want)} of {len(at)}")
+    check("...and one at a time the same", [ok(*q) for q in at[::9]] == got[::9])
+    cfg.pour_barriers = [{'net': 'ZONE_NET', 'layer': 'F.Cu', 'polygons': [poly], 'clearance': 0.5}]
 
     def seg(x1, y1, x2, y2, layer='F.Cu', w=0.2):
         return Segment(start_x=x1, start_y=y1, end_x=x2, end_y=y2, width=w,

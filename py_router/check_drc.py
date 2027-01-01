@@ -9,6 +9,7 @@ KRT_TOOL = {'scope': ['placement', 'routing', 'combined'], 'kind': 'conditional'
 
 import sys
 import argparse
+import functools
 import math
 import fnmatch
 import os
@@ -6988,11 +6989,18 @@ def _keepout_area_layers(ko, routing_layers):
 def _keepout_region(ko):
     """A rule area's region as `keepout_census` grades it -- the outer outline
     minus its holes, prepared -- or None when it is empty."""
+    return _region_within(tuple(map(tuple, ko['polygon'])), tuple(
+        tuple(map(tuple, h)) for h in (ko.get('holes') or ()) if len(h) >= 3))
+
+
+@functools.lru_cache(maxsize=2048)
+def _region_within(outline, holes):
+    """`_keepout_region` by its points, made once for the same ones: a route
+    asks about the same few areas for every track it may lay."""
     import shapely
     from shapely.geometry import Polygon
     from shapely.validation import make_valid
-    region = Polygon(ko['polygon'],
-                     [h for h in (ko.get('holes') or ()) if len(h) >= 3])
+    region = Polygon(outline, holes)
     if not region.is_valid:
         # a self-touching outline: keep its areal parts (make_valid can
         # hand back a collection carrying stray lines, which has no
@@ -7005,6 +7013,50 @@ def _keepout_region(ko):
         return None
     shapely.prepare(region)
     return region
+
+
+def _bound_by(ko):
+    """The names of the nets whose tracks a rule area binds, None for all
+    (#2022: a finger column binds every net but its finger's, a tail only
+    that one)."""
+    return (ko.get('nets') if ko.get('finger_band') in ('column', 'tail')
+            else None)
+
+
+def _tracks_reach_in(dist, half, tol=FP_EPS_MM):
+    """Whether the copper of a track whose centreline is `dist` from a rule
+    area reaches into it, its half width being `half`: by more than `tol`, or
+    with the centreline inside. Arrays."""
+    return ~((dist > 0.0) & (half - dist <= tol))
+
+
+def ends_clear_of_areas(pcb_data, net_id, layer, width, xs, ys):
+    """Per point: whether a track end of the net, a disk `width` wide, may
+    stand there on `layer` -- `keepout_census` has no row for it. For a
+    search's many places at once: the census measures how far each item it
+    names reaches in and where, a tenth of a millisecond apiece."""
+    import shapely
+    bi = pcb_data.board_info
+    routing = list(getattr(bi, 'copper_layers', None) or ())
+    net, half = pcb_data.nets.get(net_id), width / 2.0
+    name = net.name if net is not None else f"net_{net_id}"
+    ok = np.ones(len(xs), dtype=bool)
+    for ko in bi.keepouts or ():
+        bound = _bound_by(ko)
+        if (ko.get('tracks_allowed', True) or len(ko.get('polygon') or ()) < 3
+                or layer not in _keepout_area_layers(ko, routing)
+                or bound is not None and name not in bound):
+            continue
+        region = _keepout_region(ko)
+        if region is None:
+            continue
+        x0, y0, x1, y1 = region.bounds
+        at = np.flatnonzero(ok & (xs - half <= x1) & (xs + half >= x0)
+                            & (ys - half <= y1) & (ys + half >= y0))
+        if len(at):
+            ok[at] = ~_tracks_reach_in(
+                shapely.distance(region, shapely.points(xs[at], ys[at])), half)
+    return ok
 
 
 def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
@@ -7086,10 +7138,7 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
         layers = _keepout_area_layers(ko, routing_layers)
         base = {'type': 'keepout', 'area': ko.get('name') or '',
                 'area_in_footprint': bool(ko.get('in_footprint'))}
-        # #2022: a finger column binds every net but its finger's, a tail
-        # only that one; every other area binds every item
-        bound = (ko.get('nets') if ko.get('finger_band') in ('column', 'tail')
-                 else None)
+        bound = _bound_by(ko)
         if segs and not ko.get('tracks_allowed', True) and layers:
             cand = np.nonzero(np.isin(slayer, layers)
                               & (lo_x <= bx1) & (hi_x >= bx0)
@@ -7103,10 +7152,9 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
                         [np.column_stack([sx1, sy1]),
                          np.column_stack([sx2, sy2])], axis=1))
                 dist = shapely.distance(region, lines[cand])
-                for i, d in zip(cand.tolist(), dist.tolist()):
+                into = _tracks_reach_in(dist, shw[cand], tol)
+                for i, d in zip(cand[into].tolist(), dist[into].tolist()):
                     hw = float(shw[i])
-                    if d > 0.0 and hw - d <= tol:
-                        continue
                     line = lines[i]
                     if d > 0.0:
                         inside_mm, reach = 0.0, hw - d
@@ -7233,6 +7281,18 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
     plain_boxes, net_boxes = (np.array(b, dtype=float) if len(b) > 24 else b
                               for b in (plain_boxes, net_boxes))
 
+    def touched(boxes, items):
+        """the numbers of the BOXES that one of the boxes ITEMS meets, in order"""
+        if isinstance(boxes, list):
+            return [i for i, (x0, y0, x1, y1) in enumerate(boxes)
+                    if any(a0 <= x1 and a1 >= x0 and b0 <= y1 and b1 >= y0
+                           for a0, b0, a1, b1 in items)]
+        hit = np.zeros(len(boxes), dtype=bool)
+        for a0, b0, a1, b1 in items:
+            hit |= ((boxes[:, 2] >= a0) & (boxes[:, 0] <= a1)
+                    & (boxes[:, 3] >= b0) & (boxes[:, 1] <= b1))
+        return np.flatnonzero(hit).tolist()
+
     def refuses(segments=(), vias=()):
         segs = [s for s in segments if not getattr(s, 'graphic', False)]
         vias = list(vias)
@@ -7243,24 +7303,11 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
                  for s in segs]
         items += [(v.x - v.size / 2, v.y - v.size / 2, v.x + v.size / 2, v.y + v.size / 2)
                   for v in vias]
-
-        def touched(boxes):
-            """the numbers of the BOXES that an item's box meets, in order"""
-            if isinstance(boxes, list):
-                return [i for i, (x0, y0, x1, y1) in enumerate(boxes)
-                        if any(a0 <= x1 and a1 >= x0 and b0 <= y1 and b1 >= y0
-                               for a0, b0, a1, b1 in items)]
-            hit = np.zeros(len(boxes), dtype=bool)
-            for a0, b0, a1, b1 in items:
-                hit |= ((boxes[:, 2] >= a0) & (boxes[:, 0] <= a1)
-                        & (boxes[:, 3] >= b0) & (boxes[:, 1] <= b1))
-            return np.flatnonzero(hit).tolist()
-
-        if touched(plain_boxes):
+        if touched(plain_boxes, items):
             why = keepout_refusal(read, segs, vias)
             if why:
                 return why
-        near = [netko[i] for i in touched(net_boxes)]
+        near = [netko[i] for i in touched(net_boxes, items)]
         if near:
             from net_keepouts import audit_items
             for ko, kind, item in audit_items(read, segs, vias, near):
@@ -7299,7 +7346,27 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
                 hit |= shapely.intersects_xy(r, xs, ys)
         return hit
 
-    refuses.track_banned_at = track_banned_at
+    def ends_clear(net_id, layer, width, xs, ys):
+        """Per point: whether `refuses` lets a track end of the net, a disk
+        `width` wide, stand there on `layer`. All the cells of a large pad at
+        once: one by one they were half a minute a net beside a rule area."""
+        xs, ys = (np.asarray(v, dtype=np.float64) for v in (xs, ys))
+        ok = (ends_clear_of_areas(read, net_id, layer, width, xs, ys) if plain
+              else np.ones(len(xs), dtype=bool))
+        left = np.flatnonzero(ok)
+        if netko and len(left):
+            half, x, y = width / 2, xs[left], ys[left]
+            near = [netko[i] for i in touched(net_boxes, [(
+                x.min() - half, y.min() - half, x.max() + half, y.max() + half)])]
+            if near:
+                from net_keepouts import audit_items
+                ends = [Segment(start_x=a, start_y=b, end_x=a, end_y=b, width=width, layer=layer,
+                                net_id=net_id) for a, b in zip(x.tolist(), y.tolist())]
+                shut = {id(s) for _ko, _kind, s in audit_items(read, ends, (), near)}
+                ok[left] = [id(s) not in shut for s in ends]
+        return ok
+
+    refuses.track_banned_at, refuses.ends_clear = track_banned_at, ends_clear
     return refuses
 
 

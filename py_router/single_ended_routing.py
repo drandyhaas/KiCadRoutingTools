@@ -3465,14 +3465,11 @@ def _free_on_pad_cells(pad, layer_idx, config, obstacles, coord,
 def _keepout_clear_cells(cells, gate, net_id, config, layer, coord):
     """The (gx, gy) of `cells` whose grid point takes a track end of the net
     on `layer` without reaching into a keep-out forbidding it (#1777)."""
-    if gate is None:
+    if gate is None or not cells:
         return list(cells)
-    out = []
-    for cgx, cgy in cells:
-        pt = coord.to_float(cgx, cgy)
-        if not _track_refused(gate, net_id, config, layer, pt, pt):
-            out.append((cgx, cgy))
-    return out
+    clear = gate.ends_clear(net_id, layer, config.get_net_track_width(net_id, layer),
+                            *zip(*(coord.to_float(*c) for c in cells)))
+    return [c for c, ok in zip(cells, clear.tolist()) if ok]
 
 
 def _augment_blocked_pad_terminals(endpoints, pcb_data, net_id, config,

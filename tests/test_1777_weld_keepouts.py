@@ -17,7 +17,9 @@ Now (all in the shared engine):
      point and bridge) reaches into an area forbidding tracks on its layer,
      and passes the same weld on a layer or at a spot no area covers;
   2. a seeded cell is offered only where a track end clears the area
-     (`_keepout_clear_cells`), and welds to its own grid point;
+     (`_keepout_clear_cells`), and welds to its own grid point; the cells of a
+     pad are asked about all at once, with the answer the gate has for each
+     one: beside an area, an area of some nets and a net-filtered region;
   3. a terminal bridge reaching into the area is DROPPED when its grid end
      already sits on the terminal's own copper
      (`_bridge_adds_nothing_in_keepout`), and kept otherwise;
@@ -49,7 +51,7 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, TESTS_DIR)
 
-from kicad_parser import parse_kicad_pcb, Segment               # noqa: E402
+from kicad_parser import parse_kicad_pcb, Net, Segment          # noqa: E402
 from routing_config import GridRouteConfig, GridCoord           # noqa: E402
 from check_drc import rule_area_audit                           # noqa: E402
 from single_ended_routing import (_launch_weld_test,            # noqa: E402
@@ -78,6 +80,42 @@ def load(name):
         pcb = parse_kicad_pcb(path)
     gnd = next(nid for nid, n in pcb.nets.items() if n.name == 'GND')
     return pcb, gnd, GridRouteConfig(layers=['F.Cu', 'B.Cu'])
+
+
+def at_once():
+    """a pad's cells all at once (#2345): one by one each was put to the census, half a minute a net beside an area"""
+    import check_drc
+    import net_keepouts
+    pcb, gnd, cfg = load('three')
+    coord = GridCoord(cfg.grid_step)
+    net, area = gnd + 1, pcb.board_info.keepouts[0]
+    pcb.nets[net] = Net(net_id=net, name='SIG')
+    pcb.board_info.keepouts.append(dict(area, polygon=[(23, 8), (24, 8), (24, 12), (23.4, 12)],
+                                        finger_band='column', nets=[pcb.nets[gnd].name]))
+    net_keepouts.attach(pcb, [dict(area, polygon=[(25, 8), (26, 8), (26, 9), (25.5, 12)],
+                                   nets=[pcb.nets[net].name])])
+    gate, cells = _keepout_gate(pcb), [(x, y) for x in range(174, 268) for y in range(74, 126, 2)]
+    census, asked = check_drc.keepout_census, []
+    shut = {}
+    for nid in (gnd, net):
+        for layer in cfg.layers:
+            one = [c for c in cells if not gate(segments=[Segment(
+                start_x=c[0] * 0.1, start_y=c[1] * 0.1, end_x=c[0] * 0.1, end_y=c[1] * 0.1,
+                width=cfg.get_net_track_width(nid, layer), layer=layer, net_id=nid)])]
+            check_drc.keepout_census = lambda *a, **k: asked.append(1) or census(*a, **k)
+            try:
+                got = _keepout_clear_cells(cells, gate, nid, cfg, layer, coord)
+            finally:
+                check_drc.keepout_census = census
+            shut[nid, layer] = len(cells) - len(one)
+            check(f'{len(cells)} cells at once on {layer}, net {nid}: the answer for each one',
+                  got == one, f'{len(got)} kept, {len(one)} one by one')
+    check('... the area, that of some nets and the net-filtered region shut some of them, on F.Cu alone, '
+          'and no cell was put to the census', shut[gnd, 'F.Cu'] > shut[net, 'F.Cu'] > 0
+          == shut[gnd, 'B.Cu'] == shut[net, 'B.Cu'] and not asked, f'{shut}, {len(asked)}')
+    made = check_drc._region_within.cache_info().misses
+    gate(segments=[Segment(start_x=20, start_y=10, end_x=23.5, end_y=10, width=0.2, layer='F.Cu', net_id=gnd)])
+    check("an area's shape is made once", check_drc._region_within.cache_info().misses == made)
 
 
 def units():
@@ -177,6 +215,7 @@ def main():
     i, n = a.part or (0, 1)
     if i == 0:
         units()
+        at_once()
     cases = CASES[i::n]
     tmp = tempfile.mkdtemp(prefix='t1777_')
     try:

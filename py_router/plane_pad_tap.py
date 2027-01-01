@@ -30,6 +30,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace, field
 from typing import List, Dict, Optional, Tuple, Set
 
+import numpy as np
+
 from kicad_parser import PCBData, Pad, Via, Segment, pad_is_plated_through
 from routing_config import GridRouteConfig, GridCoord
 from routing_utils import point_in_pad_rect
@@ -1185,7 +1187,6 @@ class SharedViaMaps:
         """Via-map cell multiset build_via_obstacle_map stamps for these items,
         via the #208-verified builder mirror. Items may span several nets."""
         from obstacle_cache import precompute_via_placement_obstacles
-        import numpy as np
 
         class _Shim:
             pass
@@ -1868,10 +1869,12 @@ def try_tap_pad(
         if _main_polys:
             _net_zone_polys = _main_polys
     if _net_zone_polys:
-        from check_connected import point_in_polygon
+        from check_connected import point_in_polygon, points_in_polygon_mask
 
         def zone_filter(x, y):
             return any(point_in_polygon(x, y, poly) for poly in _net_zone_polys)
+        zone_filter.many = lambda xs, ys: np.logical_or.reduce(
+            [points_in_polygon_mask(xs, ys, poly) for poly in _net_zone_polys])
 
     # A net-filtered keep-out that forbids the net's vias (net_keepouts): this
     # search places on maps of its own, which the per-route region stamp never
@@ -1884,11 +1887,6 @@ def try_tap_pad(
     _site_oks = [f for f in (via_site_filter(pcb_data, net_id, via_size, grid_step=coord.grid_step, via_drill=via_drill),
                              barrier_via_site_filter(config, pcb_data, via_size),
                              zone_filter) if f is not None]
-    if len(_site_oks) == 1:
-        zone_filter = _site_oks[0]
-    elif _site_oks:
-        def zone_filter(x, y):
-            return all(ok(x, y) for ok in _site_oks)
 
     ghost_pref = None
     if corridor_ghosts is not None:
@@ -1910,7 +1908,7 @@ def try_tap_pad(
         verbose=verbose,
         failed_route_positions=failed_positions,
         pending_pads=pending_pads,
-        position_filter=zone_filter,
+        position_filter=_site_oks,
         position_preference=ghost_pref,
     )
     if via_pos is None:

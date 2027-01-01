@@ -163,6 +163,19 @@ def the_search():
     ok('... and no place the map has closed, nor one beside a place found, is put to it',
        len(asked) < n and all(not ground.is_via_blocked(*coord.to_grid(*p)) for p in asked), (len(asked), n))
 
+    # (two filters, one of which answers for arrays: that one is asked once, the other for what it leaves)
+    def east(x, y):
+        return x > 1.0
+    left, sizes = [], []
+    east.many = lambda xs, ys: (sizes.append(len(xs)), xs > 1.0)[1]
+    want = next(c for c in cells if not ground.is_via_blocked(*c) and east(*coord.to_float(*c)) and may(*coord.to_float(*c)))
+    got = find_via_position(pad, ground, coord, 8.0, config=cfg, position_filter=[
+        east, lambda x, y: (left.append(x), may(x, y))[1]])
+    ok('two filters, one of them for all places at once', got == coord.to_float(*want) and sizes == [n] and len(left) > 99 and min(left) > 1.0,
+       (got, coord.to_float(*want), sizes, len(left)))
+    want = next(c for c in cells if not ground.is_via_blocked(*c) and east(*coord.to_float(*c)))
+    ok('... and that one alone', find_via_position(pad, ground, coord, 8.0, config=cfg, position_filter=east) == coord.to_float(*want))
+
 
 def main():
     for part in (the_sites, the_windows, the_cells, the_search):
