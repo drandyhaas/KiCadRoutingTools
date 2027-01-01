@@ -1650,8 +1650,10 @@ cuts), which the lay after it reads. A group has one round.
   one place, no fewer waiting after four placings a party and 3000 at the least, is
   **set aside** where others wait for their turn after it: those who wait then are
   left without, and the others are asked. Two pins that wanted one place had kept 320
-  pads and ways on, which wait till no lane, ball or pin does, from ever being asked
-  (`tests/test_622_one_search.py` 23, `tests/test_622_lattice_pads_searched.py` 18).
+  pads and ways on, which wait till no lane, ball or pin does, from ever being asked.
+  Nor is a field, laid again for a pad it walls in, searched from its start for those
+  who had no way in the field before either
+  (`tests/test_622_one_search.py` 23, `tests/test_622_lattice_pads_searched.py` 18, 19).
 - **Which of the four is laid** (`one_sides.worth`): the one that costs least by
   the prices the search paid, which are the lanes' route's own: a via, a run on
   a plane's layer or beside small parts, a net past two vias. On two layers

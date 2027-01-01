@@ -22,10 +22,9 @@ searches from every start (_measure_starts) stand in, so only the round loop's o
   5. an island the field cuts counts as a join left to the later steps, two vias a piece, with a lesson or without, where rounds are ranked, and the field gets one brief try
      for it (in as many placings as it has lanes; not settled in so many, it stands as it was, and what else there was to lay it again for is laid on it); one that leaves LOADS
      off its balls (group_ends.island_cuts) counts as a pad walled in, and the field is laid again for it to the end;
-  6. the starts beyond the first four are searched only where none of the four laid everything (_measure_starts, its processes standing in); the best one once more where two lanes
+  6. the four starts are searched side by side, whatever each lays (_measure_starts, its processes standing in); the best one once more where two lanes
      of two buses cross on its field and neither has room for a dive, told of it, then the next that is the best now and has such a crossing; nobody else, and nobody twice;
-  7. searched from every start once more, with a place more kept, the starts worth the most the time before are the first four, and the fifth is left where one of them leaves no more that
-     must not be than the best did then: it took as long again as they, for a field that had been the dearest.
+  7. searched from every start once more, with a place more kept, those worth the most the time before are begun first, and one that ended by an error then is the last.
 
     python3 tests/test_622_lattice_round_choice.py
 """
@@ -252,15 +251,15 @@ def starts(worth, dead=(), cross=(), told=None, before=None):
 
 
 whole, not_ = (0, 50.0, 0, 1.0), (1, 40.0, 0, 1.0)
-got = starts([not_, whole, not_, not_, whole])
-check('6. one of the first four whole: the fifth is not searched', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]) and got[2][1] == 'state 1', got)
-got = starts([not_, not_, not_, not_, whole])
-check('6. none of them whole: it is', got[:2] == ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]) and got[2][4] == 'state 4', got)
+got = starts([not_, whole, not_, not_])
+check('6. one of the four whole: each is searched once', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]) and got[2][1] == 'state 1', got)
+got = starts([not_] * 4)
+check('6. none of them whole: no other is', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]), got)
 with contextlib.redirect_stdout(io.StringIO()) as told:
-    got = starts([not_, whole, not_, not_, whole], dead=(2,))
+    got = starts([not_, whole, not_, not_], dead=(2,))
 check('6. one ended by an error: said, and the others go on', got[1] == [0, 1, 3] and sorted(got[2]) == [0, 1, 3] and 'group ends: START 2 ' in told.getvalue(), (got, told.getvalue()))
 try:
-    said = starts([not_] * 5, dead=range(5))
+    said = starts([not_] * 4, dead=range(4))
 except SystemExit as err:
     said = str(err)
 check('6. ...every one of them: no ends, and it says so', 'every start ended by an error' in str(said), said)
@@ -276,14 +275,12 @@ for what, cross, told_, more, last in (
     check(f'6. {what}', (asked, (best, seen[best][1], kept[best])) == ([0, 1, 2, 3, *more], last), (asked, seen, kept))
 
 # 7. searched from every start once more
-first = dict(enumerate([(6, 355.0, 1, 1.0), (6, 327.0, 7, 1.0), (6, 329.0, 3, 1.0), (6, 380.0, 6, 1.0), (6, 328.0, 4, 1.0)]))
-now = [(6, 355.0, 1, 1.0), (7, 294.0, 8, 1.0), (6, 334.0, 3, 1.0), (6, 405.0, 6, 1.0), (6, 316.0, 0, 1.0)]
+first = dict(enumerate([(6, 355.0, 1, 1.0), (6, 327.0, 7, 1.0), (6, 329.0, 3, 1.0), (6, 380.0, 6, 1.0)]))
+now = [(6, 355.0, 1, 1.0), (7, 294.0, 8, 1.0), (6, 334.0, 3, 1.0), (6, 405.0, 6, 1.0)]
 got = starts(now, before=first)
-check('7. the best of the time before first, and the dearest left: one of the four leaves no more that must not be', got[0] == [1, 4, 2, 0] and LG.best_of(got[3]) == 4, got)
-got = starts([(7, *w_[1:]) for w_ in now], before=first)
-check('7. ...asked too where all of them leave more', got[0] == [1, 4, 2, 0, 3], got)
-got = starts(now, before={i: first[i] for i in (0, 2, 3, 4)})
-check('7. ...one that ended by an error then is the last', got[0] == [4, 2, 0, 3], got)
+check('7. the best of the time before first', got[0] == [1, 2, 0, 3] and LG.best_of(got[3]) == 2, got)
+got = starts(now, before={i: first[i] for i in (0, 2, 3)})
+check('7. ...one that ended by an error then is the last', got[0] == [2, 0, 3, 1], got)
 rc, laid, searches, text = run([field((6, 100.0, 0, 0.0), walls=[pad('P1.1')], full=True), field((7, 90.0, 0, 0.0)), field((6, 95.0, 0, 0.0), full=True)])
 check('7. ...and the second search is told what the first found', (searches, BEFORE) == (2, [None, {0: [6, 100.0, 0, 0.0]}]) and laid == 2, (searches, BEFORE, laid, text[-300:]))
 

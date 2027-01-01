@@ -34,7 +34,8 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
     a pad of another part has its one via and its way on hangs like a ball; two of them on one via need one way on from it, and it ends on neither.
 16. a ball that ended on a neighbour's via is laid again when that via has moved away.
 17. a ball that is to have a via of its own (the lanes shut it in where it went out on its own layer) does not keep that way when the search goes on;
-18. two balls that fight for one place are set aside once that comes to nothing, and the pad that waits till no ball does has its turn.
+18. two balls that fight for one place are set aside once that comes to nothing, and the pad that waits till no ball does has its turn;
+19. a search that goes on from a field in which one had no way is not made whole again for that one.
 """
 import os
 import sys
@@ -967,6 +968,23 @@ two = OS.Search([S], [], {}, [], log=lambda t, **_k: said.append(t))
 two.LEAST = 0
 check('18. ...nor is anybody set aside where no other waits for its turn', not two.rounds() and not two.turns() and not [t for t in said if 'set aside' in t], said)
 check('18. ...where the two fight on, it is never asked (the path under test)', not ok and s.way.get('on') is None and s.placings >= 40, (s.way, s.placings))
+
+# ---- 19: one without a way in the field before
+def once_more(places, told=None):
+    S, said = side(), []
+    S.agents = [ball(S, 'X', 8, (5, 4), [(5, 5)]), ball(S, 'Y', 9, (5, 6), [(5, 5)]), ball(S, 'Z', 7, (2, 2), places)]
+    s = OS.Search([S], [], {}, [], log=lambda t, **_k: said.append(t))
+    s.LEAST, s.better = 0, lambda only=None: None
+    return s, s.run(told), said
+
+
+s, ok, _said = once_more([(2, 3), (3, 2)])
+told = s.handed_on()
+s2, ok2, said = once_more([(3, 2)], told)
+check('19. two balls with one place between them, and a third whose place is ruled out since: that one is laid again, the field is not', not ok and not ok2 and len(s2.left) == 1 and s2.left[0] in 'XY' and s2.way['Z'] is not None
+      and any('no more than in the field before' in t for t in said) and not any('laid whole' in t or 'round 0' in t for t in said), (ok2, s2.left, said))
+s3, ok3, said = once_more([], told)
+check('19. ...where one more is left without a way, it is laid whole as ever', not ok3 and any('laid whole' in t for t in said), (s3.left, said))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

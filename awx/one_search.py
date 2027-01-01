@@ -2247,7 +2247,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             if not isinstance(a, On) and not a.flat and w[2] is None and w[3] is None and w[4] is not None and len(w[4]) > 1:
                 return False            # (out on its own layer, where it is to have a via of its own now)
             return isinstance(a, On) or w[2] is None or bool(a.side.place(a.net)[w[2]])
-        old = {k: way[k] for k in self.order if k in way and may(k, way[k])}
+        old, self.waited = {k: way[k] for k in self.order if k in way and may(k, way[k])}, sum(way.get(k) is None for k in self.order)
         self.p.update({k: v for k, v in p.items() if k in self.p})
         for s in self.sides:
             if s.name in H and H[s.name][0].shape == s.Ht.shape:
@@ -2303,6 +2303,11 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                 self.relieve()
                 return True
             if most is not None:
+                return False
+            if len(self.left) <= self.waited:
+                # (WHO HAD NONE IN THE FIELD BEFORE EITHER IS NO REASON TO LAY IT WHOLE: three lanes with no way at all had every further round of a field for a pad or two searched from its start, eight
+                # minutes each, and the same three waited at the end)
+                self.log(f'  ONE SEARCH: {len(self.left)} without a way from there, no more than in the field before', flush=True)
                 return False
             self.log('  ONE SEARCH: not all found a way from there; laid whole', flush=True)
             for k in list(self.way):
