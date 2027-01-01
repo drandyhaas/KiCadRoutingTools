@@ -1658,8 +1658,9 @@ def _lay_taught(lay, work, name, env, log, refs=()):
 
 
 def left_out(sj):
-    """What the last look at a group's copper named and could not join (_shut_out): the nets and the supply pads that have no way in the route step's plan, each once"""
-    return sorted({n for q in ('shut_out', 'cut_off', 'parted', 'islands') for n in (sj.get(q) or {}).get('left') or ()})
+    """What the last look at a group's copper named and could not join (_shut_out): the nets and the supply pads that have no way in the route step's plan, each once; on a board without inner
+    layers what that plan, of all nets together, leaves out (`plan_leaves`)"""
+    return list(sj['plan_leaves']) if 'plan_leaves' in sj else sorted({n for q in ('shut_out', 'cut_off', 'parted', 'islands') for n in (sj.get(q) or {}).get('left') or ()})
 
 
 #: So often a group is laid again from another start of its ends where its lanes leave a net or a pad no way (_other_starts)
@@ -2512,7 +2513,7 @@ def plan_net(name, ids):
     return ids[name] if name in ids else ids.get(name.rsplit(' at ', 1)[0])
 
 
-def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False):
+def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False, joint=False):
     """plan_boxed's check of the board `path` STARTED, its route.py running beside the caller (beside); returns the
     call that waits for it and gives plan_boxed's answer. The board is read and the run's rules and settings taken
     here, by the caller; the process and its report are all that runs beside it. What reading the board prints (the
@@ -2533,6 +2534,9 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False):
     `parted`: THE NETS WHOSE PIECES HAVE NO WAY TO ONE ANOTHER as well (the answer's `parted()`, once the answer is in): a rail of ten pads reads as one with a way
     as soon as two of them meet, and a lane between the others left them in two rooms.
 
+    `joint`: WHAT THE WHOLE PLAN LEAVES OUT, all its rounds, at the finest sizes the chain's last passes draw (the answer's `left()`, once the answer is in): every net and every supply
+    pad that has no whole way there beside all the others'. Each of two may have one by itself and the two of them not.
+
     `lay` [net name]: THE COPPER OF THESE NETS IN THE WHOLE PLAN, all its rounds (KICAD_PLAN_COPPER; the answer's
     `copper()` {net name: {'tracks', 'vias'}}, for those of them with a whole route): for a step that lays them alone,
     where the plan of the chain's route step would have them, the others finding their ways beside them"""
@@ -2544,10 +2548,13 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False):
     import rules as _rules
     from freed_memory import side_by_side
     from kicad_parser import pour_zones
+    from list_nets import escalation_rungs
     said = io.StringIO()
     with contextlib.redirect_stdout(said):
         pcb = parse_kicad_pcb_quiet(path)
     R = _rules.active()
+    track, via, clear = _cage_rung(pcb) if joint else (R.track, R.via_size, R.clearance)
+    drill = min([R.via_drill, *(r_['via_drill'] for r_ in escalation_rungs(len(pcb.board_info.copper_layers), extra_floors=_rules.rung_floors() or None)[-1:])]) if joint else R.via_drill
     layers = list(pcb.board_info.copper_layers)
     solid = {z.layer for z in pour_zones(pcb.zones or []) if not z.in_footprint and z.net_name} - {layers[0], layers[-1]}
     costs = [1.0, 1.5] if len(layers) == 2 else [ar.PLANE_FALLBACK_COST if L in solid else 1.0 for L in layers]
@@ -2556,10 +2563,10 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False):
     argv = [sys.executable, '-X', 'utf8', os.path.join(field_ties.PYR, 'route.py'), path, '--output',
             os.path.join(tmp, 'out.kicad_pcb'), '--nets', '*', '--no-bga-zones', '--layers', *layers,
             '--layer-costs', *(f'{c:g}' for c in costs), '--grid-step', f'{_route_grid(pcb):g}',
-            '--clearance-ceiling', f'{R.clearance:g}', '--track-width', f'{R.track:g}',
-            '--via-size', f'{R.via_size:g}', '--via-drill', f'{R.via_drill:g}']
-    env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ROUNDS='1', KICAD_PLAN_ONLY=rep)
-    if not pads:
+            '--clearance-ceiling', f'{clear:g}', '--track-width', f'{track:g}',
+            '--via-size', f'{via:g}', '--via-drill', f'{drill:g}']
+    env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ONLY=rep, **({} if joint else {'KICAD_PLAN_ROUNDS': '1'}))
+    if not pads and not joint:
         env['KICAD_PLAN_TAPS'] = '0'
     if verdict:
         env['KICAD_PLAN_BOXED_ONLY'] = '1'
@@ -2569,7 +2576,7 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False):
         del env['KICAD_PLAN_ROUNDS']
         env['KICAD_PLAN_COPPER'] = json.dumps(sorted(lay))
 
-    found, no_via, copper, apart = {}, set(), {}, set()
+    found, no_via, copper, apart, left = {}, set(), {}, set(), set()
     g_, box = _route_grid(pcb), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4
     # (what the plan's process comes to hold: half a gigabyte, and some twenty-four bytes a cell of its grid on every layer -- on a large board gigabytes)
     holds = (1 << 29) + 24 * len(layers) * (box[2] - box[0]) * (box[3] - box[1]) / g_ ** 2
@@ -2584,6 +2591,7 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False):
                 found.update(doc.get('ways') or {})
                 no_via.update(doc.get('taps_boxed') or ())
                 apart.update(doc.get('parted') or ())
+                left.update(n for k_ in ('boxed', 'shared', 'close', 'keepout', 'part', 'taps_boxed') for n in doc.get(k_) or ())
                 copper.update(doc.get('copper') or {})
                 return set(doc.get('boxed') or ())
             except (OSError, ValueError):
@@ -2615,6 +2623,7 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False):
     answer.ways = ways
     answer.pads = lambda: set(no_via)
     answer.parted = lambda: set(apart)
+    answer.left = lambda: set(left)
     answer.copper = lambda: dict(copper)
     return answer
 
@@ -4101,11 +4110,19 @@ def _shut_out(board, step_out, step_json, sj, grp, log, sizes):
             return ask_.pads()
         its_ = of(step_out) if two else set()
         return its_ - of(board) if its_ else its_
-    two = len(parse_kicad_pcb_quiet(step_out).board_info.copper_layers or ()) <= 2
+    def leaves(path):
+        """on such a board, what the route step's plan of all nets leaves out at its finest sizes: of 27 lays of two boards of two layers that left nothing so or something, 24 ended whole or not accordingly. Each asked by
+        itself the nets and pads had a way where the board shipped open, and a rail in pieces none where it ended whole, and each such name cost minutes"""
+        ask_ = plan_boxed_start(path, joint=True)
+        ask_()
+        return ask_.left()
+    two, still = len(parse_kicad_pcb_quiet(step_out).board_info.copper_layers or ()) <= 2, None
     for its, key, fn, what in ((lost, 'shut_out', let_out, 'net(s) that the group\'s copper left no way'), (pads, 'cut_off', pads_let_out, 'supply pad(s) that the group\'s copper left no place for a via'),
                                (split, 'parted', functools.partial(let_out, whole=True), 'net(s) that the group\'s copper left in pieces with no way between them'),
                                (islands, 'islands', pads_let_out, 'pad(s) of poured nets that the group\'s copper, as it lies now, left no place for a via')):
-        its = its() if callable(its) else its
+        if callable(its):
+            still = leaves(step_out) if two and still is None else still
+            its = its() if still else ()
         if not its:
             continue
         bus_events.doing('the balls that the lanes cut off their pour' if fn is pads_let_out else 'the nets that the lanes left no way')
@@ -4120,6 +4137,13 @@ def _shut_out(board, step_out, step_json, sj, grp, log, sizes):
                 copy_board(got, step_out)
             with open(step_json, 'w', encoding='utf-8') as f:
                 json.dump(sj, f, indent=1)
+    if two:
+        left = leaves(step_out) if still is None or any(k_ in sj for k_ in ('parted', 'islands')) else still
+        sj = dict(sj, plan_leaves=sorted(left))
+        with open(step_json, 'w', encoding='utf-8') as f:
+            json.dump(sj, f, indent=1)
+        if left:
+            log(f'route_bus: {len(left)} net(s) and supply pad(s) that the route step\'s plan of all of them leaves out at its finest sizes: {", ".join(sorted(left)[:6])}{" .." if len(left) > 6 else ""}')
     return step_out, step_json, sj
 
 

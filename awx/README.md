@@ -1047,8 +1047,16 @@ has it. A pair's legs stay, and so does a lane that came back with four vias
 where it had fewer (`over_vias`): the question is asked once more without it.
 Kept where the board grades no worse.
 
-A net whose pieces the lanes have parted is asked for last, on a board without
-inner layers: a rail of which two balls have a way to each other and none to the
+On a board without inner layers the plan of all nets together is asked then, at
+the finest sizes the chain's last passes draw, what it leaves out (`joint`,
+`plan_leaves`). Each asked by itself, the nets and pads of a lay had a way where
+the board shipped open, and a rail had none where it ended whole. Of 31 lays of the
+two such boards that plan told 24 right, in seconds. Where it leaves nothing out no
+more is asked; where it does, what follows is, and what it still leaves then is what
+the lay is judged by.
+
+A net whose pieces the lanes have parted is asked for last, on such a board: a rail
+of which two balls have a way to each other and none to the
 rest. The plan's verdict took it for one with a way, and left every net of more
 than six pads out; it names such a net by itself now (`parted`,
 KICAD_PLAN_PARTED). It is kept only where it then lies in one piece: a rail laid

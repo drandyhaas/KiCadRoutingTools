@@ -24,8 +24,10 @@ small via (8 to 10 need KiCad, which fills the pour, and are skipped without it)
 8. the ground's ball is joined to the main body by that via, nothing moved for it; the other rail's ball, which that shuts in, is joined with it, the lane in its way laid again and both lanes locked as they
    were. (Whoever was joined first had the one way out, and the other net shipped open.) No clearance is less than the group's;
 9. where the board grades worse for it, it stays as it was, and the record says so;
-10. where the grade names no ball cut off its pour the plan is asked for the nets alone, then which of them lie in pieces with no way between, and last, on a board without inner layers, for every pad
-    of a poured net, whosever part it is: the ball with no place for a via is joined then as in 8. (The nets let out before had taken that place, and the ground shipped open.)
+10. where the grade names no ball cut off its pour the plan is asked for the nets alone. And on a board without inner layers what the plan of all nets together leaves out at its finest sizes: nothing
+    here, and no more is asked. Where it leaves something, which nets lie in pieces with no way between, and last for every pad of a poured net, whosever part it is: the ball with no place for a via
+    is joined then as in 8. (The nets let out before had taken that place, and the ground shipped open.) What that plan still leaves then is what the lay is judged by. (Each net asked by itself, a rail
+    of a board that ended whole read as parted, and three lays more were made for it.)
 
 And X with a second pad between the lanes, 2.5 mm from the first:
 
@@ -143,9 +145,9 @@ def walled(td, name='walled'):
     return lay(td, name, parts=parts, own=('A', 'B'), worse=True)
 
 
-def strip(td, name, worse=False, cut=True):
+def strip(td, name, worse=False, cut=True, left=None):
     """_shut_out on the board with one exit for two rails, 'GND' of U1.4 and 'V' of U1.5: (the board as it was laid, the one it hands on, its summary, what it said, how the plan was asked). WORSE: a
-    violation in each grade after the first; CUT False: the grade names no ball cut off"""
+    violation in each grade after the first; CUT False: the grade names no ball cut off; LEFT: what the plan of all nets is made to leave out, one set each time it is asked"""
     pins, dot = [('A', 0, -0.5), ('N', 0, 0), ('B', 0, 0.5)], (0.3, 0.3)
     own = lambda more=(): [pad(i, x, y, n, dot) for i, (n, x, y) in enumerate([*pins, *more], 1)]       # noqa: E731
     shut = lambda x0, x1, n: NO_VIAS.replace('00aa', f'00b{n}').replace('(xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)', f'(xy {x0} 9) (xy {x1} 9) (xy {x1} 11) (xy {x0} 11)')        # noqa: E731
@@ -166,7 +168,11 @@ def strip(td, name, worse=False, cut=True):
 
     def plan(path, **k):
         asked.append(sorted(k))
-        return start(path, **k)
+        ask = start(path, **k)
+        if left and k.get('joint'):
+            its = left.pop(0)
+            ask.left = lambda: set(its)
+        return ask
     RB.board_grade, RB.plan_boxed_start = grade, plan
     try:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -327,9 +333,13 @@ def two_rails(td, kf):
     rec = new.get('cut_off') or {}
     ok('9. a board that grades worse for it is not kept, and it says so', out == laid and rec.get('joined') == [] and 'grades worse' in rec['left']['U1.4'] and new['grade'] is g, (rec, said))
     laid, out, g, new, said, asked = strip(td, 'strip_none', cut=False)
+    ok('10. with no ball cut off the plan is asked for the nets alone, and then whether all of them together leave anything out: nothing', out == laid and asked == [['verdict'], ['joint']] and new['plan_leaves'] == [] == RB.left_out(new)
+       and not {'cut_off', 'parted', 'islands'} & set(new), (asked, said, new.get('plan_leaves')))
+    laid, out, g, new, said, asked = strip(td, 'strip_left', cut=False, left=[{'GND at U1.4'}, {'GND at C2.1'}])
     rec = new.get('islands') or {}
-    ok('10. with no ball cut off the plan is asked for the nets alone, then for those in pieces, then for every pad of a poured net: the ball is joined as in 8', asked == [['verdict'], ['parted', 'verdict'], ['pads'], ['pads']]
+    ok('10. ...where they do, for those in pieces, then for every pad of a poured net: the ball is joined as in 8', asked == [['verdict'], ['joint'], ['parted', 'verdict'], ['pads'], ['pads'], ['joint']]
        and 'cut_off' not in new and (rec.get('asked'), rec.get('joined'), rec.get('shut'), rec.get('left')) == (['U1.4'], ['U1.4'], ['U1.5'], {}) and all(joined(out, n) for n in 'ABV') and RB._group_key(new) == (0, 0, 0), (asked, rec, said))
+    ok('10. ...and what they leave out then is what the lay is judged by', RB.left_out(new) == ['GND at C2.1'] and 'leaves out at its finest sizes: GND at C2.1' in said, (RB.left_out(new), said))
 
 
 if __name__ == '__main__':
