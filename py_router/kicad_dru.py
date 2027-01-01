@@ -1360,6 +1360,60 @@ def _netname_literals(node, out: set) -> set:
             for c in node[1:]:
                 _netname_literals(c, out)
     return out
+
+
+def _name_terms(node):
+    """(the `X.NetName == 'lit'` terms of an `||`, or the `!=` ones of an `&&`,
+    however nested, as {item: [literals]}; the other terms, in order)"""
+    want, one, rest, stack = '==' if node[0] == 'or' else '!=', {}, [], [node]
+    while stack:
+        n = stack.pop()
+        if n[0] == node[0]:
+            stack.extend(reversed(n[1:]))
+        elif n[0] == 'cmp' and n[1] == want and n[2][0] == 'prop' and n[2][2] == 'netname' \
+                and n[2][1] in ('A', 'B') and n[3][0] == 'lit':
+            one.setdefault(n[2][1], []).append(n[3][1])
+        else:
+            rest.append(n)
+    return one, rest
+
+
+def _netname_sets(node, out: set) -> set:
+    """The sets of literals a parsed condition reads a NetName by: those of
+    `_name_terms` one set an item, any other comparison a set of its own. The
+    condition asks of a name no more than which of the sets hold it, so two nets
+    in the same sets are one net to it."""
+    if isinstance(node, tuple) and node and node[0] in ('and', 'or'):
+        one, rest = _name_terms(node)
+        out.update(map(frozenset, one.values()))
+        for n in rest:
+            _netname_sets(n, out)
+    elif isinstance(node, tuple) and node and node[0] == 'not':
+        _netname_sets(node[1], out)
+    else:
+        out.update(frozenset((lit,)) for lit in _netname_literals(node, set()))
+    return out
+
+
+def name_terms_joined(node):
+    """A parsed condition with the terms of `_name_terms` read as one an item:
+    ('named', item, held or not, the plain literals lower-case, the wildcard
+    ones). It answers as the condition does. A generated rule lists a hundred nets
+    a side, and the pairs of a board are each asked of every rule."""
+    if not isinstance(node, tuple) or not node or node[0] not in ('and', 'or', 'not'):
+        return node
+    if node[0] == 'not':
+        return ('not', name_terms_joined(node[1]))
+    one, rest = _name_terms(node)
+    out, *more = [('named', which, node[0] == 'or',
+                   frozenset(x.lower() for x in lits if not set(x) & {'*', '?'}),
+                   tuple(x for x in lits if set(x) & {'*', '?'}))
+                  for which, lits in sorted(one.items())] + list(map(name_terms_joined, rest))
+    for n in more:
+        out = (node[0], out, n)
+    return out
+
+
 _SCOPED_FUNCS = frozenset({'hasnetclass', 'hasexactnetclass', 'isplated', 'memberofgroup'})
 #: the item types whose KiCad group a scoped item carries (`ScopedClearanceRules`
 #: is asked of a track or a via with its groups, `PCBData.copper_groups`)
@@ -1585,13 +1639,14 @@ class ScopedClearanceRules:
         self.layer_orders = dict(layer_orders or {})
         self._memo: Dict[tuple, Optional[Tuple[float, str, int]]] = {}
         self._after: Dict[tuple, tuple] = {}
-        # #1528: the NetName literals the rules compare against. A net's
-        # signature carries the ones its name matches, so the nets no rule
-        # names still share one memo entry per class.
-        lits: set = set()
+        # #1528: the sets of NetName literals the rules read a name by. A net's
+        # signature carries the ones that hold its name, so the nets no rule
+        # names, and those every rule lists together, share one memo entry per
+        # class.
+        sets: set = set()
         for r in self.rules:
-            _netname_literals(r.condition, lits)
-        self._name_lits = tuple(sorted(lits))
+            _netname_sets(r.condition, sets)
+        self._name_sets = tuple(sorted(tuple(sorted(x)) for x in sets))
         self._name_sig: Dict[int, tuple] = {}
         # #1897: the copper layers a rule with a (layer ...) clause names.
         # Such a rule binds nothing when asked without a layer (`pair_value`),
@@ -1602,10 +1657,11 @@ class ScopedClearanceRules:
         self._layer_pair_memo: Dict[tuple, Optional[Tuple[float, str, int]]] = {}
         self._ruled_memo: Dict[tuple, tuple] = {}
         # #1897: the "keep pairs apart" rules, read without their coupled term
-        self._apart = {id(r): strip_distinct_nets(strip_keep_apart(r.condition))
+        self._apart = {id(r): name_terms_joined(strip_distinct_nets(strip_keep_apart(r.condition)))
                        for r in self.rules if r.keep_apart}
         # the condition each rule is read by, without `A.Net != B.Net`
-        self._cond = {id(r): strip_distinct_nets(r.condition) for r in self.rules}
+        self._cond = {id(r): name_terms_joined(strip_distinct_nets(r.condition))
+                      for r in self.rules}
         self._partner_memo: Dict[tuple, bool] = {}
         self._open_vias, self._raised = None, {}
 
@@ -1707,15 +1763,15 @@ class ScopedClearanceRules:
     def _sig(self, net_id: int):
         nid = int(net_id or 0)
         names = ()
-        if self._name_lits:
+        if self._name_sets:
             names = self._name_sig.get(nid)
             if names is None:
                 from design_rules import netname_matches
                 name = self.dr.net_names.get(nid, '')
-                names = self._name_sig[nid] = tuple(
-                    (lit, netname_matches(name, lit), netname_matches(name, lit, False))
-                    for lit in self._name_lits
-                    if netname_matches(name, lit) or netname_matches(name, lit, False))
+                hits = ((i, any(netname_matches(name, lit) for lit in lits),
+                         any(netname_matches(name, lit, False) for lit in lits))
+                        for i, lits in enumerate(self._name_sets))
+                names = self._name_sig[nid] = tuple(h for h in hits if h[1] or h[2])
         return (self.dr.memberships.get(nid, frozenset()), self.dr.effective_class(nid),
                 names)
 
