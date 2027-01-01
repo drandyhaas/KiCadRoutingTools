@@ -26,6 +26,10 @@ at it, or at a signal's.
 7. A FINISHED BOARD STAYS AS IT IS WHEN IT IS FINISHED AGAIN, though its wide tracks overlap where thin ones met, its lines begin at
    other places and pours laid last lie there: a width that would save less than a change of width costs is left. CONTROL: what
    would save more is drawn, and any other pour of the net takes any width.
+8. NO WIDER THAN A RULE OF THE BOARD LETS IT BE (#2353): the maximum of a track_width rule in the .kicad_dru, be it for the net, for one
+   layer, or for what lies in a rule area or a part's courtyard, where only the track there is held to it. CONTROL: without it 3 mm.
+   And a net whose rule sets a minimum above the run's track width is drawn as wide as any other, for it has no impedance. CONTROL: one of a
+   tuning profile stays as it is.
 """
 import contextlib
 import io
@@ -70,13 +74,16 @@ def line(net='VBUS', left=2.0, right=3.0, w=0.3):
     return b
 
 
-def written(b, td, name, pro=None):
+def written(b, td, name, pro=None, rules=None):
     path = os.path.join(td, name + '.kicad_pcb')
     with open(path, 'w', encoding='utf-8') as f:
         f.write(b.text())
     with open(path[:-10] + '.kicad_pro', 'w', encoding='utf-8') as f:
         json.dump({'board': {'design_settings': {'rules': {'min_clearance': GAP}}},
                    'net_settings': {'classes': [{'name': 'Default', 'clearance': GAP, 'track_width': 0.2}]}, **(pro or {})}, f)
+    for end in ('.kicad_dru', '_out.kicad_dru') if rules else ():
+        with open(path[:-10] + end, 'w', encoding='utf-8') as f:
+            f.write(rules)
     return path
 
 
@@ -85,9 +92,9 @@ def parsed(path):
         return parse_kicad_pcb(path)
 
 
-def finished(b, td, name, net='VBUS', pro=None):
+def finished(b, td, name, net='VBUS', pro=None, rules=None):
     """({net: [(x0, x1, width)]} after the finishing step told 0.3 mm for NET, its record, the board's path). B: the board, or the path of one"""
-    src, out, js = b if isinstance(b, str) else written(b, td, name, pro), os.path.join(td, name + '_out.kicad_pcb'), os.path.join(td, name + '.json')
+    src, out, js = b if isinstance(b, str) else written(b, td, name, pro, rules), os.path.join(td, name + '_out.kicad_pcb'), os.path.join(td, name + '.json')
     check(PY + [ROUTE, src, out, '--rails-only', '--power-nets', *net.split(), '--power-nets-widths', *['0.3'] * len(net.split()),
                 '--track-width', '0.1', '--clearance', str(GAP), '--json-out', js], accept=True)
     got = {}
@@ -106,6 +113,13 @@ def drc(path):
     with contextlib.redirect_stdout(io.StringIO()):
         import check_drc
         return [v for v in check_drc.run_drc(path, clearance=GAP, clearance_margin=0.0, quiet=True) if v['type'].startswith('segment')]
+
+
+def widths(path):
+    """the tracks check_drc finds wider than a rule allows"""
+    with contextlib.redirect_stdout(io.StringIO()):
+        import check_drc
+        return [v for v in check_drc.run_drc(path, clearance=GAP, clearance_margin=0.0, quiet=True) if v['type'] == 'track-width']
 
 
 def useful(b, td, name='u'):
@@ -320,6 +334,50 @@ def main():
             p.zones[0].name = name
             got = rw.useful_widths(p, [p.segments[0].net_id])
             ok(got == use, f"7. a pour of the net {'the last step laid: no other width for its tracks' if name else 'over the track: it leads into the pour and nowhere else'} -- {list(got.values())}")
+
+        # 8
+        def two_layers():
+            b = RoutingBoard(w=40, h=30)
+            b.pad('J1', 5, 15, 'VBUS', sx=3.0, sy=3.0)
+            b.pad('F1', 25, 15, 'VBUS', sx=3.0, sy=3.0)
+            for x0, x1, L in ((5, 12, 'F.Cu'), (12, 20, 'B.Cu'), (20, 25, 'F.Cu')):
+                b.seg(x0, 15, x1, 15, 'VBUS', layer=L)
+            b.via(12, 15, 'VBUS')
+            b.via(20, 15, 'VBUS')
+            return b
+
+        def with_room():
+            b = line(left=3.0, right=3.0)
+            b.items.append('  (zone (net 0) (net_name "") (layers "F.Cu") (uuid "synth-room") (name "room") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'
+                           '    (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
+                           '    (polygon (pts (xy 10 10) (xy 18 10) (xy 18 20) (xy 10 20))))')
+            b.items.append('  (footprint "synth:Yard" (layer "F.Cu") (at 14 15) (property "Reference" "U7" (at 0 0) (layer "F.SilkS"))'
+                           ' (fp_rect (start -4 -5) (end 4 5) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd")))')
+            return b
+
+        def rule(condition, layer='', window='(max 0.6mm)'):
+            return f'(version 1)\n(rule "most" {layer}(constraint track_width {window}) (condition "{condition}"))\n'
+        net = "A.NetName == 'VBUS'"
+        r = finished(line(left=3.0, right=3.0), td, 'free')[0]['VBUS']
+        ok([w for *_x, w in r] == [3.0], f'8. no rule: 3 mm -- {r}')
+        r, rec, out = finished(line(left=3.0, right=3.0), td, 'net rule', rules=rule(net))
+        ok([w for *_x, w in r['VBUS']] == [0.6] and rec['wider_than_asked']['VBUS']['widest_mm'] == 0.6 and not widths(out), f"8. a rule for the net: its 0.6 -- {r['VBUS']}, {widths(out)}")
+        r, _rec, out = finished(two_layers(), td, 'layer rule', rules=rule(net, '(layer "B.Cu") '))
+        ok([w for *_x, w in r['VBUS']] == [3.0, 0.6, 3.0] and not widths(out), f"8. a rule for the net on B.Cu: 0.6 there and 3 on F.Cu -- {r['VBUS']}, {widths(out)}")
+        for window, wide in (('(min 0.5mm)', 3.0), ('(min 0.5mm) (max 0.8mm)', 0.8), ('(min 0.5mm) (max 0.5mm)', 0.5)):
+            r, _rec, out = finished(line(left=3.0, right=3.0), td, 'window', rules=rule(net, window=window))
+            ok([w for *_x, w in r['VBUS']] == [wide] and not widths(out), f"8. a rule of {window} and a track of 0.3: {wide} -- {r['VBUS']}, {widths(out)}")
+        entry = {'signal_layer': 'F.Cu', 'top_reference_layer': '', 'bottom_reference_layer': 'B.Cu', 'delay': 6000000, 'diff_pair_gap': 0, 'width': 400000}
+        pro = {'net_settings': {'classes': [{'name': 'Default', 'clearance': GAP, 'track_width': 0.2, 'tuning_profile': 'P50'}]},
+               'tuning_profiles': {'meta': {'version': 0}, 'tuning_profiles_impedance_geometric': [
+                   {'profile_name': 'P50', 'type': 0, 'target_impedance': 50.0, 'enable_time_domain_tuning': False, 'via_overrides': [], 'via_prop_delay': 0, 'layer_entries': [entry]}]}}
+        r = finished(line(left=3.0, right=3.0, w=0.4), td, 'profile', pro=pro, rules=rule(net, window='(min 0.3mm)'))[0]['VBUS']
+        ok([w for *_x, w in r] == [0.4], f'8. CONTROL: a net of a tuning profile stays at its 0.4 -- {r}')
+        for name, condition in (('a rule area', "A.intersectsArea('room')"), ("a rule area, the net's tracks alone", f"{net} && A.intersectsArea('room')"), ('a courtyard', "A.intersectsCourtyard('U7')")):
+            r, _rec, out = finished(with_room(), td, 'place', rules=rule(condition))
+            r = r['VBUS']
+            ok(all(w <= 0.6 for x0, x1, w in r if x1 > 10 and x0 < 18) and r[0][2] == 3.0 and r[-1][2] > 1.5 and max(w for *_x, w in r if w < 1.5) == 0.6 and not widths(out),
+               f'8. a rule for {name}: 0.6 there, wide on both sides of it -- {r}, {widths(out)}')
     print(f'{len(fails)} FAILED' if fails else 'PASSED')
     sys.exit(bool(fails))
 
