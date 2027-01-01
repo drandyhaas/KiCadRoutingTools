@@ -30,6 +30,7 @@ small made-up board, a walled lane with a stub's end in it:
 11. A PIN OF A NET WITH A POUR that no via hangs on yet has to come out of its pocket, or neither the pour nor a tap gets to it: a pair laid
    round it, too near for a via beside it, shuts it in for good, and is asked for another way and taken up for it like for any net. One with
    room for a via does not; nor is asked for a pin with a via of its net, one that what a later step takes up shuts in, or that stood shut in.
+   Nor is it one where a track comes REACH away from it and then to an end, with no place for a via and no via of its net on the way.
    The way held for it is copper of its net, and the vias of that net a pair brings along are no wall to it. However many of its pins are asked,
    the copper of the net is taken off the map once for them: a ground net has the cells of thousands of pads;
 12. for a window of the board the cells of a net's piece are worked out on the pads that reach into it alone: a poured net has hundreds.
@@ -451,6 +452,32 @@ check('11. ...its two nets go to the next route step as those of a pair with pad
       and 'the stretch of it round 1 pad(s)' in said and 'POURED at R4.1' in said, (st.diff_pair_single_ended_nets, st.pair_diagnostics, said))
 Wn = WO.WaysOn(st.pcb_data, st.config, st.net_obstacles_cache)
 check('11. ...and the pin has its way back, on the run\'s own maps too', Wn.cut_by([], []) == [] and all(len(Wn.apart(n_)) < 2 for n_ in Wn.pins if 'R4.1' in Wn.called(n_)))
+
+
+def lane(end, wide=0.0):
+    """tracks along both sides of that pin and on to x = END, too near for a via between them, closed on the left; WIDE: from x = 7 on that much farther apart"""
+    r = sizes - 0.05
+    out = [seg(4 - r, 14 - r, 4 - r, 14 + r, 3)]
+    for k in (-1, 1):
+        y, far_ = 14 + k * r, 14 + k * (r + wide)
+        out += [seg(4 - r, y, 7, y, 3), seg(7, y, 7, far_, 3), seg(7, far_, end, far_, 3)] if wide else [seg(4 - r, y, end, y, 3)]
+    return out
+
+
+def shut_pins(segments, vias=()):
+    b = board(zones=[zone], segments=segments, vias=vias)
+    b._protection_map_memo = {'P': 'pair'}
+    w = ways(b)
+    return [w.called(n_) for n_ in w.pins if w.pieces(n_) and len(w.apart(n_)) > 1]
+
+
+end = lambda x, wide=0.0: [seg(x, 14 - sizes - wide, x, 14 + sizes + wide, 3)]                                    # noqa: E731
+check('11. a way that comes REACH out of the pin\'s pocket and then ends, no room for a via on it, is none', shut_pins(lane(7.5) + end(7.5)) == ['POURED at R4.1'], shut_pins(lane(7.5) + end(7.5)))
+check('11. ...with its far end open it is one', shut_pins(lane(7.5)) == [], shut_pins(lane(7.5)))
+check('11. ...and with room for a via farther on', shut_pins(lane(9, 0.5) + end(9, 0.5)) == [], shut_pins(lane(9, 0.5) + end(9, 0.5)))
+check('11. ...and with a via of its net there', shut_pins(lane(7.5) + end(7.5), [Via(7.0, 14, 0.3, 0.15, [F, B], 6)]) == [], shut_pins(lane(7.5) + end(7.5), [Via(7.0, 14, 0.3, 0.15, [F, B], 6)]))
+n, there, st, said, _same = at_the_pin(lane(7.5) + end(7.5))
+check('11. ...a pair that leaves a pin only that gives way to it at the end of the run', 'POURED at R4.1' in said and st.diff_pair_single_ended_nets == {3: 'P', 4: 'N'}, (n, said))
 
 # ---- 12
 rnd = random.Random(5)
