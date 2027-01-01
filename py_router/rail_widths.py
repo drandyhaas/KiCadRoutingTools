@@ -601,6 +601,21 @@ def one_after_the_other(first, then):
     return out + [(s, ps) for s, ps in then if id(s) in more]
 
 
+def _most_at(board, rules):
+    """`most(track)`: the widest a rule of the board lets a track be where it lies, as check_drc grades it; None where no rule that
+    goes by a place, a rule area or a part's courtyard, sets a maximum (one that goes by the net: config.rule_width_bounds)"""
+    its = [r for r in getattr(rules, 'rules', None) or () if (r.constraints.get('track_width') or {}).get('max') is not None]
+    if not any(r.area_scoped_condition is not None or r.courtyard_condition is not None for r in its):
+        return None
+    rules.area_index(board)
+    yards = rules.courtyard_index(board, getattr(rules, 'source', '') or getattr(board, 'source_path', '') or None, kinds=('track_width',))
+
+    def most(track):
+        hi = rules.resolve('track_width', rules.track_item(track, yards), None, track.layer).max
+        return math.inf if hi is None else hi
+    return most
+
+
 class Room:
     """HOW WIDE a track may be drawn where it lies on `board`: the module's text, from the clearance to the keep-away bands. `via_hole`:
     the rule for copper to a via's hole, as widen_rails has it. `of` says whose track it is"""
@@ -616,6 +631,7 @@ class Room:
         self.keepout, self.openings = _keepout_gate(board), _mask_openings(board)
         self.clears, _base = track_clears_fn(board, config, config.clearance, getattr(config, 'net_clearances', None),
                                              float(getattr(config, 'board_edge_clearance', 0.0) or 0.0))
+        self.most = _most_at(board, getattr(config, 'rules', None))
 
     def of(self, net_id):
         import numpy as np
@@ -649,8 +665,9 @@ class Room:
         room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, self.hole, self.holes) + top / 2.0,
                           _mask_room(self.openings, nid, piece, top)) + NM) - more
         line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
-        for w in sorted({top, *(max(w_, low) for w_ in steps())}, reverse=True):
-            if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and self.clears(*line, piece.layer, nid, w + more)
+        most = self.most or (lambda _track: math.inf)
+        for w in sorted({top, min(top, most(q)), *(max(w_, low) for w_ in steps())}, reverse=True):
+            if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and w <= most(_at_width(piece, w)) + 1e-9 and self.clears(*line, piece.layer, nid, w + more)
                     and (self.keepout is None or not self.keepout(segments=[_at_width(piece, w)], vias=[]))
                     and (self.band is None or self.band(piece.layer, *line, w) <= self.band(piece.layer, *line, piece.width) + 1e-6)):
                 return w
@@ -686,7 +703,9 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
     pours = (PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)), web=web)
              if pours else None)
     pairs, held, before = [], 0, list(board.segments)
-    useful, most = useful or {}, collections.Counter()
+    # (wider than asked, but never than a rule of the board lets the net be there)
+    useful, most = {id(s): min(useful[id(s)], config.rule_width_bounds(s.net_id, s.layer, useful[id(s)]))
+                    for s in board.segments if id(s) in useful} if useful else {}, collections.Counter()
     for s in board.segments if useful else ():
         most[s.net_id] = max(most[s.net_id], useful.get(id(s), 0.0))
 
