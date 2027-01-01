@@ -26,8 +26,14 @@ Unit checks, at clearance 0.1 / hole clearance 0.25 (ring 0.15):
      unfitted (fab ships the ring-short (0.45, 0.3) last resort);
   6. board, swap loop: every pair it can ship holds the ring.
 
+Through route_planes.py, at clearance 0.1 / hole clearance 0.25, the net class's via 0.5/0.3 (ring 0.1):
+  7. board: the vias beneath an exposed pad are 0.6/0.3, the ring held. At the class's own 0.5 the lanes laid beside them
+     at the clearance stood too near their holes, and the chain threw the bus step's board away for it;
+  8. fab, and board where the project ignores the check: 0.5/0.3, the class's own.
+
     python3 tests/test_2018_board_requires_hole_ring.py
 """
+import json
 import os
 import sys
 import tempfile
@@ -147,10 +153,36 @@ def swap(tmp):
         fab_tiers.set_default_fab_tier(saved_tier)
 
 
+def pour(tmp):
+    from run_utils import check, evidence, tool
+    import test_2063_thermal_array_same_net_pad_clearance as array
+
+    def vias(name, escalation, severity=None):
+        src = array.stage(tmp, name, array.board('none'))
+        pro = src[:-len('.kicad_pcb')] + '.kicad_pro'
+        with open(pro, encoding='utf-8') as f:
+            p = json.load(f)
+        p['net_settings']['classes'][0].update(clearance=0.1, via_diameter=0.5, via_drill=0.3)
+        if severity:
+            p['board']['design_settings']['rule_severities'] = {'hole_clearance': severity}
+        with open(pro, 'w', encoding='utf-8') as f:
+            json.dump(p, f)
+        out = os.path.join(tmp, name + '_out.kicad_pcb')
+        r = check([sys.executable, '-X', 'utf8', tool('route_planes.py'), src, out, '--nets', 'GND', '--plane-layers', 'B.Cu',
+                   '--clearance', '0.1', '--escalation', escalation], accept=True)
+        return sorted({(round(v.size, 3), round(v.drill, 3)) for v in parse_kicad_pcb(evidence(out, 'route_planes output')).vias}), r.stdout
+
+    got, said = vias('own', 'board')
+    ok("7. board: the vias beneath an exposed pad hold the ring the board's hole distance asks, which the step says", got == [(0.6, 0.3)] and 'Vias of 0.6 mm instead of 0.5' in said, got)
+    fab, off = vias('fab', 'fab')[0], vias('off', 'board', 'ignore')[0]
+    ok("8. fab, and board where the project ignores that check: the class's own via", fab == off == [(0.5, 0.3)], (fab, off))
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         ladder()
         swap(tmp)
+        pour(tmp)
     if fails:
         print(f'{len(fails)} check(s) FAILED')
         sys.exit(1)

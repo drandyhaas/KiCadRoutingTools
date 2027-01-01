@@ -314,10 +314,9 @@ def step_policy(run_rules=None, settings=None):
 def hole_ring(board, clearance):
     """THE RING A VIA NEEDS where the step keeps the board's own rules: every lane, via and pad keeps the one `clearance`
     from a via's copper, and KiCad measures Board Setup's copper-to-hole distance from its hole, so the ring makes up what
-    the clearance lacks of it. 0 where the project ignores that check"""
+    the clearance lacks of it (fab_tiers.hole_ring_of). 0 where the project ignores that check"""
     import fab_tiers as ft
-    from check_drc import rule_severity
-    return 0.0 if rule_severity(board, 'hole_clearance') == 'ignore' else max(0.0, ft.board_hole_clearance(pcb_file=board) - clearance)
+    return ft.hole_ring_of(clearance, pcb_file=board)
 
 
 def resolve_rules(board, clearance=None, clearance_ceiling=None, track_width=None, fanout_track_width=None,
@@ -2423,7 +2422,11 @@ def router_args(pcb, sizes):
     for n in ROUTER_SIZES:
         if sizes.get(n) is not None:
             out += ['--' + n.replace('_', '-'), f'{sizes[n]:g}']
-    return out
+    # (THE STEP'S OWN POLICY: under the board's own rules a route of these nets too goes no finer than the board allows and lowers nothing in the project. Left to route.py's default it set
+    # three 0.25 mm vias on a board that allows 0.45 and lowered the project's hole distance, by which the step then graded its board clean: the chain refused it, and half an hour's lanes with it)
+    import awx_settings
+    policy = awx_settings.get(ESCALATION_SETTING)
+    return out + (['--escalation', policy] if policy else [])
 
 
 def _standing_sizes(board, sj, sizes):
@@ -4220,9 +4223,8 @@ def route_alone(board, to, nets, keys, args, since=None):
     import awx_settings
     import whole_route as wr
     from coherent_nets import net_patterns
-    policy, stem = awx_settings.get(ESCALATION_SETTING), to[:-len('.kicad_pcb')]
-    wr.run([os.path.join(HERE, '..', 'py_router', 'route.py'), board, to, '--nets', *net_patterns(list(nets), keys), *args,
-            *(['--escalation', policy] if policy else []), '--json-out', stem + '.json'],
+    stem = to[:-len('.kicad_pcb')]
+    wr.run([os.path.join(HERE, '..', 'py_router', 'route.py'), board, to, '--nets', *net_patterns(list(nets), keys), *args, '--json-out', stem + '.json'],
            {**awx_settings.environ(), 'KICAD_RIP_PREEXISTING': '0', 'KICAD_RECONCILE_RIP_ESCALATION': '0', **({'KICAD_LAID_SINCE': since} if since else {})},
            log_path=stem + '.log', own_process=True)
     return 'route.py wrote no board' if not os.path.isfile(to) else \

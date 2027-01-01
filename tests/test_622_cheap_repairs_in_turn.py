@@ -328,6 +328,15 @@ with tempfile.TemporaryDirectory() as td:
         raise SystemExit(f'BROKEN TEST: the four-layer board parses as {p4.board_info.copper_layers}, '
                          f'{len(p4.zones or [])} zone(s)')
     args = rb.router_args(p4, {})
+    was = os.environ.pop(rb.ESCALATION_SETTING, None)
+    free = rb.router_args(p4, {})
+    os.environ[rb.ESCALATION_SETTING] = 'board'
+    own = rb.router_args(p4, {})
+    os.environ.pop(rb.ESCALATION_SETTING)
+    if was is not None:
+        os.environ[rb.ESCALATION_SETTING] = was
+    check("8. ...and told the step's own policy: under the board's own rules every route of the step's keeps them too (left to route.py's default one of them set vias finer than the board allows and lowered the project's "
+          'hole distance, by which the step then graded its board clean)', '--escalation' not in free and own == free + ['--escalation', 'board'], (free, own))
     costs = [float(c) for c in args[args.index('--layer-costs') + 1:args.index('--layer-costs') + 5]]
     check(f'8. the router\'s inner pour at the chain\'s price after a bus step ({ar.PLANE_FALLBACK_COST:g}), the '
           f'unpoured inner layer and the surfaces at 1', costs == [1.0, ar.PLANE_FALLBACK_COST, 1.0, 1.0], costs)

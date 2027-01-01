@@ -1048,6 +1048,20 @@ def board_hole_clearance(pcb_data=None, pcb_file=None):
     return ring_hole_clearance(live if live is not None else rule, origin, ns)
 
 
+def hole_ring_of(clearance, pcb_data=None, pcb_file=None):
+    """The ring a via needs where the board's own rules are kept: other nets'
+    copper keeps ``clearance`` from a via's copper, and KiCad measures Board
+    Setup's copper-to-hole distance (:func:`board_hole_clearance`) from its
+    hole, so the ring makes up what the clearance lacks of it. 0 where the
+    project ignores that check. One answer for the pour step's vias and the
+    bus step's."""
+    from check_drc import rule_severity
+    path = pcb_file or getattr(pcb_data, 'source_path', '') or ''
+    if path and rule_severity(path, 'hole_clearance') == 'ignore':
+        return 0.0
+    return max(0.0, board_hole_clearance(pcb_data, path) - clearance)
+
+
 def _apply_hole_ring(rungs, ring):
     """Raise every rung's via diameter to hold ``ring`` round its drill
     (#1914) and collapse the duplicates that raising makes -- the same

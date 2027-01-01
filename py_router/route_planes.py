@@ -3681,6 +3681,21 @@ def create_plane(
     costs_str = ', '.join(f"{all_layers[i]}={layer_costs[i]}x" for i in range(min(len(all_layers), len(layer_costs))))
     print(f"  Layer costs: {costs_str}")
 
+    # Where the board's own rules are kept a via of this step (an exposed pad's
+    # array, a stitch) has the ring by which other nets' copper, kept at the
+    # clearance off it, stands at the board's hole distance, as the vias of the
+    # route step and the bus step have it. At the net class's own ring the
+    # lanes laid beside such an array stood too near its holes, and the chain
+    # threw the bus step's board away for it.
+    import fab_tiers
+    if fab_tiers.get_escalation_policy()[0] == 'board':
+        _wide = fab_tiers._via_holding_ring(
+            via_size, via_drill, fab_tiers.hole_ring_of(clearance, pcb_data, input_file))
+        if _wide > via_size + 1e-9:
+            print(f"  Vias of {_wide:g} mm instead of {via_size:g}, so that copper {clearance:g} mm from theirs keeps the "
+                  f"distance Board Setup asks from a hole")
+            via_size = _wide
+
     config = GridRouteConfig(
         track_width=track_width,
         clearance=clearance,
