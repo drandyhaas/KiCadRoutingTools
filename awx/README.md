@@ -1029,7 +1029,10 @@ the board stands (`route_alone`), and of what it lays only the way from each
 such pad to the rest of its net is taken (`pad_join`). No lane changes. What
 a way shuts in is asked for WITH it, on the board without that way, and laid
 too: asked alone after it, the one pad had none left. Kept where the board
-grades no worse, else each net's by itself (`tests/test_622_other_pads.py`).
+grades no worse. Else without the net that lies nearest to each pad shut in, as the
+others were laid, a grade and no more routes: those left out are the route step's,
+which plans them with all other nets. Where they leave a net open or break a rule
+together, each net's by itself (`tests/test_622_other_pads.py`).
 
 **The nets the lanes shut in** (`route_bus._shut_out`), after them. Some nets
 have a way in the route step's plan on the board the group came in with and

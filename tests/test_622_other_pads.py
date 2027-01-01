@@ -14,7 +14,9 @@ A chip U1 with two lanes to J1, laid; R1 on the first lane's net, off the bus; a
 3. a net in two pieces of two pads each: the piece on the bus's parts is the net, and the other one is joined to it (pad_join took either for the rest of the net, and joined nothing);
 4. what the way shuts in is asked for WITH it, on the board without that way, and laid too: here the grade names U2's pad walled in the first time;
 4b. a net that the plan has no whole route for is asked of route.py by itself, as the board stands;
-5. where the board grades worse all the same the way is not kept, and the record says why.
+5. where the board grades worse all the same the way is not kept, and the record says why;
+6. of two such nets one shuts U2's pad in however often that is asked for with them: the other is laid as it was, without the one, and nobody is asked for a net by itself; where that is no better
+   either neither is laid. Where their ways together break a rule each is asked for by itself.
 """
 import contextlib
 import io
@@ -122,6 +124,19 @@ def main():
         asked = []
         laid, out, sj, said = stage(td, 'alone', asked=asked, plan=False)
         ok('4b. with no whole route in the plan it is asked for by itself', asked == [(['A'], 'alone_laid.kicad_pcb')] and joined(out, 'A') and copper(out)['B'] == copper(laid)['B'], (asked, said))
+        two, shut = [part('R4', 12, 15, [pad(1, 0, 0, 'B')])], dict(walled=['U2.1'])
+        asked = []
+        laid, out, sj, said = stage(td, 'some', two, grades=[shut, shut, {}], asked=asked)
+        ok('6. the net whose way shuts the pad in stays out, the other is joined as it was laid', joined(out, 'B') and copper(out).get('A') == copper(laid)['A'] and 'X' not in copper(out) and sj['other_pads']['joined'] == ['B']
+           and sj['other_pads']['left'] == {'R1.1': 'the board grades worse with its way'} and RB._group_key(sj) == (0, 0, 0), (sj.get('other_pads'), said))
+        ok('6. ...nobody asked for one by itself', asked == [(['A', 'B', 'X'], 'some_laid.kicad_pcb')], asked)
+        asked = []
+        laid, out, sj, said = stage(td, 'neither', two, grades=[shut], asked=asked)
+        ok('6. ...no better without it: neither is laid', len(asked) == 1 and out == laid and sj['other_pads']['joined'] == [] and sorted(sj['other_pads']['left']) == ['R1.1', 'R4.1'], (asked, sj.get('other_pads'), said))
+        asked = []
+        laid, out, sj, said = stage(td, 'each', two, grades=[dict(drc=1), {}], asked=asked)
+        ok('6. ...a rule broken together: each by itself', asked == [(['A'], 'each_laid.kicad_pcb'), (['B'], '2_joined.kicad_pcb')] and joined(out, 'A') and joined(out, 'B') and sj['other_pads']['left'] == {},
+           (asked, sj.get('other_pads'), said))
         laid, out, sj, said = stage(td, 'worse', grades=[dict(drc=1)])
         ok('5. a board that grades worse for it is not kept, and it says so', out == laid and sj['other_pads']['joined'] == [] and list(sj['other_pads']['left']) == ['R1.1'] and 'grades worse' in said, (sj.get('other_pads'), said))
     print(f'\n{"PASS" if not FAILS else "FAIL"}: {len(FAILS)} failure(s)')

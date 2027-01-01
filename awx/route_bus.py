@@ -3714,8 +3714,10 @@ def _other_pads(board, step_out, step_json, sj, grp, log, sizes):
     (plan_boxed_start's `lay`): laid by themselves, four lines to connectors across the board stood in the way of fifty others, 61 vias for 17. One the plan has no whole route for is given to route.py by
     itself as the board stands (route_alone), at the sizes the group stands at and, where it cannot join it otherwise, its own last rungs: of what it lays only the ways from such pads to the rest
     of their nets are taken (pad_join). No lane
-    changes. KEPT where the board grades no worse (board_grade: nets open, violations, balls walled in; what a way shuts in is asked for with it, and laid too), else each net's by
-    itself, those of the most pads last. Returns (OUT, its summary's path, its summary with `other_pads` {asked, joined, left: {pad: why}, tracks, vias, secs}); as they came where every pad is joined"""
+    changes. KEPT where the board grades no worse (board_grade: nets open, violations, balls walled in; what a way shuts in is asked for with it, and laid too). Else without the nets whose ways
+    shut a pad in (`beside`), as the others were laid, which costs a grade and no route: those left out are the route step's, which plans them with all the others. (Each net asked for by itself, in
+    up to three laps, took twenty routes and as many grades for nine nets, a quarter of an hour, and joined one.) Each by itself, those of the most pads last, only where
+    their ways together leave a net open or break a rule. Returns (OUT, its summary's path, its summary with `other_pads` {asked, joined, left: {pad: why}, tracks, vias, secs}); as they came where every pad is joined"""
     import field_ties
     from coherent_nets import net_keys
     from copy_board import copy_board
@@ -3751,7 +3753,7 @@ def _other_pads(board, step_out, step_json, sj, grp, log, sizes):
     os.makedirs(work, exist_ok=True)
     rank = lambda g_: (len(g_['open']) + len((g_.get('router') or {}).get('open') or ()),       # noqa: E731
                        math.inf if g_['drc']['n'] is None else g_['drc']['n'], len(g_['walled']['walled']))
-    args, tried = router_args(pcb, sizes_), [0]
+    args, tried, last = router_args(pcb, sizes_), [0], {}
 
     def pads_of(p_, ks):
         """{net: its pads} of the pads KS ['REF.PAD'] of the board P_"""
@@ -3771,33 +3773,53 @@ def _other_pads(board, step_out, step_json, sj, grp, log, sizes):
         out = laid_as_planned(to, set(nets), keys)
         return (to, out) if out else (cur, out)
 
+    def laid(cur, tr, vs):
+        """(the board CUR with the tracks TR and vias VS laid, its grade)"""
+        nxt = os.path.join(work, f'{tried[0]}_joined.kicad_pcb')
+        with contextlib.redirect_stdout(io.StringIO()):
+            copy_board(cur, nxt)
+        field_ties.relay(nxt, tr, vs)
+        field_ties.floors_to_drawn(nxt, tr, vs)
+        return nxt, board_grade(board, nxt, bus, work, log=lambda *a_: None, tag=f'others{tried[0]}', field=sj.get('field'), router=router)
+
+    def beside(own, pads):
+        """of the nets OWN {net: (its tracks, its vias)} the one that lies nearest to each of PADS, which the board with all of it walls in"""
+        from geometry_utils import point_to_segment_distance as far
+        off = lambda q, ts, vs: min([far(q.global_x, q.global_y, *t['start'], *t['end']) - t['width'] / 2 for t in ts]         # noqa: E731
+                                    + [math.hypot(q.global_x - v['x'], q.global_y - v['y']) - v['size'] / 2 for v in vs])
+        return {min(its, key=lambda n: (off(q, *own[n]), n)) for q in pads for its in ([n for n, (ts, vs) in own.items() if (ts or vs) and n != keys.get(q.net_name, q.net_name)],) if its}
+
     def joined(cur, nets, g_, plan=True):
         """the board `cur` (its grade `g_`) with the pads of `nets` joined, as the plan of all nets has it or else as route.py joins them: (board, grade, {pad: why not}, tracks, vias); None as
-        grade: it grades worse. What their ways shut in is asked for WITH them on `cur`, so that the router's plan has a way for each, and laid with them"""
+        grade: it grades worse, and LAST has, of its laps that left no net open and broke no rule, the one that walled the fewest pads in: what was laid for each net, and those pads. What their ways shut in is asked for WITH them on `cur`, so that the router's plan has a way for each,
+        and laid with them"""
         name, ask = lambda q: f'{q.component_ref}.{q.pad_number}', dict(nets)                   # noqa: E731
         for _lap in range(TIE_LAPS):
             tried[0] += 1
-            to, nxt = (os.path.join(work, f'{tried[0]}_{q}.kicad_pcb') for q in ('route', 'joined'))
+            to = os.path.join(work, f'{tried[0]}_route.kicad_pcb')
             on, had = as_planned(cur, ask) if plan and not _lap else (cur, {})
-            tr, vs, no, rest = [t for its_, _v in had.values() for t in its_], [v for _t, its_ in had.values() for v in its_], {}, {n: qs for n, qs in ask.items() if n not in had}
+            own, no, rest = {n: (list(t_), list(v_)) for n, (t_, v_) in had.items()}, {}, {n: qs for n, qs in ask.items() if n not in had}
             pb, why = parse_kicad_pcb_quiet(on), route_alone(on, to, sorted(rest), keys, args) if rest else None
             pt = parse_kicad_pcb_quiet(to) if rest and not why else None
-            for q in (q for n in sorted(rest) for q in rest[n]):
+            for n, q in ((n, q) for n in sorted(rest) for q in rest[n]):
                 got = None if why else pad_join(pb, pt, q.component_ref, q.pad_number)
                 if got is None:
                     no[name(q)] = why or 'route.py finds it no way as the board stands'
                     continue
-                tr, vs = tr + [t for t in got[0] if t not in tr], vs + [v for v in got[1] if v not in vs]
+                t_, v_ = own.setdefault(n, ([], []))
+                t_ += [t for t in got[0] if t not in t_]
+                v_ += [v for v in got[1] if v not in v_]
+            tr, vs = ([x for its_ in own.values() for x in its_[i]] for i in (0, 1))
             if not (tr or vs):
                 return cur, g_, no, [], []
-            with contextlib.redirect_stdout(io.StringIO()):
-                copy_board(cur, nxt)
-            field_ties.relay(nxt, tr, vs)
-            field_ties.floors_to_drawn(nxt, tr, vs)
-            g = board_grade(board, nxt, bus, work, log=lambda *a_: None, tag=f'others{tried[0]}', field=sj.get('field'), router=router)
-            shut = {n: [q for q in qs if name(q) not in {name(o) for o in ask.get(n, ())}] for n, qs in pads_of(pb, set(g['walled']['walled']) - set(g_['walled']['walled'])).items()}
+            nxt, g = laid(cur, tr, vs)
+            new = pads_of(pb, set(g['walled']['walled']) - set(g_['walled']['walled']))
+            shut = {n: [q for q in qs if name(q) not in {name(o) for o in ask.get(n, ())}] for n, qs in new.items()}
             if rank(g)[:2] <= rank(g_)[:2] and len(g['walled']['walled']) <= len(g_['walled']['walled']) and not shut:
                 return nxt, g, no, tr, vs
+            in_ = [q for qs in new.values() for q in qs]
+            if rank(g)[:2] <= rank(g_)[:2] and (not last or len(in_) < len(last['shut'])):
+                last.update(own=own, no=no, shut=in_)
             if rank(g)[:2] > rank(g_)[:2] or not any(shut.values()):
                 break
             ask = {n: [*ask.get(n, ()), *shut.get(n, ())] for n in {*ask, *shut}}
@@ -3805,7 +3827,25 @@ def _other_pads(board, step_out, step_json, sj, grp, log, sizes):
     bus_events.doing('the other pads of the buses\' nets')
     cur, g_now, no, tracks, vias = joined(step_out, todo, g0)
     if g_now is None:
-        # (their ways taken together shut something in, or come too near: each net's by itself)
+        # (their ways taken together shut something in: without those that do, one after the other)
+        ways, shut = dict(last.get('own', {})), last.get('shut')
+        for _lap in range(TIE_LAPS):
+            ways = {n: its_ for n, its_ in ways.items() if n not in beside(ways, shut)} if shut else {}
+            if not ways:
+                break
+            tried[0] += 1
+            tr, vs = ([x for its_ in ways.values() for x in its_[i]] for i in (0, 1))
+            to, g = laid(step_out, tr, vs)
+            if all(a <= b for a, b in zip(rank(g), rank(g0))):
+                cur, g_now, tracks, vias = to, g, tr, vs
+                break
+            shut = [q for qs in pads_of(pcb, set(g['walled']['walled']) - set(g0['walled']['walled'])).values() for q in qs]
+        if last:
+            no = {**last['no'], **{f'{q.component_ref}.{q.pad_number}': 'the board grades worse with its way' for n in set(todo) & set(last['own']) - set(ways) for q in todo[n]}}
+            if g_now is None:
+                cur, g_now, tracks, vias = step_out, g0, [], []
+    if g_now is None:
+        # (or come too near: each net's by itself)
         cur, g_now, no, tracks, vias = step_out, g0, {}, [], []
         for n in sorted(todo, key=lambda n: (len(todo[n]), n)):
             to, g, no_, tr, vs = joined(cur, {n: todo[n]}, g_now, plan=False)
