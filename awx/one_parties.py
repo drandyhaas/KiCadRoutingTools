@@ -13,6 +13,7 @@ import numpy as np
 from lane_ways import crossings, distinct
 
 OUT = 'out'             # (Parties.piece: nothing more to do)
+PAST_KEPT = 16          # (Parties.past: of so many parties, the last asked, whom each of their ways meets)
 SHUT = 1e5              # (no way: dearer than any way there is -- and small enough that a sum of them loses no digit)
 NONE = SHUT / 2
 
@@ -532,10 +533,46 @@ class Parties:
         return out
 
     def past(self, k, way):
-        """what it costs to put off those who stand where party k's copper past the edge by `way` (Goal.goes; None: its via at the pad alone) stands"""
-        w = (0.0, (), None if way is not None and len(way) < 3 else -1, None, (), way)
-        f = self.crosses(k, w)
-        return self.beside(self.beyond(k, w), self.loose(k, w), k) + (sum(self.p[o] for o in f) if self.pen else self.pres * len(f))
+        """what it costs to put off those who stand where party k's copper past the edge by `way` (Goal.goes; None: its via at the pad alone) stands.
+        WHO THEY ARE IS KEPT, of the PAST_KEPT parties asked last, and asked again of those alone who have been laid or taken off since (Parties.moved). Two or three that fight for one place look at
+        every way they have each time, and the dearer the fight the more of them before the cheapest is known: of one start's 1700 s that was 1500, for ten placings a second"""
+        goal, now = self.others[k].goal, len(self.moved)
+        had = self._past.pop(k, None)
+        if had is None or had[0] is not goal:
+            had = goal, {}
+        self._past[k] = had
+        if len(self._past) > PAST_KEPT:
+            del self._past[next(iter(self._past))]
+        its = had[1].get(way)
+        if its is None:
+            w = (0.0, (), None if way is not None and len(way) < 3 else -1, None, (), way)
+            pieces = self.loose(k, w)
+            its = had[1][way] = [now, w, self.beyond(k, w), pieces, self.alone_at(k, w), self.drawn(k, w), self.crosses(k, w), self.meets(pieces, k)]
+        elif its[0] != now:
+            if self._since[0] != now:
+                self._since = now, {}
+            who = self._since[1].get(its[0])
+            if who is None:
+                who = self._since[1][its[0]] = set(self.moved[its[0]:]) - {k}
+            _till, w, _casts, pieces, alone, drawn, f, met = its
+            if 3 * len(who) > len(self.off_grid):
+                its[6:] = self.crosses(k, w), self.meets(pieces, k)
+            else:
+                f -= who
+                met -= who
+                f |= {o for o in who if self.crossed_by(k, o, alone, drawn)}
+                met |= {o for o in who if self.meets(pieces, k, (o,))}
+            its[0] = now
+        over = self.on_line(its[2], k) | its[7]
+        return sum(self.p[o] if self.pen else self.pres for o in over) + (sum(self.p[o] for o in its[6]) if self.pen else self.pres * len(its[6]))
+
+    def crossed_by(self, k, o, alone, drawn):
+        """whether party o is one of those that the way of party k, no pad, with its vias `alone` and its lines `drawn` crosses (crosses)"""
+        net = self.net(k)
+        if not isinstance(self.others.get(o), Pad):
+            return False
+        its = [(L, at[o][1]) for L, at in self.lines.items() if o in at and at[o][0] != net]
+        return any(seg_near(at, at, *v, r) for at, r in alone for _L, ls in its for v in ls) or any(seg_near(*u, *v, self.bar) for L, mine in drawn for L2, ls in its if L2 == L for u in mine for v in ls)
 
     def net(self, k):
         return (self.lanes[k] if k in self.lanes else self.others[k]).net

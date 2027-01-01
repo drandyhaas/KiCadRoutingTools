@@ -1235,6 +1235,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self._boxes = {}                                # (...and their boxes: lines_near)
         self._still = None, {}                          # (while_still)
         self.moved, self._crossed = [], {}              # (whoever was laid or taken off, one after the other; {pad: Crossed})
+        self._past, self._since = {}, (None, {})        # ({party: whom its ways past the edge meet}; who has moved since a count of `moved`: Parties.past)
         for a in pads:
             for s in (getattr(a, 'on', None) or getattr(a, 'reach', None) or ()) if isinstance(a, Pad) else ():
                 if s.row.get(a.layer, s.nl) < s.nl:
@@ -1559,9 +1560,10 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             need -= self.lanes[j].width
         return out
 
-    def meets(self, pieces, but):
-        """the agents whose copper off the lattices stands in the way of `pieces` (loose); of its own net none"""
-        return {j for j, q in self.off_grid.items() if j != but and self.net(j) != self.net(but) and any(self.meet(a, b) for a in pieces for b in q)} if pieces else set()
+    def meets(self, pieces, but, among=None):
+        """the agents whose copper off the lattices stands in the way of `pieces` (loose); of its own net none. AMONG: those alone asked about"""
+        its = self.off_grid.items() if among is None else [(j, self.off_grid[j]) for j in among if j in self.off_grid]
+        return {j for j, q in its if j != but and self.net(j) != self.net(but) and any(self.meet(a, b) for a in pieces for b in q)} if pieces else set()
 
     def on_line(self, casts, but):
         """the agents whose own copper stands in the shadows `casts`: copper past the edge is on no lattice's points, so whoever stands
@@ -1634,7 +1636,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
 
     # ---- first: everybody takes the cheapest, sharing priced up round by round
     def rounds(self, n=25, grow=1.3, cap=1000.0):
-        self.pen, self.seeking, self.cu, self.off_grid, self.off_vias, self._crossed = False, True, {}, {}, {}, {}
+        self.pen, self.seeking, self.cu, self.off_grid, self.off_vias, self._crossed, self._past = False, True, {}, {}, {}, {}, {}
         # (EACH WEIGHS WHAT IT STANDS TO LOSE: a pad one part in as many ways as it has. With the full weight the lanes arranged themselves round
         # a hundred pads that had ninety places each; without any the few that have six came too late. The ways on wait for the turns)
         order = [k for k in self.order if self.rank(k) < 2]
@@ -2222,7 +2224,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         for s in self.sides:
             if s.name in H and H[s.name][0].shape == s.Ht.shape:
                 s.Ht[:], s.Hv[:] = H[s.name]
-        self.way, self.cu, self.off_grid, self.off_vias, self._laid, self._through, self._crossed = {}, {}, {}, {}, None, None, {}
+        self.way, self.cu, self.off_grid, self.off_vias, self._laid, self._through, self._crossed, self._past = {}, {}, {}, {}, None, None, {}, {}
         return self.round_these(old, most)
 
     def round_these(self, old, most=None):
