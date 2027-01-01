@@ -5,7 +5,8 @@ Its grade reads a pour off a model of the pour's fill, and on a designer's own
 pour a net can be whole there and open in KiCad (a thermal pad's ring cuts the
 pour in two). So the finished board goes to KiCad's own check, and the nets it
 finds unconnected are routed once more, alone (autoroute.join_by_kicad): those
-the route passes left open as well, for the steps after them move tracks, and a
+the route passes left open as well, where one has a way as the board lies now and was
+not asked for with one a moment before, for the steps after them move tracks, and a
 ground pin that two pairs had shut in had room for its via on the finished board.
 
   1. on a scripted chain: no such net, or only such as no track can join as the
@@ -73,7 +74,7 @@ class Scripted(autoroute.ChainEvents):
     def grade(self, board, before=None):
         return self.graded
 
-    way = ()
+    way = 'GND',
 
     def ways_from(self, board, nets, pairs, sizes, *_more):
         self.asked = board, nets, sizes
@@ -98,6 +99,7 @@ def asked_again():
         with contextlib.redirect_stdout(said):
             board, _g = autoroute.ask_again(chain, a, 'b', grade)
         check('1b. ' + what, (board, len(chain.ran)) == (ships, ran) and (says is None or says in said.getvalue()), (board, chain.ran, said.getvalue()))
+        check('   ...who had a way and is open still is kept in mind', chain.in_vain == ({'GND'} if ran else frozenset()), chain.in_vain)
         if ran:
             kind, tag, args = chain.ran[0]
             at = {k: args[args.index(k) + 1] for k in ('--track-width', '--via-size', '--grid-step', '--rip-existing-nets', '--power-nets-widths', '--layer-costs')}
@@ -113,7 +115,15 @@ def scripted():
     worse = dict(whole, drc=3)
     left = dict(open=1, open_nets=['GND'], drc=2, joins=1)
     drawn = dict(whole, as_drawn={'nets': {'TIE': {'why': 'overlap', 'at': ['NT1.1 x NT2']}}, 'said': []})
+    shut = Scripted({'GND': 1, 'SIG': 1}), Scripted({'GND': 1, 'SIG': 1}, {'SIG': 1}, dict(left, open_nets=['SIG']))
+    for s in shut:
+        s.way = ()
+    before = Scripted({'GND': 1})
+    before.in_vain = {'GND'}
     for what, chain, grade, want, ran, says in (
+            ('left open by the route passes, and no way as the board lies: no step', shut[0], dict(left, open=2, open_nets=['GND', 'SIG']), ('b', {'GND': 1, 'SIG': 1}), 0, 'has a way on the board as it lies'),
+            ('...beside one that our grade calls whole: a step for that one', shut[1], dict(left, open_nets=['SIG']), ('o', {'SIG': 1}), 1, None),
+            ('...with a way, and asked for with it before: no step', before, left, ('b', {'GND': 1}), 0, 'but those asked for before'),
             ('no KiCad: no step', Scripted(None), whole, ('b', None), 0, 'KiCad gave no answer'),
             ('nothing unconnected: no step', Scripted({}), whole, ('b', {}), 0, 'KiCad finds nothing unconnected'),
             ('what the route passes left open: asked once more, and joined', Scripted({'GND': 1}, {}, whole), left, ('o', {}), 1, None),

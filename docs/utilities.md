@@ -3853,8 +3853,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    another. So KiCad's own check is asked about the finished board, and the nets it
    finds unconnected go through `route.py` once more, alone,
    with nothing ripped; it lays the links KiCad names. Those the route passes left open
-   are asked for as well: the steps after them have moved tracks, and a pin that was shut
-   in may have a way now. The board with them ships
+   are asked for as well where one has a way as the board lies now that it had not when
+   the nets were asked for the last time (`route_again`): the steps after that draw lines
+   wide and lay patches, and a pin that was shut in may have one. The board with them ships
    where KiCad then finds fewer and nothing else grades worse. What is left is said:
    `kicad_links` in the summary, `{net: links}`, or null where no KiCad was there to
    ask or its check gave no answer.

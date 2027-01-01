@@ -1377,7 +1377,7 @@ def ask_again(ch, a, board, grade):
     what stands in their way may be laid again as in a route pass; before the supplies are drawn wide and the ground is poured. Only where one of them has a way on the board as it lies
     (Chain.ways_from), which takes seconds to ask. (the board to ship, its grade): what the pass laid with fewer nets open and no more violations, else BOARD as it was"""
     nets = sorted(set(grade['open_nets'] if grade else ()) - set(_as_drawn(grade).get('nets', ())))
-    why = '' if nets else 'no open net left'
+    why, way = '' if nets else 'no open net left', []
     if nets:
         way = ch.ways_from(board, nets, [], finest_sizes(a))['way']
         why = '' if way else 'no net left open has a way on the board as it lies now'
@@ -1397,6 +1397,7 @@ def ask_again(ch, a, board, grade):
     kept = bool(got) and got['open'] < grade['open'] and got['drc'] <= grade['drc']
     ch.end_step(**({'result': (f"{grade['open']} -> {got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it') + (': kept' if kept else ': not kept'),
                     'grade': got, 'kept': kept} if out else {}))
+    ch.in_vain = frozenset(way) & {*((got if kept else grade)['open_nets'])}
     return (out, got) if kept else (board, grade)
 
 
@@ -1466,17 +1467,26 @@ def join_by_kicad(ch, a, board, grade):
     and a net can be whole there and open in KiCad: a thermal pad's ring cuts the pour in two, two pours of one rank lie over
     one another, a neck is a hair too thin. The nets KiCad's own check finds unconnected go through route.py once more, alone and
     with nothing ripped; it asks KiCad for their links and lays them.
-    THOSE THE ROUTE PASSES LEFT OPEN AS WELL: the steps after them pull tracks straight and draw lines out, and a pin they had
-    no way to has one then. (A ground pin between two pairs had no place for its via till their lengths were matched, and nobody asked again.)
+    THOSE THE ROUTE PASSES LEFT OPEN AS WELL, where they have a way as the board lies now (Chain.ways_from, seconds to ask) and were not asked for with one before (ask_again): the steps
+    after that draw lines wide and lay patches, and a pin may have a way then that it had not. (All of them asked for once more, those that every pass had given up took two to ten
+    minutes: 78 such runs joined five nets.)
     Not those that no track can join as the board is drawn (`_as_drawn`): a pad on another net's, beside the board, on another board.
     With no KiCad the nets the grade names, by the grade. (the board to ship, its grade, what KiCad finds unconnected on it
     {net: links}, None where there is no KiCad): with them joined, or BOARD as it was where the step failed, KiCad finds no fewer or
     the board grades worse"""
     ch.end_step()
     links = ch.kicad_links(board)
-    nets = sorted(set(links if links is not None else grade['open_nets'] if grade else ()) - set(_as_drawn(grade).get('nets', ())))
+    left = set(grade['open_nets'] if grade else ())
+    nets = sorted(set(links if links is not None else left) - set(_as_drawn(grade).get('nets', ())))
+    given_up = [n for n in nets if n in left]
+    if given_up:
+        way = ch.ways_from(board, given_up, [], finest_sizes(a))['way']
+        nets = [n for n in nets if n not in left or n in way and n not in ch.in_vain]
     if not nets:
-        _no_links(ch, links)
+        if given_up:
+            _not_run(ch, 'kicad_links', 'no net left open has a way on the board as it lies now' + ' but those asked for before' * bool(way))
+        else:
+            _no_links(ch, links)
         return board, grade, links
     ch.cur = board
     names, wide = [_glob(n) for n in nets], [n for n in nets if n in (a.get('power_nets') or ())]
@@ -2478,6 +2488,7 @@ class ChainEvents:
     buses = None                    # what makes the second chain, with the bus step (--bus-step-too, WithTheBuses), in the first one
     held = None                     # a step whose ending waits on its grade
     ended = False                   # whether the last step was a route pass that ended by its own plan (Chain.run's FEWER)
+    in_vain = frozenset()           # the nets that had a way when ask_again asked for them, and were not joined
     finer_follows, left_to_finer = None, 0      # the route pass that one at finer sizes follows, and how many nets the plan of the last step left to it (PLAN_LEAVES)
 
     @property
