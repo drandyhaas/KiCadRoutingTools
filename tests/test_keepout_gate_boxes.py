@@ -6,6 +6,9 @@ the item's box meets: a row of edge fingers alone is hundreds of them, and a run
 boards of rule areas and net-filtered keep-outs (some with a clearance, one that bans a whole layer) it gives the reason that
 asking every keep-out gives.
 
+A large pad has tens of thousands of cells a track may end in. Asked about all of them at once (`track_ends_refused`) the
+gate refuses those that it refuses one by one, and it makes each rule area's region once, however often it is asked (#2345).
+
     python3 tests/test_keepout_gate_boxes.py
 """
 import os
@@ -17,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from synth import make_net, make_pcb, make_seg, make_via            # noqa: E402
 from kicad_parser import BoardInfo                                  # noqa: E402
+import check_drc                                                    # noqa: E402
 from check_drc import copper_keepout_gate, keepout_refusal          # noqa: E402
 from net_keepouts import audit_items                                # noqa: E402
 
@@ -62,5 +66,50 @@ for case in range(80):
         got = gate(segs, vias)
         asked, refused, differ = asked + 1, refused + bool(want), differ + (got != want)
 print(f'{asked} asked, {refused} refused, {differ} answers that differ')
-print('PASS' if not differ and refused > 200 else 'FAIL')
-sys.exit(0 if not differ and refused > 200 else 1)
+good = not differ and refused > 200
+
+made, real = [], check_drc._keepout_region
+check_drc._keepout_region = lambda ko: made.append(id(ko)) or real(ko)
+ends = shut = other = by_net = 0
+for case in range(60):
+    def some(name, most, **kw):
+        """areas over the 3 x 3 mm that are asked about: some with a hole, some off the layer, some that bind one net"""
+        out = []
+        for i in range(rng.randrange(0, most)):
+            x, y, r = rng.uniform(0, 3), rng.uniform(0, 3), rng.uniform(.1, .8)
+            ring = [(x + r, y), (x, y + r), (x - r, y), (x, y - r)]
+            hole = [[(x + (a - x) / 2, y + (b - y) / 2) for a, b in ring]] if rng.random() < .4 else []
+            out.append(dict(area(name=f'{name}{i}', polygon=ring, holes=hole, tracks_allowed=rng.random() < .1,
+                                 layers={rng.choice(('F.Cu', 'F.Cu', 'B.Cu', '*.Cu'))}), **kw))
+        return out
+
+    netko = some('k', 5, nets=['A'], clearance=rng.choice((0, .2)))
+    if case % 10 == 0:
+        netko.append(dict(layer_ban=True, layers={'B.Cu'}, name='the layer', nets=['B'], tracks_allowed=False))
+    pcb = make_pcb(nets={1: make_net(1, 'A'), 2: make_net(2, 'B')},
+                   board_info=BoardInfo(layers={0: 'F.Cu', 31: 'B.Cu'}, copper_layers=['F.Cu', 'B.Cu'], board_bounds=(0, 0, 3, 3)))
+    pcb.board_info.keepouts = some('p', 5) + some('f', 3, finger_band=rng.choice(('column', 'tail')), nets=['B'])
+    gate = copper_keepout_gate(pcb, netko)
+    if gate is None:
+        continue
+    # (half the width is a whole number of steps, so that discs touch an edge here and there)
+    xs, ys = zip(*((a * .1, b * .1) for a in range(31) for b in range(31)))
+    made.clear()
+    got = {}
+    for layer in ('F.Cu', 'B.Cu'):
+        for net in (1, 2):
+            one = [bool(gate([make_seg(x, y, x, y, layer=layer, net_id=net, width=.2)])) for x, y in zip(xs, ys)]
+            got[layer, net] = gate.track_ends_refused(layer, xs, ys, .2, net).tolist()
+            ends, shut = ends + len(one), shut + sum(one)
+            other += sum(a != b for a, b in zip(one, got[layer, net]))
+    by_net += got['F.Cu', 1] != got['F.Cu', 2]
+    if len(made) != len(set(made)):
+        other += 1
+        print(f'case {case}: a region was made {len(made)} times for {len(set(made))} areas')
+check_drc._keepout_region = real
+print(f'{ends} track ends asked at once, {shut} refused, {other} answers that differ from one by one; '
+      f'{by_net} boards where the net matters')
+good = good and not other and ends // 20 < shut < ends and by_net > 5
+
+print('PASS' if good else 'FAIL')
+sys.exit(0 if good else 1)

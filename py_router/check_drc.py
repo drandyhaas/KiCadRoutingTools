@@ -7008,7 +7008,7 @@ def _keepout_region(ko):
 
 
 def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
-                   segments=None, vias=None, areas=None):
+                   segments=None, vias=None, areas=None, region_of=_keepout_region):
     """Copper inside a keep-out RULE AREA (`(zone ... (keepout ...))`).
 
     For every area in `pcb_data.board_info.keepouts` (board-level and
@@ -7027,7 +7027,8 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
     `segments` / `vias` grade those items instead of the board's -- copper a
     generator is about to lay (`keepout_refusal`). `areas` grades those
     regions, in the same form, instead of the board's rule areas (the
-    contact fingers, `contact_finger_areas`).
+    contact fingers, `contact_finger_areas`). `region_of` gives an area's
+    region: a caller that asks again and again keeps them.
 
     One row per (item, area): `type` 'keepout', `item` 'track'/'via',
     `area` (the area's name, '' when it has none), `area_in_footprint`,
@@ -7078,7 +7079,7 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
         vr = np.array([v.size for v in vias], dtype=np.float64) / 2.0
     rows = []
     for ko in kos:
-        region = _keepout_region(ko)
+        region = region_of(ko)
         if region is None:
             continue
         boundary = region.boundary
@@ -7159,17 +7160,19 @@ def keepout_census(pcb_data, routing_layers, tol=FP_EPS_MM, net_ids=None,
     return rows
 
 
-def keepout_refusal(pcb_data, segments=(), vias=()):
+def keepout_refusal(pcb_data, segments=(), vias=(), areas=None, region_of=_keepout_region):
     """Why these not-yet-laid items may not be laid ('' when they may): the
     first one whose copper reaches into a keep-out rule area forbidding it,
     measured by `keepout_census` -- so a generator refuses exactly what this
-    checker would report. Free on a board with no forbidding area."""
+    checker would report. Free on a board with no forbidding area. `areas` and
+    `region_of` as `keepout_census` takes them."""
     bi = getattr(pcb_data, 'board_info', None)
     if not getattr(bi, 'keepouts', None):
         return ''
     rows = keepout_census(pcb_data,
                           list(getattr(bi, 'copper_layers', None) or ()),
-                          segments=list(segments), vias=list(vias))
+                          segments=list(segments), vias=list(vias),
+                          areas=areas, region_of=region_of)
     if not rows:
         return ''
     r = rows[0]
@@ -7232,6 +7235,14 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
     # keep-outs. A few are sooner looked at one by one.
     plain_boxes, net_boxes = (np.array(b, dtype=float) if len(b) > 24 else b
                               for b in (plain_boxes, net_boxes))
+    # A rule area's region, made when it is first asked for and kept: with a
+    # large pad beside one, making it again was most of each question.
+    _regions = {}
+
+    def region_of(ko):
+        if id(ko) not in _regions:          # (`plain` holds them all)
+            _regions[id(ko)] = _keepout_region(ko)
+        return _regions[id(ko)]
 
     def refuses(segments=(), vias=()):
         segs = [s for s in segments if not getattr(s, 'graphic', False)]
@@ -7256,8 +7267,9 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
                         & (boxes[:, 3] >= b0) & (boxes[:, 1] <= b1))
             return np.flatnonzero(hit).tolist()
 
-        if touched(plain_boxes):
-            why = keepout_refusal(read, segs, vias)
+        by = [plain[i] for i in touched(plain_boxes)]
+        if by:
+            why = keepout_refusal(read, segs, vias, by, region_of)
             if why:
                 return why
         near = [netko[i] for i in touched(net_boxes)]
@@ -7285,7 +7297,7 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
         if regions is None:
             routing = list(getattr(bi, 'copper_layers', None) or ())
             regions = _ban[layer] = [
-                r for r in (_keepout_region(ko) for ko in plain
+                r for r in (region_of(ko) for ko in plain
                             if not ko.get('tracks_allowed', True)
                             and ko.get('finger_band') not in ('column', 'tail')
                             and layer in _keepout_area_layers(ko, routing))
@@ -7299,7 +7311,49 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
                 hit |= shapely.intersects_xy(r, xs, ys)
         return hit
 
+    def track_ends_refused(layer, xs, ys, width, net_id):
+        """Per point: whether `refuses` turns down the disc that a track of
+        `net_id`, `width` wide, puts there on `layer`. All the points are
+        asked about at once: a large pad has tens of thousands of cells."""
+        import shapely
+        xs = np.asarray(xs, dtype=np.float64)
+        ys = np.asarray(ys, dtype=np.float64)
+        out = np.zeros(xs.shape, dtype=bool)
+        hw = width / 2.0
+
+        def among(box):
+            x0, y0, x1, y1 = box
+            return np.flatnonzero(~out & (xs - hw <= x1) & (xs + hw >= x0)
+                                  & (ys - hw <= y1) & (ys + hw >= y0))
+
+        net = getattr((read.nets or {}).get(net_id), 'name', f'net_{net_id}')
+        routing = list(getattr(bi, 'copper_layers', None) or ())
+        for ko, box in zip(plain, plain_boxes):
+            # (the areas that count, and the test, are `keepout_census`'s)
+            if (ko.get('tracks_allowed', True)
+                    or layer not in _keepout_area_layers(ko, routing)
+                    or (ko.get('finger_band') in ('column', 'tail')
+                        and net not in (ko.get('nets') or ()))):
+                continue
+            at = among(box)
+            region = region_of(ko) if len(at) else None
+            if region is not None:
+                d = shapely.distance(region, shapely.points(xs[at], ys[at]))
+                out[at] = (d <= 0.0) | (hw - d > FP_EPS_MM)
+        near = [(ko, at) for ko, at in zip(netko, map(among, net_boxes)) if len(at)]
+        if near:
+            from net_keepouts import audit_items
+            for ko, at in near:
+                ends = [types.SimpleNamespace(start_x=x, start_y=y, end_x=x, end_y=y, width=width,
+                                              layer=layer, net_id=net_id, i=i)
+                        for i, x, y in zip(at.tolist(), xs[at].tolist(), ys[at].tolist())
+                        if not out[i]]
+                for _ko, _kind, end in audit_items(read, ends, (), [ko]):
+                    out[end.i] = True
+        return out
+
     refuses.track_banned_at = track_banned_at
+    refuses.track_ends_refused = track_ends_refused
     return refuses
 
 
