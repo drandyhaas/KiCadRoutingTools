@@ -1285,7 +1285,10 @@ alone on its array a group of one:
    `tests/test_622_merge_moved_vias.py`). One between a bus's net and
    another net gives the other net back (`give_back`): the copper the step laid it is taken off the
    merged board, and the net is left to the rest of the chain -- another
-   net's copper the step may take up, a bus net's never. ONE BETWEEN TWO
+   net's copper the step may take up, a bus net's never. ONE OF NO BUS'S NET,
+   a ball's via the shared field laid too near the board's edge or the legs of
+   a pair it laid too near one another, gives those nets back the same way.
+   ONE BETWEEN TWO
    BUSES' NETS gives back the net of the bus LATER in the standing order --
    the bus that planned round the other and laid after it, so the one that
    met copper it should have gone round: its copper taken off the same way,

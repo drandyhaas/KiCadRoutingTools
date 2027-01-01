@@ -386,7 +386,7 @@ def stand_clear(out, path, log=print):
 def conflicts(out, bus_of, path, log=print):
     """The merged board's DRC (check_drc at its project's floor) read for violations between two buses' nets, or a
     bus's and another net's, written to `path` [{type, net1, bus1, net2, bus2, layer, at}]; their number, or None when
-    the check gave nothing to read"""
+    the check gave nothing to read. With them there, not counted, those of NO BUS'S NET (`bus1` and `bus2` None): what the shared field laid a ball or a pad beside the buses"""
     from coherent_nets import net_keys
     from kicad_parser import parse_kicad_pcb
     jp = path[:-len('.json')] + '.drc.json'
@@ -412,21 +412,26 @@ def conflicts(out, bus_of, path, log=print):
         if l_:
             return [round((l_[0] + l_[2]) / 2, 3), round((l_[1] + l_[3]) / 2, 3)] if len(l_) == 4 else list(l_[:2])
         return None
-    conf = []
+    conf, others = [], []
     for it in items:
         n1, n2 = sk(it.get('net1')), sk(it.get('net2'))
         b1, b2 = bus_of.get(n1), bus_of.get(n2)
         # (two NETS: a bus net against no net -- the board's edge, a hole -- is its own run's violation, which no
         # merge makes and nothing here settles; counted between buses, it failed the step with nothing to give back)
+        row = {'type': it['type'], 'net1': n1, 'bus1': b1, 'net2': n2, 'bus2': b2, 'layer': it.get('layer'), 'at': at(it)}
         if n1 and n2 and '<no net>' not in (n1, n2) and (b1 or b2) and b1 != b2:
-            conf.append({'type': it['type'], 'net1': n1, 'bus1': b1, 'net2': n2, 'bus2': b2, 'layer': it.get('layer'),
-                         'at': at(it)})
+            conf.append(row)
+        elif not (b1 or b2) and {n1, n2} - {'', '<no net>'} and it['type'] not in wr.LENGTH_ROWS:
+            others.append(row)
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump(conf, f, indent=1)
+        json.dump(conf + others, f, indent=1)
     pairs = collections.Counter(tuple(sorted((x['net1'], x['net2']))) for x in conf)
     log(f'  the merged board: {len(items)} DRC violation(s), {len(conf)} between buses'
         + (': ' + ', '.join(f'{a}/{b}' for a, b in sorted(pairs))[:600] if conf else ''))
     return len(conf)
+
+
+NEAR_THERE = 0.5            # (mm from where the check names a violation: copper of its net that near is what made it)
 
 
 def give_back(out, board, path, log=print, order=()):
@@ -443,7 +448,9 @@ def give_back(out, board, path, log=print, order=()):
     -- a meeting at one via is answered there, not by laying every bus of the group again a rung down. A bus a lane's
     repair re-escaped into another bus's track that had been laid since met it at one via: the whole group was laid
     again at the advanced tier's sizes; given back, route.py joined that net on the group's board in 33 s. Two buses
-    not in `order` stay as they are, named. Returns the nets given back"""
+    not in `order` stay as they are, named.
+    ONE OF NO BUS'S NET, by itself or with another such -- a ball's or a pad's way that the shared field laid, too near the board's edge, or one leg of a pair too near the other --: each whose copper
+    the step laid there. Left where it was, one such via, or two legs of a pair 0.01 mm too near, had a group of 128 lanes laid again and then given up. Returns the nets given back"""
     import make_bench as mb
     from coherent_nets import net_keys
     from kicad_parser import parse_kicad_pcb
@@ -458,7 +465,8 @@ def give_back(out, board, path, log=print, order=()):
                     if c_['bus1'] and c_['bus2'] and c_['bus1'] != c_['bus2']
                     and c_['bus1'] in rank and c_['bus2'] in rank and c_['net1'] and c_['net2']})
     give = sorted(set(give) | set(later))
-    if not give:
+    alone = [c_ for c_ in conf if not c_['bus1'] and not c_['bus2'] and c_['at']]
+    if not give and not alone:
         return []
     with contextlib.redirect_stdout(io.StringIO()):
         po, pi = parse_kicad_pcb(out), parse_kicad_pcb(board)
@@ -466,22 +474,30 @@ def give_back(out, board, path, log=print, order=()):
     # one drop that met a lane, every drop of the plane went -- as the step's own grade never puts a zone's net back;
     # its conflict stays named for the rest of the chain)
     keys_ = net_keys(po)
+    r3 = lambda p_: (round(p_[0], 3), round(p_[1], 3))   # noqa: E731
+    its = lambda o_: {r3((o_.x, o_.y)), 'via'} if hasattr(o_, 'drill') else {r3((o_.start_x, o_.start_y)), r3((o_.end_x, o_.end_y)), o_.layer}      # noqa: E731
+
+    def on(pcb, names=None):
+        """{what each track and via of `pcb` is known by: its net}, those of the nets `names` (full) alone"""
+        return {frozenset(its(o_)): pcb.nets[o_.net_id].name for o_ in (*pcb.segments, *pcb.vias)
+                if o_.net_id in pcb.nets and (names is None or pcb.nets[o_.net_id].name in names)}
+    if alone:
+        from geometry_utils import point_to_segment_distance
+        had = set(on(pi))
+        new = [(keys_.get(n_, n_), o_) for o_ in (*po.segments, *po.vias) if o_.net_id in po.nets and frozenset(its(o_)) not in had for n_ in (po.nets[o_.net_id].name,)]
+        near = lambda o_, x, y: (math.hypot(o_.x - x, o_.y - y) if hasattr(o_, 'drill') else point_to_segment_distance(x, y, o_.start_x, o_.start_y, o_.end_x, o_.end_y)) < NEAR_THERE   # noqa: E731
+        give = sorted({*give, *(n_ for c_ in alone for n_ in (c_['net1'], c_['net2']) if n_ and any(k_ == n_ and near(o_, *c_['at']) for k_, o_ in new))})
     zone_ = {keys_.get(po.nets[z_.net_id].name, po.nets[z_.net_id].name) for z_ in (po.zones or [])
              if z_.net_id in po.nets}
     kept_ = sorted(set(give) & zone_)
     give = [g_ for g_ in give if g_ not in zone_]
     if kept_:
-        log(f'  the merged board: {", ".join(kept_)} met a bus\'s net but pour(s) -- not given back, named')
+        log(f'  the merged board: {", ".join(kept_)} met another net but pour(s) -- not given back, named')
     if not give:
         return []
     full = {f_ for f_, s_ in keys_.items() if s_ in give}
     ids = {i_ for i_, n_ in po.nets.items() if n_.name in full}
-    r3 = lambda p_: (round(p_[0], 3), round(p_[1], 3))   # noqa: E731
-    came = {frozenset((r3((s_.start_x, s_.start_y)), r3((s_.end_x, s_.end_y)))) | {s_.layer} for s_ in pi.segments
-            if s_.net_id in pi.nets and pi.nets[s_.net_id].name in full}
-    came |= {frozenset({r3((v_.x, v_.y)), 'via'}) for v_ in pi.vias
-             if v_.net_id in pi.nets and pi.nets[v_.net_id].name in full}
-    gone = [0]
+    came, gone = set(on(pi, full)), [0]
 
     def laid_here(token):
         def f(block):
@@ -505,7 +521,7 @@ def give_back(out, board, path, log=print, order=()):
     log(f'  the merged board: {", ".join(give)} given back -- {gone[0]} piece(s) of copper the step laid them taken off, '
         + (f'{", ".join(mine_)} of a later bus in the standing order, open for the group\'s router' if mine_ else '')
         + ('; ' if mine_ and len(mine_) < len(give) else '')
-        + (f'theirs to route in the rest of the chain (each met a bus\'s net there)' if len(mine_) < len(give) else ''))
+        + (f'theirs to route in the rest of the chain (each met another net there, or the board\'s edge)' if len(mine_) < len(give) else ''))
     return give
 
 
@@ -912,7 +928,7 @@ def route_on_field(board, field, out, buses, k=None, inproc=False, log=print, js
         n_conf = conflicts(out, bus_of, os.path.join(work, 'conflicts.json'), log=log)
         if n_conf and stand_clear(out, os.path.join(work, 'conflicts.json'), log=log):
             n_conf = conflicts(out, bus_of, os.path.join(work, 'conflicts.json'), log=log)
-        if n_conf:
+        if n_conf is not None:
             # (a bus's net meeting another net there: the other net given back, for the chain -- give_back)
             given = give_back(out, board, os.path.join(work, 'conflicts.json'), log=log, order=ordr)
             if given:

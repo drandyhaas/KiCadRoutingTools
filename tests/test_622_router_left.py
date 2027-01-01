@@ -14,7 +14,9 @@ narrowing that net alone where it must. A pair's lane is not: route.py lays a ne
 4. ...not a lay with nothing open, nor no lay at all;
 5. TWO BUSES' NETS MEETING on the merged board: the net of the bus LATER in the standing order is given back -- the
    copper the step laid it taken off, the earlier bus's net and every other net's as they were (negotiated_buses.
-   give_back); with no standing order given, neither (named, as before).
+   give_back); with no standing order given, neither (named, as before);
+6. a violation of no bus's net, one by itself at the board's edge or two with one another: each net whose copper the step laid there is given back, none for what the
+   board came with; and the merged board's check names them beside the buses' meetings and does not count them (conflicts).
 """
 import contextlib
 import io
@@ -103,6 +105,30 @@ with tempfile.TemporaryDirectory() as td:
         left3 = nets_on(o3)
     check('5. ...no standing order given: neither, both named as before', g3 == [] and left3 == ['INT1', 'INT2'],
           (g3, left3))
+
+    # 6. a violation of no bus's net
+    def alone(name, net2, at):
+        json.dump([{'type': 'segment-board-edge', 'net1': 'INT1', 'bus1': None, 'net2': net2, 'bus2': None, 'layer': 'B.Cu', 'at': at}], open(cj, 'w'))
+        o_ = merged(name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return nb.give_back(o_, board, cj, log=lambda *a: None, order=['A', 'B']), nets_on(o_)
+    got = alone('o4.kicad_pcb', '', [2.1, 2.0]), alone('o5.kicad_pcb', 'INT2', [3, 1.97]), alone('o6.kicad_pcb', 'INT2', [20, 20])
+    check('6. one net at the board\'s edge: given back; two nets too near one another: both; where the step laid nothing: none',
+          got == ((['INT1'], ['INT2']), (['INT1', 'INT2'], []), ([], ['INT1', 'INT2'])), got)
+    o7, run = merged('o7.kicad_pcb'), nb.subprocess.run
+
+    def checked(argv, **_kw):
+        json.dump({'items': [dict(type='via-board-edge', net1='INT1', via_loc=[2, 2]), dict(type='segment-segment', net1='INT2', net2='INT1', closest_pt1=[3, 2]),
+                             dict(type='segment-segment', net1='LANE', net2='INT1', closest_pt1=[3, 2]), dict(type='segment-hole', net1='LANE', net2='<no net>', closest_pt1=[1, 1]),
+                             dict(type='skew-out-of-range', net1='INT1', net2='INT2')]}, open(argv[argv.index('--json') + 1], 'w'))
+    try:
+        nb.subprocess.run = checked
+        n_ = nb.conflicts(o7, {'LANE': 'A'}, cj, log=lambda *a: None)
+    finally:
+        nb.subprocess.run = run
+    rows = [(r_['net1'], r_['bus1'], r_['net2'], r_['bus2']) for r_ in json.load(open(cj))]
+    check('6. ...the merged board\'s check: the bus\'s meeting counted, those of no bus\'s net named after it, a lane\'s own and a length\'s not',
+          n_ == 1 and rows == [('LANE', 'A', 'INT1', None), ('INT1', None, '', None), ('INT2', None, 'INT1', None)], (n_, rows))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
