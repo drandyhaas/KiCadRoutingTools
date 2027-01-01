@@ -3358,7 +3358,7 @@ def _probe_route_with_frontier_once(
             obstacles, src, tgt, _dyn_base, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
             collinear_vias=env_knobs.COLLINEAR_VIAS, **_dyn_kw)
 
-    if getattr(config, 'path_only', False) and not _ver and not env_knobs.COLLINEAR_VIAS:
+    if not _ver and not env_knobs.COLLINEAR_VIAS:
         # Whether there is a way at all is asked of the map before a whole
         # search looks for one: where there is none it would go through all the
         # ground it can reach before it said so, or end at its budget.
@@ -3367,17 +3367,24 @@ def _probe_route_with_frontier_once(
                                                   config.get_layer_costs(), track_margin, _vrung)
         if not joined:
             _diag(f"{print_prefix}No way: the ground of the two sides is apart ({here} and {there} cells)")
-            if getattr(config, 'closed_by', False) and min(here, there) < _dyn_base:
-                # (all that closes the side with less ground: its search goes through it, and ends)
+            only_path = getattr(config, 'path_only', False)
+            if not only_path or getattr(config, 'closed_by', False) and min(here, there) < _dyn_base:
+                # (all that closes the side with less ground: its search goes through it, and ends. What the
+                # other's would meet, going through the rest of the board, is in nobody's way, and a net that
+                # has to be taken up is read from the side that ends first: the other one's steps count as more)
                 ends = forward_sources, forward_targets
                 _none, its_iters, its_blocked = _full(*(ends if here <= there else ends[::-1]))
                 total_iterations += its_iters
+                if min(here, there) < _dyn_base:
+                    its_blocked = Rim(its_blocked)
                 if here <= there:
                     first_total_iters += its_iters
-                    forward_blocked = Rim(its_blocked)
+                    forward_blocked = its_blocked
+                    second_total_iters = second_total_iters if only_path else max(second_total_iters, first_total_iters + 1)
                 else:
                     second_total_iters += its_iters
-                    backward_blocked = Rim(its_blocked)
+                    backward_blocked = its_blocked
+                    first_total_iters = first_total_iters if only_path else max(first_total_iters, second_total_iters + 1)
             fwd_iters, bwd_iters = get_fwd_bwd_iters()
             return None, total_iterations, forward_blocked, backward_blocked, False, fwd_iters, bwd_iters
 

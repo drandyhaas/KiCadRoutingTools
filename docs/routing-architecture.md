@@ -486,6 +486,9 @@ if path is None:
     # A direction whose probe ran out of cells before its budget is stuck:
     # its endpoint is walled in, so the full search is skipped.
     if path is None and both probes used their whole budget:
+        # Asked of the map, without a search (open_ground.between): is the
+        # ground of the two ends one? Where it is not, the end with less of
+        # it is searched until it runs out, for what closes it.
         path = full search forward, then backward
 ```
 

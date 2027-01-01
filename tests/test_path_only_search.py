@@ -8,7 +8,8 @@ gives the same answer as the two whole searches it stands for.
 Grid level (single_ended_routing._probe_route_with_frontier_once, both direction probes run to their budget):
 
 1. the target in a walled room, the source outside, and the other way round: no route either way, said after the two probes
-   alone, where the old order spent a whole budget from the open side first;
+   alone; a search whose frontier is read goes through the walled side's ground to its end, whichever side that is, hands
+   over what closes it, and counts that side as the one that ended first -- where it spent a whole budget from the open side;
 2. control, the room with a door: both find the same path;
 3. a wide track whose source seed cannot be entered (a foreign cell inside its own disc; its only move out is a via): the
    search from the target cannot reach that seed, yet the source reaches the target. Both find the same path.
@@ -89,9 +90,13 @@ def grid_checks():
     probes = 2 * config(True).max_probe_iterations
     for what, a, b in (('target', src, tgt), ('source', tgt, src)):
         new, old = probe(obs, a, b, True), probe(obs, a, b, False)
-        check(f'1. walled-in {what}: no route in either order', new[0] is None and old[0] is None, f'path only {new[0] is not None}, old order {old[0] is not None}')
+        check(f'1. walled-in {what}: no route, its frontier read or not', new[0] is None and old[0] is None, f'path only {new[0] is not None}, read {old[0] is not None}')
         check('1. ...said after the two probes', new[1] == probes, f'{new[1]} iterations')
-        check('1. ...where the old order spent a whole budget', old[1] >= BUDGET, f'{old[1]} iterations')
+        walled, open_ = (old[3], old[2]) if what == 'target' else (old[2], old[3])
+        its, other = (old[6], old[5]) if what == 'target' else (old[5], old[6])
+        check("1. ...its frontier read: the walled side's ground alone, to its end", probes < old[1] < BUDGET and isinstance(walled, ser.Rim) and not isinstance(open_, ser.Rim)
+              and {(x, y) for x, y, _l in walled} <= {(x, y) for x in range(48, 73) for y in range(-12, 13) if x in (48, 72) or y in (-12, 12)}, f'{old[1]} iterations, {len(walled)} cells')
+        check('1. ...and that side ended first', 0 < its < other, (its, other))
 
     # 2. control: the same room with a door on layer 0, on the far side
     obs = GridObstacleMap(2)

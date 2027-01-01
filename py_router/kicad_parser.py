@@ -8214,9 +8214,9 @@ def _iter_zone_spans(content: str):
         if zone_end <= body_start:
             continue
         body = content[body_start:zone_end]
-        if in_footprint and '(transform' in content:
+        if in_footprint:
             if own_frame is None:
-                own_frame = _own_frame_footprints(content)
+                own_frame = _own_frame_footprints(content) if '(transform' in content else ()
             pose = next((p for s0, e0, p in own_frame if s0 <= open_idx < e0), None)
             if pose is not None:
                 body = _zone_outline_to_board(body, pose)
