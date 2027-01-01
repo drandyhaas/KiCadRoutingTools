@@ -1240,6 +1240,18 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # a width, a stored 0 put every pair at the fab floor.
         return class_diff_pair_geometry(_c, _classes.get('Default'))
 
+    def _pair_rule_width(_pair, _pn, w, announce=True):
+        """The width `w` of a pair inside the window of the track_width rules that bind it, as its gap is. Where the rules differ by
+        layer the pair has a geometry with layers, or the call has widths by layer."""
+        _rules = getattr(config, 'rules', None)
+        if _rules is None or layer_widths:
+            return w
+        _ws = {_rules.clamp_track_width(_n, _l, w, diff_pair=_pn) for _n in (_pair.p_net_id, _pair.n_net_id) for _l in _routable_layers}
+        _to = max(_ws) if max(_ws) > w + 1e-9 else min(_ws)
+        if announce and abs(_to - w) > 1e-9:
+            print(f"  {_pn}: track width {w:.4g} mm {'raised' if _to > w else 'lowered'} to {_to:.4g} mm by the board's track_width rules.")
+        return _to
+
     # #1843: {P net id: the tightened rule area value a pair that has to
     # pass the area is built at} (`area_clearance.pair_gap_plan`)
     _area_gap_raise = {}
@@ -2447,7 +2459,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 # not override it (#610: from_class now purely means "the flag
                 # was omitted", the impedance guard lives here).
                 _w = _cw if diff_pair_width_from_class and impedance is None else None
-                _ew = max(_w if _w is not None else config.track_width, _wfloor)
+                _ew = _pair_rule_width(_pair, _pn, max(_w if _w is not None else config.track_width, _wfloor))     # (a rule binds last)
                 # a rule area's track_width minimum the pair has to pass (#1843)
                 _ew = max(_ew, _area_width_raise.get(_pair.p_net_id, 0.0))
                 # the gap the --impedance solve above was synced to (#1630)
@@ -2586,7 +2598,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             for _pn, _pair in diff_pair_ids_to_route:
                 if _pair.p_net_name in _asked and _pair.p_net_id not in _own_geom:
                     _w = max(config.rule_width_bounds(n, l, _asked[_pair.p_net_name]) for n in (_pair.p_net_id, _pair.n_net_id) for l in layers)
-                    _geom = PairGeometry(round(max(_w, _pair_geometry_inputs()['wfloor'], _area_width_raise.get(_pair.p_net_id, 0.0)), 4), round(_pair_build_gap(
+                    _w = _pair_rule_width(_pair, _pn, max(_w, _pair_geometry_inputs()['wfloor']), announce=False)
+                    _geom = PairGeometry(round(max(_w, _area_width_raise.get(_pair.p_net_id, 0.0)), 4), round(_pair_build_gap(
                         _pair, _pn, config.diff_pair_gap, config.clearance, announce=False, of_class=True), 4))
                     if _geom != pair_diff_geom.get(_pair.p_net_id, _global_geom):
                         _class_geom[_pair.p_net_id] = _geom
