@@ -210,6 +210,9 @@ class _Stamps:
                     obstacles.add_blocked_vias_batch(cells_of(rows))
                 elif layer_idx == self.PLACES:
                     obstacles.add_blocked_via_spans_batch(np.ascontiguousarray(rows))
+                elif not hasattr(obstacles, 'add_blocked_cell_spans_batch'):
+                    cells = cells_of(rows)
+                    obstacles.add_blocked_cells_batch(np.column_stack([cells, np.full(len(cells), layer_idx, dtype=np.int32)]))
                 else:
                     obstacles.add_blocked_cell_spans_batch(np.ascontiguousarray(
                         np.column_stack([rows, np.full(len(rows), layer_idx, dtype=np.int32)])))
@@ -2573,13 +2576,18 @@ def add_board_edge_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                                              layer_exempt=layer_exempt,
                                              layer_idxs=_idxs, stamp_vias=_gi == 0)
 
+    # (Within the bounds and the band's margin round them alone, as the outline's own cells are: past the bounds of a window there is no copper on the map either, and no
+    # search goes there. The opening between the halves of a split keyboard is 26 million cells on the rescues' finest grid, in maps of ten millimetres)
+    _past = (max(track_expand, via_expand) + 5) * coord.grid_step
+    within = gmin_x * coord.grid_step - _past, gmin_y * coord.grid_step - _past, gmax_x * coord.grid_step + _past, gmax_y * coord.grid_step + _past
+
     # Block areas inside board cutouts (e.g., connector/switch openings)
     board_cutouts = pcb_data.board_info.board_cutouts
     if board_cutouts:
         for cutout in board_cutouts:
             if len(cutout) >= 3:
                 _add_cutout_obstacles(obstacles, cutout, coord, track_groups,
-                                      via_edge_clearance)
+                                      via_edge_clearance, within)
 
     # Milled inner contours (#505): Edge.Cuts boundaries that are neither holes
     # nor outer rings -- a pad-containing inner outline reclassified by
@@ -2589,7 +2597,7 @@ def add_board_edge_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
     for contour in (getattr(pcb_data.board_info, 'board_edge_contours', None) or []):
         if len(contour) >= 3:
             _add_edge_contour_obstacles(obstacles, contour, coord, track_groups,
-                                        via_edge_clearance)
+                                        via_edge_clearance, within)
 
 
 def track_edge_point_test(pcb_data: PCBData, config: GridRouteConfig,
@@ -2715,55 +2723,77 @@ def _edge_band_pad_layer_exemption(pcb_data, coord: GridCoord, edge_clearance: f
 _EDGE_BAND_CELLS = 2_000_000
 
 
-def _rasterize_polygon_banded(poly_points, coord: GridCoord, margin: float,
-                              clip_bounds=None, band_cells: int = _EDGE_BAND_CELLS):
-    """Row-banded generator variant of :func:`_rasterize_polygon` (#423).
+def _ring_columns(ring, step: float, reach: float, inside: bool) -> np.ndarray:
+    """The columns of cells (edge_ring_columns) that a closed RING closes on a grid of STEP mm: those whose centre is nearer to it than REACH, and with INSIDE
+    those within it.
 
-    Yields the same ``(gx_flat, gy_flat, inside, edge_dist)`` tuples, but one
-    horizontal row-band at a time, so a whole-board-scale polygon never
-    materialises tens of millions of cells of numpy temporaries at once. crkbd
-    carries a 214x97 mm board-region cutout that rasterized to ~33 M cells
-    (~1.2 GB) at grid_step 0.025 -- the dominant build peak after the edge pass.
-    Byte-identical: the bands partition the bbox rows so every cell appears in
-    exactly one band, with the same per-cell inside/edge_dist as the unbanded
-    kernel. Yields nothing for a degenerate polygon or an empty/clipped bbox.
-    """
-    if len(poly_points) < 3:
-        return
-    poly = np.array(poly_points, dtype=np.float64)
-    x1 = poly[:, 0]
-    y1 = poly[:, 1]
-    x2 = np.roll(poly[:, 0], -1)
-    y2 = np.roll(poly[:, 1], -1)
-    cmin_x, cmax_x = poly[:, 0].min() - margin, poly[:, 0].max() + margin
-    cmin_y, cmax_y = poly[:, 1].min() - margin, poly[:, 1].max() + margin
-    if clip_bounds is not None:
-        cmin_x = max(cmin_x, clip_bounds[0]); cmin_y = max(cmin_y, clip_bounds[1])
-        cmax_x = min(cmax_x, clip_bounds[2]); cmax_y = min(cmax_y, clip_bounds[3])
-        if cmin_x > cmax_x or cmin_y > cmax_y:
-            return
-    gx_lo, gy_lo = coord.to_grid(cmin_x, cmin_y)
-    gx_hi, gy_hi = coord.to_grid(cmax_x, cmax_y)
-    gx_range = np.arange(gx_lo, gx_hi + 1, dtype=np.int32)
-    nx = int(gx_range.size)
-    if nx == 0 or gy_hi < gy_lo:
-        return
-    rows_per_band = max(1, band_cells // nx)
-    px_axis = gx_range.astype(np.float64) * coord.grid_step
-    for band_lo in range(gy_lo, gy_hi + 1, rows_per_band):
-        band_hi = min(band_lo + rows_per_band - 1, gy_hi)
-        gy_range = np.arange(band_lo, band_hi + 1, dtype=np.int32)
-        gx_grid, gy_grid = np.meshgrid(gx_range, gy_range)
-        gx_flat = gx_grid.ravel()
-        gy_flat = gy_grid.ravel()
-        # #546: scanline + threshold-banded kernels (see _rasterize_polygon);
-        # both consumers threshold edge_dist against clearances < margin.
-        py_axis = gy_range.astype(np.float64) * coord.grid_step
-        inside = _scanline_inside_rows(px_axis, py_axis, x1, y1, x2, y2).ravel()
-        edge_dist = _banded_edge_distance_rows(
-            px_axis, py_axis, x1, y1, x2, y2,
-            margin + coord.grid_step).ravel()
-        yield gx_flat, gy_flat, inside, edge_dist
+    Found column by column, not cell by cell: what is nearer to an EDGE than the reach is one piece of a column -- between the arcs round the edge's ends and the
+    line beside it -- and what is within the ring lies between the places where it crosses the column, two by two. The opening between the halves of a split
+    keyboard is a hundred million cells on the finest grid of the pad taps, and eight thousand columns. Whether a piece's last cell is in it, and the next one not, is asked
+    of the cell's own distance, as a test cell by cell has it (_banded_edge_distance_rows)."""
+    at = np.array(ring, dtype=np.float64).reshape(-1, 2)
+    if len(at) < 3:
+        return np.empty((0, 3), dtype=np.int32)
+    x1, y1 = at.T
+    x2, y2 = np.roll(at, -1, axis=0).T
+    near = reach - GRID_TIE_EPS
+
+    def columns(low, high):
+        """of each edge its columns from LOW mm to HIGH, one to spare at either end: (which edge, the column, its x)"""
+        first = np.floor(low / step).astype(np.int64)
+        n = np.ceil(high / step).astype(np.int64) - first + 1
+        of = np.repeat(np.arange(len(at)), n)
+        column = np.arange(len(of)) - np.repeat(np.cumsum(n) - n - first, n)
+        return of, column, column.astype(np.float64) * step
+
+    left, right, parts = np.minimum(x1, x2), np.maximum(x1, x2), []
+    if near > 0:
+        of, column, x = columns(left - near, right + near)
+        ax, ay, dx, dy = x1[of], y1[of], (x2 - x1)[of], (y2 - y1)[of]
+        long2 = dx * dx + dy * dy
+        point = long2 < 1e-10
+
+        def off(k, row):
+            """how far the cell of ROW in the columns K is off their edges"""
+            y = row.astype(np.float64) * step
+            with np.errstate(invalid='ignore', divide='ignore'):
+                t = np.where(point[k], 0.0, np.clip(((x[k] - ax[k]) * dx[k] + (y - ay[k]) * dy[k]) / long2[k], 0.0, 1.0))
+            return np.sqrt((x[k] - (ax[k] + t * dx[k])) ** 2 + (y - (ay[k] + t * dy[k])) ** 2)
+
+        # (the piece's two ends, by the arcs round the edge's ends and the line beside it)
+        low, high = np.full(len(x), np.inf), np.full(len(x), -np.inf)
+        for ex, ey in ((ax, ay), (ax + dx, ay + dy)):
+            arc = near * near - (x - ex) ** 2
+            arc = np.sqrt(np.where(arc > 0, arc, np.nan))
+            low, high = np.fmin(low, ey - arc), np.fmax(high, ey + arc)
+        to = near / np.sqrt(np.where(point, 1.0, long2))
+        for side in (1.0, -1.0):
+            bx, by = ax + side * to * dy, ay - side * to * dx
+            on = ~point & (np.minimum(bx, bx + dx) <= x) & (x <= np.maximum(bx, bx + dx))
+            y = by + np.where(on & (dx != 0), np.clip((x - bx) / np.where(dx == 0, 1.0, dx), 0.0, 1.0), 0.0) * dy
+            low, high = np.fmin(low, np.where(on, y, np.nan)), np.fmax(high, np.where(on, y, np.nan))
+        k = np.flatnonzero(low <= high)
+        low, high = np.ceil(low[k] / step).astype(np.int64), np.floor(high[k] / step).astype(np.int64)
+        for end, out in ((low, -1), (high, 1)):
+            more = np.flatnonzero(off(k, end + out) < near)
+            while len(more):
+                end[more] += out
+                more = more[off(k[more], end[more] + out) < near]
+            less = np.flatnonzero((low <= high) & (off(k, end) >= near))
+            while len(less):
+                end[less] -= out
+                less = less[(low[less] <= high[less]) & (off(k[less], end[less]) >= near)]
+        parts.append(np.column_stack([column[k], low, high])[low <= high])
+    if inside:
+        of, column, x = columns(left, right)
+        over = (x1[of] > x) != (x2[of] > x)
+        of, column, x = of[over], column[over], x[over]
+        y = (y2 - y1)[of] * (x - x1[of]) / (x2 - x1)[of] + y1[of]
+        order = np.lexsort((y, column))
+        column, y = column[order], y[order]
+        low, high = np.ceil(y[::2] / step).astype(np.int64), np.floor(y[1::2] / step).astype(np.int64)
+        parts.append(np.column_stack([column[::2], low, high])[low <= high])
+    return joined_columns([p.astype(np.int32) for p in parts], 3)
 
 
 _RING_KEPT: "OrderedDict" = OrderedDict()       # (edge_ring_columns) {the ring's points, the grid, the reach, whether its inside counts: the columns}
@@ -2774,18 +2804,11 @@ def edge_ring_columns(ring, coord: GridCoord, reach: float, inside: bool = True,
     """The cells that a closed RING of the board's edge closes, as columns (x, y from, y to): those whose centre is nearer to it than REACH mm (one just
     at it is open), and with INSIDE those within it; of CLIP_BOUNDS (min x, min y, max x, max y in mm) alone where given.
 
-    KEPT, by the ring's own points: every map of a run asks the same of the same cut-outs, and the opening between the halves of a split keyboard is
-    eight million cells and four thousand columns. #423: rasterized in row bands, so that it takes no gigabyte to find them."""
+    KEPT, by the ring's own points: every map of a run asks the same of the same cut-outs."""
     key = (np.asarray(ring, dtype=np.float64).tobytes(), coord.grid_step, reach, inside)
     columns = _RING_KEPT.pop(key, None)
     if columns is None:
-        parts = []
-        for gx, gy, within, off in _rasterize_polygon_banded(ring, coord, reach):
-            shut = off < reach - GRID_TIE_EPS
-            if inside:
-                shut |= within
-            parts.append(_columns_of_mask(shut.reshape(-1, int(gx[-1] - gx[0]) + 1), int(gx[0]), int(gy[0])))
-        columns = joined_columns(parts, 3)
+        columns = _ring_columns(ring, coord.grid_step, reach, inside)
         columns.setflags(write=False)
         room = _RING_KEPT_BYTES - columns.nbytes - sum(c.nbytes for c in _RING_KEPT.values())
         while room < 0 and _RING_KEPT:
@@ -2799,22 +2822,22 @@ def edge_ring_columns(ring, coord: GridCoord, reach: float, inside: bool = True,
 
 
 def _add_cutout_obstacles(obstacles: GridObstacleMap, cutout: List[Tuple[float, float]],
-                          coord: GridCoord, track_groups, via_edge_clearance: float):
+                          coord: GridCoord, track_groups, via_edge_clearance: float, within=None):
     """Block tracks and vias inside a board cutout and within clearance of its edges.
 
     Cells whose centre is inside the cutout polygon are blocked on all layers; cells
     just outside whose track/via copper would intrude past the edge are blocked too.
     `track_groups` is [(track keep-out reach, layer indices)], one entry unless
     the reach differs by layer. #422: cutouts are permanent board geometry, so
-    they go into the static keep-out bitmap.
+    they go into the static keep-out bitmap. WITHIN: of these bounds (mm) alone.
     """
     for track_edge_clearance, layer_idxs in track_groups:
-        _close_for_good(obstacles, edge_ring_columns(cutout, coord, track_edge_clearance), layer_idxs)
-    _close_for_good(obstacles, edge_ring_columns(cutout, coord, via_edge_clearance), vias=True)
+        _close_for_good(obstacles, edge_ring_columns(cutout, coord, track_edge_clearance, clip_bounds=within), layer_idxs)
+    _close_for_good(obstacles, edge_ring_columns(cutout, coord, via_edge_clearance, clip_bounds=within), vias=True)
 
 
 def _add_edge_contour_obstacles(obstacles: GridObstacleMap, contour: List[Tuple[float, float]],
-                                coord: GridCoord, track_groups, via_edge_clearance: float):
+                                coord: GridCoord, track_groups, via_edge_clearance: float, within=None):
     """Block a clearance BAND on both sides of a milled inner contour (#505).
 
     Unlike :func:`_add_cutout_obstacles` this never blocks the polygon interior.
@@ -2827,8 +2850,8 @@ def _add_edge_contour_obstacles(obstacles: GridObstacleMap, contour: List[Tuple[
     covers both sides. `track_groups` as `_add_cutout_obstacles`'.
     """
     for track_edge_clearance, layer_idxs in track_groups:
-        _close_for_good(obstacles, edge_ring_columns(contour, coord, track_edge_clearance, inside=False), layer_idxs)
-    _close_for_good(obstacles, edge_ring_columns(contour, coord, via_edge_clearance, inside=False), vias=True)
+        _close_for_good(obstacles, edge_ring_columns(contour, coord, track_edge_clearance, inside=False, clip_bounds=within), layer_idxs)
+    _close_for_good(obstacles, edge_ring_columns(contour, coord, via_edge_clearance, inside=False, clip_bounds=within), vias=True)
 
 
 def _columns_of_mask(mask, gx_lo: int, gy_lo: int) -> np.ndarray:
@@ -3057,6 +3080,30 @@ def _edge_cells(ring_edges, step, window, margin, reach, progress=None):
     return off, near, far
 
 
+def _shape_near_drill(hx: float, hy: float, required_dist: float, grid_step: float, axis_steps: bool = False) -> np.ndarray:
+    """The cells whose centre is nearer than REQUIRED_DIST mm to a drill's centre, as columns (_Stamps); with AXIS_STEPS both ends of an axis step that
+    passes inside that disc too (routing_utils.capsule_axis_gap_cells). Kept: a board's holes stay, the same in every map of it."""
+    def cells():
+        # Boundary cells resolve OPEN (GRID_TIE_EPS): required_dist is often an
+        # exact multiple of grid_step (drill 0.4 + via 0.2 + clearance 0.3 = 0.6
+        # = 6 x a 0.1 grid), which put cell centres exactly on the disc edge and
+        # made the blocked set depend on the hole's board position (measured: 8
+        # different sets for one hole).
+        req_sq = (required_dist - GRID_TIE_EPS) ** 2
+        coord = GridCoord(grid_step)
+        gx, gy = coord.to_grid(hx, hy)
+        expand = coord.to_grid_dist_safe(required_dist) + 1  # ceil + 1-cell bbox margin
+        exs = np.arange(gx - expand, gx + expand + 1, dtype=np.int64)
+        eys = np.arange(gy - expand, gy + expand + 1, dtype=np.int64)
+        dx = exs.astype(np.float64) * grid_step - hx
+        dy = eys.astype(np.float64) * grid_step - hy
+        ii, jj = np.nonzero((dx * dx)[:, np.newaxis] + (dy * dy)[np.newaxis, :] < req_sq)
+        its = np.column_stack([exs[ii], eys[jj]])
+        gap = capsule_axis_gap_cells(hx, hy, hx, hy, required_dist, grid_step) if axis_steps else ()
+        return np.vstack([its, gap]) if len(gap) else its
+    return kept_shape(('drill', hx, hy, required_dist, grid_step, axis_steps), cells)
+
+
 def block_via_cells_near_drills(obstacles: GridObstacleMap,
                                  drill_holes, via_drill: float,
                                  hole_to_hole_clearance: float, grid_step: float,
@@ -3087,34 +3134,13 @@ def block_via_cells_near_drills(obstacles: GridObstacleMap,
     """
     if hole_to_hole_clearance <= 0:
         return
-    coord = GridCoord(grid_step)
     stamps = _Stamps()
-
-    def cells(hx, hy, required_dist):
-        # Boundary cells resolve OPEN (GRID_TIE_EPS): required_dist is often an
-        # exact multiple of grid_step (drill 0.4 + via 0.2 + clearance 0.3 = 0.6
-        # = 6 x a 0.1 grid), which put cell centres exactly on the disc edge and
-        # made the blocked set depend on the hole's board position (measured: 8
-        # different sets for one hole).
-        req_sq = (required_dist - GRID_TIE_EPS) ** 2
-        gx, gy = coord.to_grid(hx, hy)
-        expand = coord.to_grid_dist_safe(required_dist) + 1  # ceil + 1-cell bbox margin
-        # #546: vectorized disc (was a Python double loop per drill). Same
-        # cell-center-in-mm test, same per-drill cell multiset.
-        exs = np.arange(gx - expand, gx + expand + 1, dtype=np.int64)
-        eys = np.arange(gy - expand, gy + expand + 1, dtype=np.int64)
-        dx = exs.astype(np.float64) * grid_step - hx
-        dy = eys.astype(np.float64) * grid_step - hy
-        mask = (dx * dx)[:, np.newaxis] + (dy * dy)[np.newaxis, :] < req_sq
-        ii, jj = np.nonzero(mask)
-        return np.column_stack([exs[ii], eys[jj]])
     for hx, hy, drill_dia in drill_holes:
         # Required center-to-center distance = drill/2 + via_drill/2 + clearance.
-        at = (hx, hy, drill_dia / 2.0 + via_drill / 2.0 + hole_to_hole_clearance)
+        required_dist = drill_dia / 2.0 + via_drill / 2.0 + hole_to_hole_clearance
         if between_cells:
-            at = (hx, hy, step_reach(at[2], grid_step))
-        # (a board's holes stay: the same in every map of it)
-        stamps.add(kept_shape(('drill', *at, grid_step), lambda: cells(*at)), stamps.PLACES)     # noqa: B023
+            required_dist = step_reach(required_dist, grid_step)
+        stamps.add(_shape_near_drill(hx, hy, required_dist, grid_step), stamps.PLACES)
     stamps.stamp_all(obstacles)
 
 
@@ -3151,34 +3177,13 @@ def block_track_cells_near_drills(obstacles: GridObstacleMap, drill_holes,
     """
     if clearance < 0 or not layer_idxs:
         return
-    coord = GridCoord(grid_step)
-    chunks = []
+    stamps = _Stamps()
     for hx, hy, drill_dia in drill_holes:
         # A track centerline must stay this far from the real drill centre.
-        required_dist = drill_dia / 2.0 + track_width / 2.0 + clearance
-        req_sq = (required_dist - GRID_TIE_EPS) ** 2   # tie -> OPEN, see above
-        gx, gy = coord.to_grid(hx, hy)
-        expand = coord.to_grid_dist_safe(required_dist) + 1  # ceil + 1-cell bbox margin
-        # #546: vectorized disc (was a Python double loop per drill). Same
-        # cell-center-in-mm test, same per-drill cell multiset.
-        exs = np.arange(gx - expand, gx + expand + 1, dtype=np.int64)
-        eys = np.arange(gy - expand, gy + expand + 1, dtype=np.int64)
-        dx = exs.astype(np.float64) * grid_step - hx
-        dy = eys.astype(np.float64) * grid_step - hy
-        mask = (dx * dx)[:, np.newaxis] + (dy * dy)[np.newaxis, :] < req_sq
-        ii, jj = np.nonzero(mask)
-        if ii.size:
-            chunks.append(np.column_stack([exs[ii], eys[jj]]).astype(np.int32))
-        if axis_steps:
-            _gap = capsule_axis_gap_cells(hx, hy, hx, hy, required_dist, grid_step)
-            if len(_gap):
-                chunks.append(_gap)
-    if not chunks:
-        return
-    arr = np.vstack(chunks)
-    for li in layer_idxs:
-        layer_col = np.full((arr.shape[0], 1), li, dtype=np.int32)
-        obstacles.add_blocked_cells_batch(np.hstack([arr, layer_col]))
+        shape = _shape_near_drill(hx, hy, drill_dia / 2.0 + track_width / 2.0 + clearance, grid_step, axis_steps)
+        for li in layer_idxs:
+            stamps.add(shape, li)
+    stamps.stamp_all(obstacles)
 
 
 def override_pad_hole_track_cells(pcb_data: PCBData, track_width: float,

@@ -129,6 +129,33 @@ def _pad_touches_copper_group(pad, group, net_vias, routing_layers) -> bool:
     return False
 
 
+def _first_groups(pads, groups, net_vias, routing_layers) -> list:
+    """For each of PADS the number of the first of GROUPS that it is on (_pad_touches_copper_group), None for a pad on none.
+
+    Each group is asked with its segments near the pad alone: no other can touch it. A ground net of 760 pads and a dozen islands has nine thousand
+    pairs of a pad and an island, and each asked the net's 600 vias for one in the pad, and then every segment of the island."""
+    of = [gi for gi, group in enumerate(groups) for _ in group]
+    segs = [seg for group in groups for seg in group]
+    if not segs:
+        return [None] * len(pads)
+    x1, y1, x2, y2, wide = np.array([(s.start_x, s.start_y, s.end_x, s.end_y, s.width) for s in segs], dtype=np.float64).T
+    dx, dy = x2 - x1, y2 - y1
+    long2 = np.maximum(dx * dx + dy * dy, 1e-12)
+    vx, vy = np.array([(v.x, v.y) for v in net_vias], dtype=np.float64).reshape(-1, 2).T
+    out = []
+    for pad in pads:
+        px, py = pad.global_x, pad.global_y
+        # (a pad's copper on a layer may be larger than its own sizes say: Pad.layer_copper)
+        sizes = [(pad.size_x or 0, pad.size_y or 0), *((c[0], c[1]) for c in (getattr(pad, 'layer_copper', None) or {}).values())]
+        reach = max(math.hypot(*q) for q in sizes) / 2 + max(0.05, min(sizes[0]) / 4) + 1e-3
+        t = np.clip(((px - x1) * dx + (py - y1) * dy) / long2, 0.0, 1.0)
+        near = np.flatnonzero((x1 + t * dx - px) ** 2 + (y1 + t * dy - py) ** 2 <= (wide / 2 + reach) ** 2)
+        inside = [net_vias[k] for k in np.flatnonzero((np.abs(vx - px) <= (pad.size_x or 0) / 2) & (np.abs(vy - py) <= (pad.size_y or 0) / 2)).tolist()] if len(near) else []
+        out.append(next((gi for gi, its in itertools.groupby(near.tolist(), key=of.__getitem__)
+                         if _pad_touches_copper_group(pad, [segs[k] for k in its], inside, routing_layers)), None))
+    return out
+
+
 def calculate_stub_length(pcb_data, net_id: int) -> float:
     """
     Calculate the total length of existing stub segments for a net.
@@ -1775,9 +1802,8 @@ def _get_net_endpoints_ordered(pcb_data: PCBData, net_id: int, config: GridRoute
             # route legs.
             seg_group = groups[0]
             unconnected_pads = [
-                pad for pad in net_pads
-                if not _pad_touches_copper_group(pad, seg_group, net_vias,
-                                                 config.layers)]
+                pad for pad, on in zip(net_pads, _first_groups(net_pads, groups, net_vias, config.layers))
+                if on is None]
 
             if unconnected_pads:
                 # Build source endpoints from the segment group, unconnected pad(s)
@@ -2027,11 +2053,6 @@ def _get_multipoint_net_pads_unordered(
         def _pad_layers(pad):
             return expand_pad_layers(pad.layers, config.layers)
 
-        def _pad_on_group(pad, group) -> bool:
-            # Hoisted to _pad_touches_copper_group (#545 F8) so Case 2 shares
-            # the same layer-gated, mid-segment-aware, via-in-pad-aware test.
-            return _pad_touches_copper_group(pad, group, net_vias, config.layers)
-
         def _append_pad(endpoint_info, pad):
             gx, gy = coord.to_grid(pad.global_x, pad.global_y)
             for layer in _pad_layers(pad):
@@ -2045,13 +2066,8 @@ def _get_multipoint_net_pads_unordered(
         # Partition pads into per-group connected sets and the unconnected rest
         pads_on_group = [[] for _ in groups]
         unconnected_pads = []
-        for pad in net_pads:
-            for gi, group in enumerate(groups):
-                if _pad_on_group(pad, group):
-                    pads_on_group[gi].append(pad)
-                    break
-            else:
-                unconnected_pads.append(pad)
+        for pad, gi in zip(net_pads, _first_groups(net_pads, groups, net_vias, config.layers)):
+            (unconnected_pads if gi is None else pads_on_group[gi]).append(pad)
 
         endpoint_info = []
         for gi, group in enumerate(groups):

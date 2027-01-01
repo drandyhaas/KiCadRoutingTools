@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """What a cut-out of the board closes on a map (obstacle_map.edge_ring_columns), kept from one map to the next.
 
-1. For rings of all kinds -- a box on the grid and off it, a turned one, a crooked one, one of two hundred corners -- at three
-   reaches and two grids: the cells of its columns are the cells the rasterizer finds nearer to it than the reach or inside it,
-   each once; with INSIDE off those near it alone. A cell just at the reach is open.
-2. In the rows' bands a large ring is rasterized in, the same cells.
+1. For rings of all kinds -- a box on the grid and off it, a turned one, a crooked one, one of two hundred corners, and sixty of
+   corners by chance, on the grid and off it, that cross themselves and have corners twice -- at three reaches and two grids: the
+   cells of its columns are the cells the rasterizer finds nearer to it than the reach or inside it, each once; with INSIDE off
+   those near it alone. A cell just at the reach is open.
+2. No table of a large ring's cells is made: 69 million of them, on a fine grid, in less memory than a bit for each.
 3. Clipped to a window: the same cells as the rasterizer clipped to it.
-4. Kept: asked again, no ring is rasterized; the clipped answer leaves the kept one whole; what is kept stays under its bound.
-5. Both maps take it: the route step's (static cells) and the plane step's (counted ones) close the same cells as before.
+4. Kept: asked again, no ring is searched; the clipped answer leaves the kept one whole; what is kept stays under its bound.
+5. Both maps take it: the route step's (static cells) and the plane step's (counted ones) close the same cells as before. The map
+   of a window of a board without an outline of its own, fenced at its bounds, holds of an opening what lies within the fence alone.
 6. The edge's columns less the cells that a pad in its band leaves open (_columns_less): the cells the two sets differ by, for
    columns cut at an end, in the middle, twice, away whole, and not at all; below zero too; a map of spans and one of cells."""
 import math
 import os
 import random
 import sys
+import tracemalloc
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,6 +45,13 @@ BOX = [(1.0, 1.0), (3.0, 1.0), (3.0, 2.0), (1.0, 2.0)]
 RINGS = {'a box on the grid': BOX, 'a box off it': [(x + .037, y - .021) for x, y in BOX], 'a turned box': turned(BOX, 27.0),
          'a crooked one': [(0, 0), (4, 0), (4, 3), (2.5, 3), (2.5, 1), (1.5, 1), (1.5, 3), (0, 3)],
          'a round one': [(5 + 2 * math.cos(k / 100 * math.pi), 4 + 2 * math.sin(k / 100 * math.pi)) for k in range(200)]}
+
+
+_RND = random.Random(11)
+for _k in range(60):
+    _step = _RND.choice((0.1, 0.05, 0.0137))
+    _its = [(round(_RND.uniform(-2, 3) / _step) * _step, round(_RND.uniform(-2, 3) / _step) * _step) for _i in range(_RND.randint(3, 9))]
+    RINGS[f'one by chance, {_k}'] = [q for p in _its for q in [p] * _RND.choice((1, 1, 1, 2))]
 
 
 def by_raster(ring, coord, reach, inside=True, clip=None):
@@ -73,17 +83,13 @@ def main():
     check('   a cell just at the reach is open', (8, 15) not in at and (9, 15) in at, sorted(x for x, y in at if y == 15)[:2])
 
     big = [(x * 12, y * 12) for x, y in RINGS['a crooked one']]
-    old = OM._EDGE_BAND_CELLS
     whole = {*cells(OM.edge_ring_columns(big, GridCoord(0.1), 0.3))}
-    OM._RING_KEPT.clear()
-    raster = OM._rasterize_polygon_banded
-    bands = []
-    OM._rasterize_polygon_banded = lambda *a, **k: (bands.append(1) or b for b in raster(*a, **dict(k, band_cells=20000)))
-    try:
-        parts = {*cells(OM.edge_ring_columns(big, GridCoord(0.1), 0.3))}
-    finally:
-        OM._rasterize_polygon_banded = raster
-    check('2. in bands of rows, the same cells', whole == parts == by_raster(big, GridCoord(0.1), 0.3) and len(bands) > 3 and old == OM._EDGE_BAND_CELLS, len(bands))
+    tracemalloc.start()
+    fine = OM.edge_ring_columns(big, GridCoord(0.005), 0.3)
+    took = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    n = int((fine[:, 2].astype(np.int64) - fine[:, 1] + 1).sum())
+    check('2. a large ring on a fine grid', whole == by_raster(big, GridCoord(0.1), 0.3) and 45e6 < n < 69e6 and took < 69e6 / 8, (n, took))
 
     clip = (2.03, 0.48, 3.31, 2.26)
     bad = [name for name, ring in RINGS.items() for inside in (True, False)
@@ -93,11 +99,11 @@ def main():
     OM._RING_KEPT.clear()
     first = {*cells(OM.edge_ring_columns(big, GridCoord(0.1), 0.3))}
     OM.edge_ring_columns(big, GridCoord(0.1), 0.3, clip_bounds=(5, 5, 6, 6))
-    OM._rasterize_polygon_banded = None                     # (whoever rasterizes now fails)
+    search, OM._ring_columns = OM._ring_columns, None       # (whoever searches now fails)
     try:
         again = {*cells(OM.edge_ring_columns(big, GridCoord(0.1), 0.3))}
     finally:
-        OM._rasterize_polygon_banded = raster
+        OM._ring_columns = search
     room, OM._RING_KEPT_BYTES = OM._RING_KEPT_BYTES, 60000
     try:
         for k in range(12):
@@ -126,6 +132,18 @@ def main():
     c = {q for q in inner if counted.is_blocked(*q, 0)}, {q for q in inner if counted.is_via_blocked(*q)}
     check("5. the route step's map", s == (track, track, via), [len(q) for q in s])
     check("   the plane step's", c == (track, via) and not any(counted.is_blocked(*q, 1) for q in inner), [len(q) for q in c])
+    # (a window in the middle of a large opening's edge)
+    info = NS(board_bounds=(20.0, 9.0, 26.0, 15.0), board_outline=[], board_outlines=[], board_cutouts=[big], board_edge_contours=[])
+    whole, part = GridObstacleMap(2), GridObstacleMap(2)
+    OM.add_board_edge_obstacles(part, NS(board_info=info, footprints={}), cfg)
+    OM._add_cutout_obstacles(whole, big, GridCoord(0.1), [(0.4, [0, 1])], 0.6)
+    at = [(x, y) for x in range(200, 261) for y in range(90, 151)]
+    q = lambda m, x, y: (m.is_blocked(x, y, 0), m.is_blocked(x, y, 1), m.is_via_blocked(x, y))                         # noqa: E731
+    rim = lambda x, y, d: min(x - 200, 260 - x, y - 90, 150 - y) <= d * 10                                             # noqa: E731
+    bad = [p for p in at if q(part, *p) != tuple(a or b for a, b in zip(q(whole, *p), (rim(*p, .4), rim(*p, .4), rim(*p, .6))))]
+    fence = [all(q(part, x, 120)) for x in range(189, 200)]
+    check('   a fenced window: the opening within the fence', len(bad) <= 240 and all(rim(*p, .65) for p in bad) and all(fence) and not any(q(part, 100, 120)) and all(q(whole, 100, 30)),
+          (len(bad), fence.count(True), q(part, 100, 30), q(whole, 100, 30)))
     # 6. the cells a pad leaves open
     pack = lambda q: (q[0] << 32) | (q[1] & 0xFFFFFFFF)                       # noqa: E731
     rnd, bad, cut = random.Random(4), 0, 0

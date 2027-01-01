@@ -110,7 +110,6 @@ REGISTRY = {
     'sense_branch.py:sense_obstacle_rows': ('exempt', 'a row collector; its stamps are the two above'),
     'obstacle_map.py:add_user_keepout_obstacles': ('exempt', 'a keep-out area, not a clearance pair'),
     'obstacle_map.py:_close_for_good': ('exempt', 'board edge rule'),
-    'obstacle_map.py:block_track_cells_near_drills': ('exempt', 'copper-to-hole, not copper clearance'),
     'obstacle_map.py:block_track_cells_near_override_pad_holes': ('exempt', 'copper-to-hole'),
     'obstacle_map.py:add_same_net_via_clearance': ('exempt', 'same net: no clearance rule binds it'),
     'obstacle_map.py:add_same_net_pad_drill_via_clearance': ('exempt', 'same net'),
@@ -206,6 +205,7 @@ def _graph():
 # not compose (they are not stamp paths of their own)
 INTERMEDIATE = {
     'obstacle_map.py:block_via_cells_near_drills': 'hole-to-hole, not copper clearance',
+    'obstacle_map.py:block_track_cells_near_drills': 'copper-to-hole, not copper clearance',
     'plane_obstacle_builder.py:block_via_position': 'same-net stitching via spacing',
     'plane_region_connector.py:keep_vias_apart': 'same-net drill spacing',
     'net_keepouts.py:_block_regions': 'net-filtered keep-out area',
