@@ -22,7 +22,8 @@ it. It must stay narrow there; CONTROL: the same board without the rule, or with
 8. a non-plated slot, which is board edge;
 9. a keep-away rule: no more track in the other net's band than before;
 10. a guarded pour (config.pour_barriers) and a user-drawn keep-out, asked of the core;
-11. the smoothing pass and the width pass ask the same function.
+11. the smoothing pass and the width pass ask the same function;
+12. a track_width rule's maximum (#2353): RAIL is drawn as wide as that, and no wider, whatever its pads could take.
 """
 import contextlib
 import copy
@@ -193,6 +194,11 @@ src = {m: open(os.path.join(ROOT, 'py_router', m), encoding='utf-8').read()
 ok('track_clears_fn(board' in src['rail_widths.py']
    and src['pcb_modification.py'].split('def smooth_octolinear_chains(')[1].count('track_clears_fn(pcb_data') == 1,
    '11. one function answers both passes')
+
+most = '(rule "most" (constraint track_width (min 0.1mm) (max 0.2mm)) (condition "A.NetName == \'%s\'"))'
+case(12, 'a track_width rule with a maximum', dict(text=rail().text(), dru=most % 'RAIL'), dict(text=rail().text(), dru=most % 'X'))
+lo, hi, _rows = routed('c12_wide', rail().text(), dru=most % 'RAIL')
+ok((lo, hi) == (0.2, 0.2), f'12. ...as wide as the rule lets it be: {lo:g} to {hi:g} mm')
 
 td_.cleanup()
 print(f'FAILED: {len(fails)}' if fails else 'PASSED')

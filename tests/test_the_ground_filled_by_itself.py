@@ -70,6 +70,9 @@ def read(path):
 def main():
     from ground_ties import with_vias
     from kicad_parser import Via
+    if kicad_oracle.find_kicad_cli(warn=False) is None:
+        print('SKIP: no KiCad')
+        return 77
     with tempfile.TemporaryDirectory(prefix='ground_parts_') as td:
         path = written(os.path.join(td, 'b.kicad_pcb'))
         pcb, nets = read(path), {'GND', 'AGND'}

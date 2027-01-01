@@ -139,6 +139,8 @@ def main():
         print('FAIL: ' + '; '.join(errs))
         return 1
     print("PASS: a pair's fan-out vias lie on one side of its pad row" + (' (KiCad DRC skipped)' if no_kicad else ''))
+    if no_kicad:
+        print('SKIP: no kicad-cli for the last check')
     return 77 if no_kicad else 0
 
 

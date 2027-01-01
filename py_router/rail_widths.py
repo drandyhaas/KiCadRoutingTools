@@ -635,8 +635,8 @@ class Room:
         from paste_apertures import track_mask_margin
         from single_ended_routing import _terminal_room
         board, config, nid = self.board, self.config, self.net_id
-        low = config.rule_width_bounds(nid, piece.layer, 0.0)       # (a rule of the board: none narrower, a pad's cap or no)
-        top = max(min(want, cap), low)
+        low = config.rule_width_bounds(nid, piece.layer, 0.0)       # (a rule of the board: none narrower, a pad's cap or no; and none wider)
+        top = config.rule_width_bounds(nid, piece.layer, min(want, cap))
         if top <= piece.width + 1e-9 or (self.area is not None and room_width_of(self.area, _at_width(piece, want)) is not None):
             return piece.width
         # what a wide item needs beside it more than its width: an arc reaches past its chords, and the opening of

@@ -3159,7 +3159,7 @@ def _stub_net_finished(net_id, routed_results, pcb_data):
 
 def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                       write_model, rails, config, input_file=None,
-                      dry_run=False, branch_memo=None):
+                      dry_run=False, branch_memo=None, at_ohms=()):
     """The finishing step's pass (`rail_widths.widen_rails`, its text): the
     tracks of ``rails`` ({net name: the power width asked for}), each as wide
     as it fits where it lies, on the written file (CLI) or the write model
@@ -3167,7 +3167,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
 
     Left as they are: locked and sense-held copper, the branches to pads that
     carry no current (_power_branch_ids), and every net drawn at an impedance
-    width or recorded for its geometry (a routed pair, a matched group:
+    width (``at_ohms``) or recorded for its geometry (a routed pair, a matched group:
     protected_nets.GEOMETRY_REASONS) -- but a net matched in length, a single
     track that the lengths step knows a limit for: its length stays, and it is
     drawn wider where its signal keeps that limit then (match_lengths.Wider).
@@ -3191,8 +3191,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     from protected_nets import GEOMETRY_REASONS, MATCHED_REASONS, read_for_pcb_data
     from rail_widths import (beyond_asked, narrow_places, one_after_the_other, said_places,
                              useful_widths, widen_rails, without_needless_ends)
-    _held = (set(getattr(config, 'net_layer_widths', None) or ())
-             | set(getattr(config, 'coplanar_net_ids', None) or ()))
+    _held = set(at_ohms) | set(getattr(config, 'coplanar_net_ids', None) or ())
     try:
         _prot = {n: why for n, why in read_for_pcb_data(pcb_data, input_file).items()
                  if why in GEOMETRY_REASONS}
@@ -3374,7 +3373,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
 
 def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
                   return_results, json_out, input_signature, layer_clearances,
-                  track_clearances, scoped_rules):
+                  track_clearances, scoped_rules, at_ohms=()):
     """--rails-only: THE FINISHING STEP of a chain, on a routed board: its
     power nets' tracks as wide as they fit, and nothing else -- no net is
     routed and no track moves. It comes after every step that lays copper:
@@ -3417,7 +3416,7 @@ def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
               "records and none given with --power-nets-widths")
     else:
         rec = _rail_widths_pass(pcb_data, output_file, return_results, rd,
-                                None, rails, config, input_file)
+                                None, rails, config, input_file, at_ohms=at_ohms)
         if rec and rec['nets']:
             # (both judge by the width of the tracks there)
             scope = set(rec['nets'])
@@ -4856,6 +4855,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                           if _nid in _profiled and _nid not in net_layer_widths_map})
     if _at_profile:
         _profile_said(_at_profile)
+    # (the nets whose width is an impedance's: the rest of net_layer_widths is a rule's window, which a supply may be widened within)
+    _at_ohms = frozenset(_recorded) | frozenset(_profiled)
     # #530: layer-scoped .kicad_dru width opts (e.g. a 50R class drawn 0.2 on
     # outer and 0.11 on inner layers) ride the same per-net per-layer channel,
     # and a tuning profile's widths with them (#1936), only when the operator
@@ -5090,7 +5091,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         return _finish_rails(
             pcb_data, config, net_ids, input_file, output_file, return_results,
             json_out, _input_sig1069, layer_clearances, track_clearances,
-            scoped_clearance_rules)
+            scoped_clearance_rules, at_ohms=_at_ohms)
     if not net_ids:
         # The caller named nets and NOT ONE of them exists on this board. That
         # is an input error, not a no-op: the old soft return wrote an
@@ -11138,7 +11139,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _rail_widths = _rail_widths_pass(
                 pcb_data, output_file, return_results,
                 locals().get('results_data'), _gui_write_model, _rails, config,
-                input_file, dry_run=True, branch_memo=_branch_memo)
+                input_file, dry_run=True, branch_memo=_branch_memo, at_ohms=_at_ohms)
             if _rail_widths:
                 _rail_widths = {'under_mm': _rail_widths['under_mm_before'],
                                 'room_mm': round(_rail_widths['under_mm_before']

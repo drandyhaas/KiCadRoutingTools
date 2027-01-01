@@ -291,9 +291,11 @@ def test_every_float_centre_disc_carries_the_epsilon():
     """A source check, because this class is defined by MIRRORS and the failure
     mode is one implementation left behind.
 
-    The drill hole-to-hole keep-out alone has FOUR implementations
+    The drill hole-to-hole keep-out alone had FOUR implementations
     (obstacle_map.block_via_cells_near_drills, obstacle_map._via_h2h_cells, and
-    two in obstacle_cache), each documenting the others as its mirror. Giving
+    two in obstacle_cache), each documenting the others as its mirror. (The holes
+    of a whole map, those vias and those tracks keep off, have one shape now:
+    obstacle_map._shape_near_drill.) Giving
     three of them the epsilon and not the fourth desynced the incremental via
     map from a fresh rebuild by 2 cells -- test_shared_via_maps caught that one;
     nothing caught the fourth until a source census did. So census the source.
@@ -318,7 +320,7 @@ def test_every_float_centre_disc_carries_the_epsilon():
             checked += 1
             if 'GRID_TIE_EPS' not in rhs:
                 missing.append(f'{fn}:{i}  {rhs}')
-    check(checked >= 5,
+    check(checked >= 4,
           'the census actually found the disc radii (%d)' % checked)
     check(not missing,
           'every float-centre disc radius carries GRID_TIE_EPS'

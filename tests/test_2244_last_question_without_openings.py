@@ -111,7 +111,7 @@ def main():
                 print(f'   SKIP 1. {tag}: no kicad-cli')
             else:
                 check(not got[1] and set(got[0]) == {'solder_mask_bridge'}, f'1. {tag}: joined: {got}')
-    print(f'{len(BAD)} failed' if BAD else 'not run: no kicad-cli' if None in res else 'all passed')
+    print(f'{len(BAD)} failed' if BAD else 'SKIP: no kicad-cli' if None in res else 'all passed')
     return 1 if BAD else 77 if None in res else 0
 
 
