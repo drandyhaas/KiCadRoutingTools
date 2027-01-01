@@ -105,7 +105,7 @@ def near(P, sa, sb, reach):
 # from the same prepared arrays, and the state its own measure rates best is kept (est(): what must not be, then the
 # vias it predicts with two a dip, then the crossings)
 START_NAMES = ('by name', 'by place across the trunk at the source', 'the same, the other way',
-               'by place across the trunk at the destination', 'by rivers')
+               'by place across the trunk at the destination')
 STARTS = len(START_NAMES)
 STARTS_AT_ONCE = 4      # the starts searched side by side, each in a process of its own (a step's cap of four)
 OPEN_JOIN = 2 * FL.VIA  # what a piece of a pour the field cuts off is worth in vias: a join the later steps find, two vias and a track (one_parties.Parties.join_later)
@@ -627,17 +627,11 @@ def kept_state(group, start):
 
 
 def batches(seen, again, was=None):
-    """[([start], told)] THE STARTS SEARCHED SIDE BY SIDE, a lot at a time once the one before has ended; what came of those is read in `seen` {start: worth}. The first STARTS_AT_ONCE.
-    THE STARTS BEYOND THEM ONLY WHERE NONE OF THOSE LAID EVERYTHING: they take as long again as those took, and over 103 runs of all five the fifth was the best by itself in 14, by half a
-    via a run. SEARCHED AGAIN, with some places more kept, those that were worth the most the time before, `was` {start: worth}, are the first, and the ones beyond them are left where one
-    of these leaves no more that must not be than any did then. And THE BEST ONE ONCE MORE, `told`, where on its field two lanes of two buses cross and neither has room for a dive (`again`: Search.no_room): with that known from its first
+    """[([start], told)] THE STARTS SEARCHED SIDE BY SIDE, a lot at a time once the one before has ended; what came of those is read in `seen` {start: worth}. All of them first;
+    SEARCHED AGAIN, with some places more kept, those that were worth the most the time before, `was` {start: worth}, are begun before the others.
+    And THE BEST ONE ONCE MORE, `told`, where on its field two lanes of two buses cross and neither has room for a dive (`again`: Search.no_room): with that known from its first
     round on (one_buses.Buses.dives_told); then the next, if that is the best now and has such a crossing too"""
-    order = sorted(range(STARTS), key=lambda s_: (s_ not in was, tuple(was.get(s_, ())), s_)) if was else list(range(STARTS))
-    enough = min(w_[0] for w_ in was.values()) if was else 0
-    for at in range(0, STARTS, STARTS_AT_ONCE):
-        if any(w_[0] <= enough for w_ in seen.values()):
-            break
-        yield order[at:at + STARTS_AT_ONCE], False
+    yield sorted(range(STARTS), key=lambda s_: (s_ not in was, tuple(was.get(s_, ())), s_)) if was else list(range(STARTS)), False
     done = set()
     while seen and best_of(seen) in again - done:
         done.add(best_of(seen))

@@ -1639,9 +1639,9 @@ def search_group(xs, told=None, forks=None, brief=False):
         pads[len(pads) - len(hangs):] = hangs
     order = []
     for x_ in xs:
-        nat, rv = x_.nat, FL.rivers(x_.st) if x_.start not in (0, 1, 2, 3) else {}
+        nat = x_.nat
         key = {0: lambda l: l, 1: lambda l: (nat[l][0], l), 2: lambda l: (-nat[l][0], l), 3: lambda l: (nat[l][1], l)}         # noqa: B023
-        order += sorted(x_.legs, key=key.get(x_.start, lambda l: (rv.get(l, len(rv)), l)))          # noqa: B023
+        order += sorted(x_.legs, key=key[x_.start])
     order += list(x.src_of)
     print(f'  ONE SEARCH: {len(lanes)} lanes ({len(two)} of them pairs), other parties ' + ', '.join(f'{r} {len(s.agents)}' for r, s in S.items())
           + f', pads of other parts {sum(isinstance(a, OS.Pad) for a in pads)}, {sum(isinstance(a, OS.On) for a in pads)} with a way on to find; read in {time.time() - t0:.1f} s', flush=True)

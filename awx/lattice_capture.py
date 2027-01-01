@@ -75,24 +75,14 @@ def capture(base, src, dest, names, short, env, work, log=print, called=None):
 def bus_state(pcb, names):
     """what the group's search reads of a bus's board `pcb`, in the bus's frame: its nets `names` and their full ones
     (`launch`, `byname`), each one's two pads (`src_pad`, `dst_pad`), the source and the parts it goes to (`sref`, `dref`,
-    `dests`), its chirality (`chi`: pairs.pair_chirality) and its rivers (`buses`: the nets whose taut paths run together)"""
+    `dests`) and its chirality (`chi`: pairs.pair_chirality)"""
     import awx_settings
-    import braid as te
-    import detect_buses as db
     import escape_moves as em
     import fanout_from_plan as fp
     import pairs
     E = fp.ends_of(pcb, names, awx_settings.get('DEST') or '')
-    kids = {E.byname[n][0] for n in names}
     at = lambda pads: {n: (p.global_x, p.global_y) for n, p in pads.items() if p is not None}     # noqa: E731
     chi = pairs.pair_chirality(at(E.src_pad), at(E.dst_pad), em.grid_of(pcb.footprints[E.sref], pcb).bbox,
                                em.grid_of(pcb.footprints[E.dref], pcb).bbox)
-    # (the layer the taut paths relax against: the one the balls stand on, not F -- a board turned over)
-    layer_at = {n: next((s.layer for s in pcb.segments if s.net_id == E.byname[n][0]
-                         and min(abs(s.start_x - E.ends[n][0][0]) + abs(s.start_y - E.ends[n][0][1]),
-                                 abs(s.end_x - E.ends[n][0][0]) + abs(s.end_y - E.ends[n][0][1])) < 0.005), 'F.Cu')
-                for n in names}
-    layer = te.bundle_layer_of(layer_at)
-    paths = db.taut_paths(names, E.ends, lambda n: te.build_obstacles(pcb, E.byname[n][0], kids, layer))
     return dict(pcb=pcb, byname=E.byname, launch={n: E.ends[n][0] for n in names}, src_pad=E.src_pad, dst_pad=E.dst_pad,
-                sref=E.sref, dref=E.dref, dests=E.dests, chi=chi, buses=db.cluster(names, paths))
+                sref=E.sref, dref=E.dref, dests=E.dests, chi=chi)

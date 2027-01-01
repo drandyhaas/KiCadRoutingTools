@@ -1,27 +1,7 @@
-"""Detect buses / rivers from the geometry instead of naming them.
-
-The braid splits nets into flows with a hand-written rule -- "stub below
-the destination's bottom row goes to the south river" -- which is a fact
-about one board, not a routing concept. But the split itself is real:
-turning it off makes the entry assignment fail outright. So the groups
-need to be FOUND, not declared.
-
-Detection: pre-route every net as a TAUT string (taut_fast.relax_many --
-the shortest obstacle-aware path it can be pulled to, ignoring the other
-bus nets), then cluster the nets by how much of their length actually
-runs TOGETHER. Two nets share a bus when a long stretch of one path
-stays within a corridor width of the other; nets whose taut paths
-diverge belong to different buses.
-
-This is the same string machinery the campaign already uses, and it
-answers the question the hand-written rule was standing in for: which
-nets are going the same way?
-"""
+"""The taut string of each net of a bus: the shortest way round the obstacles it can be pulled to, the bus's other nets
+left out (taut_fast.relax_many), each worked out once (taut_paths and its memo)."""
 from __future__ import annotations
 
-import math
-
-import numpy as np
 from typing import Callable, Dict, List, Sequence, Tuple
 
 import atexit
@@ -319,88 +299,3 @@ def taut_paths(nets: Sequence[str],
     if dirty:
         _memo_save()
     return out
-
-
-def _resample(pts: List[Pt], step: float = 0.25) -> List[Pt]:
-    if len(pts) < 2:
-        return list(pts)
-    out = [pts[0]]
-    carry = 0.0
-    for a, b in zip(pts, pts[1:]):
-        seg = math.hypot(b[0] - a[0], b[1] - a[1])
-        if seg < 1e-9:
-            continue
-        t = step - carry
-        while t <= seg:
-            out.append((a[0] + (b[0] - a[0]) * t / seg,
-                        a[1] + (b[1] - a[1]) * t / seg))
-            t += step
-        carry = (carry + seg) % step
-    out.append(pts[-1])
-    return out
-
-
-def togetherness(pa: List[Pt], pb: List[Pt], width: float,
-                 ra=None, rb=None) -> float:
-    """Fraction of the SHORTER path's length that runs within `width`
-    of the other. 1.0 = they travel together the whole way. `ra` / `rb`:
-    the paths already resampled (cluster resamples each net once).
-
-    Vectorised: the squared distances are the same two subtractions,
-    two squares and one sum per pair of points, in the same order, so
-    the per-point minimum and the width test are bit-identical to the
-    scalar loop (cluster measured 4.2 s of a 50 s K35 fanout stage,
-    35M generator steps, 2026-09-06)."""
-    if ra is None:
-        ra = _resample(pa)
-    if rb is None:
-        rb = _resample(pb)
-    if not ra or not rb:
-        return 0.0
-    short, other = (ra, rb) if len(ra) <= len(rb) else (rb, ra)
-    S = np.asarray(short, dtype=float)
-    O = np.asarray(other, dtype=float)
-    dx = S[:, None, 0] - O[None, :, 0]
-    dy = S[:, None, 1] - O[None, :, 1]
-    best = (dx * dx + dy * dy).min(axis=1)
-    near = int(np.count_nonzero(best <= width * width))
-    return near / float(len(short))
-
-
-def cluster(nets: Sequence[str], paths: Dict[str, List[Pt]],
-            width: float = 1.5, thresh: float = 0.55) -> List[List[str]]:
-    """Cluster nets by how much of their length runs together.
-
-    Single link was the first choice -- a bus is a chain of neighbours,
-    and two nets at opposite edges of a wide bus need not be near each
-    other, only near the ones between. It CHAINS: measured on the
-    coherent ladder it gives 3 sensible buses at K21 but collapses to
-    ONE bus of 32 at K32 and one of 47 at K47, merging the west bundle
-    with the group that approaches from below. Adding nets adds links,
-    and single link needs only one.
-
-    `average` requires a net to run with the cluster as a whole, not
-    with one member of it, which is what stops the chain."""
-    sim = {}
-    rs = {n: _resample(paths[n]) for n in nets}
-    for i, a in enumerate(nets):
-        for b in nets[i + 1:]:
-            sim[(a, b)] = sim[(b, a)] = togetherness(paths[a], paths[b],
-                                                     width, rs[a], rs[b])
-    clus = [[n] for n in nets]
-
-    def link(ca, cb):
-        return sum(sim[(x, y)] for x in ca for y in cb) / (len(ca) * len(cb))
-
-    while len(clus) > 1:
-        best, bi, bj = -1.0, None, None
-        for i in range(len(clus)):
-            for j in range(i + 1, len(clus)):
-                v = link(clus[i], clus[j])
-                if v > best:
-                    best, bi, bj = v, i, j
-        if best < thresh:
-            break
-        clus[bi] = clus[bi] + clus[bj]
-        clus.pop(bj)
-    return sorted(clus, key=len, reverse=True)

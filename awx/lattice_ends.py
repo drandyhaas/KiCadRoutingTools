@@ -2120,17 +2120,6 @@ def rip(R, leg):
     return r
 
 
-def rivers(st):
-    """the place of each net of the plan state `st` in its RIVERS -- the nets whose taut paths run together
-    (lattice_capture.bus_state's buses), largest first, the rest after them, a pair whole: the order
-    the bus's ladder gives its nets. {net: place}"""
-    import make_bench as _mb
-    bs_ = sorted((list(b_) for b_ in st.get('buses') or ()), key=len, reverse=True)
-    in_ = {n_ for b_ in bs_ for n_ in b_}
-    lad = [n_ for rv_ in _mb.pairs_whole(bs_ + [[n_] for n_ in st['launch'] if n_ not in in_]) for n_ in rv_]
-    return {n_: i_ for i_, n_ in enumerate(lad)}
-
-
 class RoundWays:
     """THE WAY ROUND A ROW PART'S END, as the lanes' route's frame reads it (whole_frame.Group, _stack_rings), for a bus
     from array A to the parts `Bs`: each end's place on the walk round the parts and whether a lane comes in there from
@@ -2347,8 +2336,7 @@ def called(cap, name):
     if all(k_ == v_ for k_, v_ in name.items()):
         return cap
     st, its = cap['st'], lambda d: {name.get(k_, k_): v_ for k_, v_ in d.items()}       # noqa: E731
-    return dict(cap, st=dict(st, buses=[[name.get(n_, n_) for n_ in b_] for b_ in st.get('buses') or ()],
-                             **{k_: its(st[k_]) for k_ in ('byname', 'launch', 'src_pad', 'dst_pad')}))
+    return dict(cap, st=dict(st, **{k_: its(st[k_]) for k_ in ('byname', 'launch', 'src_pad', 'dst_pad')}))
 
 
 def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, forks=None, brief=False):
@@ -2398,7 +2386,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     its lanes laid by the one search (one_sides.search_pair). The state is left in the arrays, which are returned (the source's, then the parts'):
     each lane's route under its name there.
     `ban` {(x, y): net}: the points no via of another net may stand on (a walled pad's lesson); a way kept for a pour among them (lattice_array.leave_ways). `start`: the order the lanes are taken in -- 0 by name,
-    1 by their balls' place across the trunk at the source, 2 the same the other way, 3 by their place at the destination, 4 by the capture's rivers.
+    1 by their balls' place across the trunk at the source, 2 the same the other way, 3 by their place at the destination.
     `laid` (the arrays' states: state()): a search of this start made elsewhere on the same captures and board -- the arrays are prepared as the search
     prepares them and that state put on them, nothing searched. `prev` (the same): the state a round before laid with less kept (`far`) or ruled out
     (`ban`): the search goes on from its ways. Returns (the arrays, the state's worth: one_sides.worth). `group` (solve_group): the bus one of several
@@ -2597,14 +2585,10 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     RW = RoundWays(cap, Bp, A, Bs, rules)
 
     # (THE START: the order the lanes are taken in -- by name (0), whatever order the capture gives them in; by their
-    # balls' place across the trunk at the source (1), the other way (2), at the destination (3); by the capture's
-    # rivers (4); a pair at its first leg's)
-    river = rivers(st)
-
+    # balls' place across the trunk at the source (1), the other way (2), at the destination (3); a pair at its first
+    # leg's)
     def start_key(l_, start=start):
         g_ = min(l_, mate.get(l_, l_))
-        if start == 4:
-            return (river.get(l_, len(river)), l_)
         if not start:
             return (g_, l_)
         u_ = nat[g_][0] if start in (1, 2) else nat[g_][1]

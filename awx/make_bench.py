@@ -1,4 +1,4 @@
-"""make_bench.py -- a bus's nets between two parts of a board (pair_nets, pairs_whole), and the copper blocks of a board
+"""make_bench.py -- a bus's nets between two parts of a board (pair_nets), and the copper blocks of a board
 file by their text (walk_blocks, block_geom, strip_pair_copper)."""
 import os
 import re
@@ -97,29 +97,3 @@ def block_geom(block, token):
         return ((float(s.group(1)), float(s.group(2))), (float(e.group(1)), float(e.group(2))), L.group(1))
     a = re.search(r'\(at ' + _NUM + ' ' + _NUM + r'\)', block)
     return ((float(a.group(1)), float(a.group(2))), None, None)
-
-
-def pairs_whole(rivers):
-    """the rivers with each differential PAIR's two legs in ONE of them, the earlier leg's, side by side -- whether
-    the later leg stood in a later river or further along the same one: a prefix K that took one leg and not the other
-    ran that leg alone, as a single (the zynq LVDS bus: RX_D3_N in its second river, RX_D3_P in its fourth; TX_D3_P
-    and TX_D3_N three apart in one), and with the legs side by side a prefix cuts at most one pair (coherent_nets drops
-    that leg). A river left empty is dropped; the rivers keep their order"""
-    import pairs as _pairs
-    mate = {}
-    for p_, n_ in _pairs.pair_names([n for r in rivers for n in r], admit_all=True).values():
-        mate[p_], mate[n_] = n_, p_
-    out, taken = [], set()
-    for r in rivers:
-        row = []
-        for n in r:
-            if n in taken:
-                continue
-            row.append(n)
-            taken.add(n)
-            if n in mate and mate[n] not in taken:
-                row.append(mate[n])
-                taken.add(mate[n])
-        out.append(row)
-    return [r for r in out if r]
-

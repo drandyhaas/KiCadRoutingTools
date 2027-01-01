@@ -1615,7 +1615,7 @@ cuts), which the lay after it reads. A group has one round.
   own; each is asked what it stands in, and stands in everybody's way, as it
   is drawn. Where neither is clear there is no way: nothing is laid at the
   angle two points happen to stand at (`tests/test_622_eight_ways.py`).
-- **Four orders at once**, a fifth only where none of the four lays everybody.
+- **Four orders at once.**
   The board is read once: the process that read it goes on as four copies of
   itself, each with an order of its own, and puts the state worth the most on
   the arrays it read (`lattice_group.Forks`,
@@ -3751,7 +3751,7 @@ With nothing supplied, as on the benches:
 | `plan_audit.py`, `route_lanes.py` | a plan's checks before routing (run by `whole_audit.py`); a plan's lanes routed one at a time in band (`--plan`), with renders and a refused search's frontiers |
 | `ship_vias.py`, `rules.py` | Type VII on a via in a pad; the routing numbers |
 | `board_rules.py`, `copper_gates.py`, `pair_rules.py`, `pours.py` | the board's own rules as the router applies them (a hole with no copper, a pad's own clearance, cut-outs, the edge); what a track or a via a stage lays itself keeps off (the outline, keep-out areas, filled copper); a clearance rule between two kinds of nets, held pair by pair; every pour of the board named once, and those the step cut (the summary's `pours_cut`: a cost, no part of the verdict) |
-| `detect_buses.py`, `taut_clean.py` | a bus's nets grouped by the way they go, read off taut strings; a relaxed string checked clear of copper |
+| `detect_buses.py`, `taut_clean.py` | the taut string of each net of a bus; a relaxed string checked clear of copper |
 | `past_tracks.py` | the lines of the lanes that lie across another bus's tracks, drawn past them (`tests/test_622_past_tracks.py`) |
 
 **The braid's pieces:** `braid.py`.

@@ -93,19 +93,6 @@ def main():
     want = {'ENABLE': 'ENABLE', 'TEST/ENABLE': 'TEST/ENABLE', '/X': 'X', '/s/Y': 'Y'}
     if got != want:
         fails.append(f'net keys {got}, want {want}')
-    # ...and a bus keeps a pair's two legs in one river, the earlier leg's, side by side (make_bench.pairs_whole):
-    # a prefix K that took one leg ran it alone, as a single (the zynq LVDS bus's RX_D3_N in its second river, RX_D3_P in
-    # its fourth); a river a leg leaves empty goes
-    import make_bench as mb
-    got = mb.pairs_whole([['X', 'RX_D3_N', 'Y'], ['Z'], ['RX_D3_P', 'W'], ['V_P'], ['V_N'], ['Q_N', 'Q_P']])
-    want = [['X', 'RX_D3_N', 'RX_D3_P', 'Y'], ['Z'], ['W'], ['V_P', 'V_N'], ['Q_N', 'Q_P']]
-    if got != want:
-        fails.append(f'ladder rivers {got}, want {want}')
-    # ...side by side within one river too (the escape ladder's TX_D3_P TX_D4_P TX_D5_P TX_D3_N TX_D4_N TX_D5_N)...
-    got = mb.pairs_whole([['TX_D3_P', 'TX_D4_P', 'S', 'TX_D3_N', 'TX_D4_N']])
-    want = [['TX_D3_P', 'TX_D3_N', 'TX_D4_P', 'TX_D4_N', 'S']]
-    if got != want:
-        fails.append(f'ladder river {got}, want {want}')
     # ...and a prefix K never cuts a pair: the leg whose other leg lies beyond K is left out (coherent_nets.whole_pairs),
     # a single at the cut kept, and a K that cuts nothing is the plain prefix
     from coherent_nets import whole_pairs
