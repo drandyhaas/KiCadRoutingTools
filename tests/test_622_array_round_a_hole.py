@@ -14,7 +14,9 @@ Twelve by twelve balls at 1 mm without the six by six in the middle, a hole of 4
   3. the board asks what its project says (min_copper_edge_clearance), the clearance where that is more, and what
      the run was told goes before both
   4. the witness: with the edges not read, points and via sites stand in the hole
-  5. a small part's pad on the far side of the hole gets no track straight across it, nor through an area of the
+  5. where every point of the lattice stands far enough off the board's edge for a track but the outermost not for a via, no via site is there: a pin of a
+     connector had its via 0.1 mm nearer the edge than its board allows, and the whole step was thrown away for it
+  6. a small part's pad on the far side of the hole gets no track straight across it, nor through an area of the
      board that keeps tracks off, on the layers that says; a pad that itself stands nearer an edge than the board
      asks still has its ways off, none nearer than it stands
 
@@ -79,7 +81,8 @@ def lattice(pcb, rules=RULES, edges=True):
 def main():
     check = made.check
     with tempfile.TemporaryDirectory() as folder:
-        whole = lattice(board(folder, 'whole', False, 0.4))
+        whole_pcb = board(folder, 'whole', False, 0.4)
+        whole = lattice(whole_pcb)
         far = {q: HOLE.distance(shapely.Point(whole.X[q[0]], whole.Y[q[1]])) for q in set().union(whole.site_ok, *whole.free.values())}
         for k, (what, asks, rules, edge) in enumerate((('a board that asks for 0.4 mm', 0.4, RULES, 0.4), ('one that asks for less than the clearance', 0.05, RULES, 0.1),
                                                        ('a run that was told 0.25 mm', 0.4, {**RULES, 'edge': 0.25}, 0.25))):
@@ -90,6 +93,15 @@ def main():
             check('...and farther off the lattice of a board without the hole',
                   all(A.free[l_] == {q for q in its if far[q] >= r_t} for l_, its in whole.free.items()) and A.site_ok == {q for q in whole.site_ok if far[q] >= r_v},
                   {l_: len(its ^ A.free[l_]) for l_, its in whole.free.items()})
+        # ---- a row of via sites at the board's edge
+        from check_drc import board_edge_geometry
+        ring = shapely.MultiLineString([[*r, r[0]] for r in board_edge_geometry(whole_pcb.board_info, rect_ring=True)[0]])
+        off = {q: ring.distance(shapely.Point(whole.X[q[0]], whole.Y[q[1]])) for q in far}
+        rim = min(off.values())
+        A = lattice(whole_pcb, {**RULES, 'edge': rim - 0.1})           # (a track's half 0.05, a via's 0.15)
+        gone = whole.site_ok - A.site_ok
+        check('the outermost via sites nearer the board\'s edge than a via may stand are none, every point there as before', A.free == whole.free and gone and gone == {q for q in whole.site_ok if off[q] < rim + 0.05 - 1e-6},
+              (len(gone), rim, {l_: len(its ^ A.free[l_]) for l_, its in whole.free.items()}))
         # ---- a small part's track (pad_agents._Copper): the tracks that hang its pad on a lane
         pcb, box = board(folder, 'links', True, 0.4), (AT[0] - 8, AT[1] - 8, AT[0] + 8, AT[1] + 8)
         pcb.board_info.keepouts = [*(pcb.board_info.keepouts or []), dict(polygon=[(AT[0] - 1, AT[1] - 9), (AT[0] + 1, AT[1] - 9), (AT[0] + 1, AT[1] - 7), (AT[0] - 1, AT[1] - 7)],

@@ -912,13 +912,13 @@ class Array:
         pts = shapely.points(X[gi], Y[gj])
         d_ = shapely.distance(edges, pts)
         off = ~shapely.covers(board, pts)
-        hit_t = off | (d_ < r_t)
-        if not hit_t.any():
+        hit_t, hit_v = off | (d_ < r_t), off | (d_ < r_v)
+        if not (hit_t.any() or hit_v.any()):            # (a via keeps its own half off, more than a track's: a row of sites may stand too near where every point of it is well)
             return
         hit = {(int(i_), int(j_)) for i_, j_ in zip(gi[hit_t], gj[hit_t])}
         for l_ in self.free:
             self.free[l_].difference_update(hit)
-        ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[off | (d_ < r_v)], gj[off | (d_ < r_v)])}
+        ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[hit_v], gj[hit_v])}
         self.site_ok -= ko
         for q in ko:
             self.site_nets.pop(q, None)
