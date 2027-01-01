@@ -285,7 +285,7 @@ GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
 GRID_COARSE = 0.1            # the grid a board routes on
 GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot end on GRID_COARSE
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
-COARSE_FIRST_NETS = 300      # a board of more nets takes its first route pass on GRID_COARSE, whatever its pins ask (first_grid)
+MANY_NETS = 300              # a board of more nets routes every net anew on GRID_COARSE, whatever its pins ask (first_grid), and its bus step lays no group again from another start
 CLOSE_BALLS = 0.8, 16        # ...but for one with an array of more balls than this, nearer to one another than this (mm)
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
@@ -1981,7 +1981,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     lattice_parts = [ref for ref, _t in fine_parts] if moves is not None else []
     n_nets = sum(1 for n in pcb.nets.values() if n.name and len(n.pads) >= 2)
     congested = n_nets > CONGESTED_NETS or any(t == 'bga' and p <= 0.8 for _, t, p in parts)
-    if not finish and n_nets > COARSE_FIRST_NETS and not any(
+    if not finish and n_nets > MANY_NETS and not any(
             t == 'bga' and p < CLOSE_BALLS[0] - 1e-6 and len(pcb.footprints[ref].pads) > CLOSE_BALLS[1] for ref, t, p in parts):
         extra['first_grid'] = GRID_COARSE
 

@@ -1684,13 +1684,14 @@ def left_out(sj):
 OTHER_STARTS = 3
 
 
-def _other_starts(its, lay, look, work, name, log):
+def _other_starts(its, lay, look, work, name, log, most=OTHER_STARTS):
     """THE GROUP LAID AGAIN FROM ANOTHER START OF ITS ENDS, WHERE ITS LANES LEAVE A PAD NO WAY AND NONE OF THEM CAN STEP ASIDE FOR IT. `its`: what _lay_group returned of the group NAME, looked at
     (`look`: _other_pads, _shut_out). Every bus is whole there, no rule broken and no pad walled in, and the board ships with a net open all the same, for no later step moves a lane. Seldom: of 44
     boards' steps none left such a net or pad. On one board of two layers, its chip in several places a few hundredths of a millimetre apart, seven lays did and four did not: the seven shipped
     with a net open, the four whole. The ends are searched
     from several orders of the lanes; the best one not laid yet is laid (`lay(tag, after=)`: no finer size is tried for it), OTHER_STARTS times at the most, and no more after one that is given up:
-    they come the best first. Returns the lay that leaves the
+    they come the best first. MOST 0, on a board of many nets (autoroute.MANY_NETS): none. What a lay costs grows with the nets and balls of the board, there it is a third to half of the hour, and of
+    six such lays none was better. Returns the lay that leaves the
     least, as the rungs are judged and then by what it leaves no way, with `other_starts` in its summary: [what each left no way].
 
     SUPPLY PADS ALONE ARE NO REASON ON A BOARD WITH INNER LAYERS: the steps after this one join such a pad to its plane, and the one group laid again for some, a quarter of an hour each time, came
@@ -1700,9 +1701,9 @@ def _other_starts(its, lay, look, work, name, log):
     key = lambda got: (*_group_key(got[3]), len(left_out(got[3])))         # noqa: E731
     asks = lambda sj: left_out(sj) if 'plan_leaves' in sj or any((sj.get(q) or {}).get('left') for q in ('shut_out', 'parted')) else []         # noqa: E731
     left, told, board = asks(its[3]), [], os.path.join(work, f'{name}.kicad_pcb')
-    while left and len(told) <= OTHER_STARTS:
+    while left and len(told) <= most:
         told.append(left)
-        if len(told) > OTHER_STARTS or not lattice_group.starts_left(negotiated_buses.ends_of(board)):
+        if len(told) > most or not lattice_group.starts_left(negotiated_buses.ends_of(board)):
             break
         log(f'route_bus: === {", ".join(left)}: left no way by the lanes, and none of them can step aside -- the group laid again from the next best start of its ends')
         t0, two = time.time(), look(lay(f'{name}.other{len(told)}', after=board))
@@ -1862,7 +1863,8 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         router = router_buses(pcb, buses) if _router_on() else []
         for r_ in router:
             log(f"route_bus: router bus {r_['src']} -> {r_['dest']}, {r_['nets']} nets ({', '.join(r_['names'])})")
-    groups = bus_groups(buses)
+    import autoroute as ar
+    groups, large = bus_groups(buses), sum(1 for n_ in pcb.nets.values() if n_.name and len(n_.pads) >= 2) > ar.MANY_NETS
     cur, runs, codes, routers, unheld = board, [], [], [], []
     run_sizes = sizes
     # THE PAIRS NO BUS HAS GO FIRST: led out of the arrays while their balls are bare (served_pairs.led_first)
@@ -1904,7 +1906,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
                 return (step_out, step_json, code, sj_, *more)
             # ...AND LAID AGAIN WITH WHAT ITS LAY TEACHES, where it teaches anything (_lay_taught), AND FROM ANOTHER START
             # where its lanes leave a net or a pad no way all the same (_other_starts)
-            step_out, step_json, code, sj_, got, recs = _other_starts(look(_lay_taught(lay, work, name, env_, log, parts)), lay, look, work, name, log)
+            step_out, step_json, code, sj_, got, recs = _other_starts(look(_lay_taught(lay, work, name, env_, log, parts)), lay, look, work, name, log, 0 if large else OTHER_STARTS)
             routers += recs
             codes.append(code)
             for r_ in got or [dict(src=g_[0], dest=g_[1], exit=None, grade=None, summary=None) for g_ in grp]:

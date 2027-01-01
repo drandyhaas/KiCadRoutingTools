@@ -1327,7 +1327,8 @@ alone on its array a group of one:
    route step's plan, and no lane can step aside for it (`_other_starts`): up
    to three more lays, each from the best start left, no finer size tried for
    them, and the one that leaves the least stands; none after one that is given
-   up, and none for supply pads alone where the board has inner layers, whose
+   up, none on a board of more than 300 nets, where one lay is a third to half of the
+   hour, and none for supply pads alone where the board has inner layers, whose
    planes the later steps join them to. Such a board ships with a
    net open, for no later step moves a lane. It is rare, none of 44 boards'
    steps. On one board of two layers eleven lays differed by a few hundredths

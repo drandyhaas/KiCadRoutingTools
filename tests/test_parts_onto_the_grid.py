@@ -237,7 +237,7 @@ def test_analyze(tmp, one, two):
     route = next(r for r in AP.plan_steps(d)['steps'] if r['tag'] == 'route')
     check('   tracks that lie closer on the fine grid: that one from the second pass on', (d['grid'], AP.later_grid(d)) == (AP.GRID_COARSE, AP.GRID_FINE) and 'passes after the first' in route['why']
           and AP.later_grid(a) == AP.GRID_COARSE and 'later_grid' not in a, (d['grid'], d.get('later_grid'), route['why'][:120]))
-    most, balls, AP.COARSE_FIRST_NETS = AP.COARSE_FIRST_NETS, AP.CLOSE_BALLS, 0
+    most, balls, AP.MANY_NETS = AP.MANY_NETS, AP.CLOSE_BALLS, 0
     try:
         many, close = quiet(AP.analyze, two, keep_placement=True, **rules), None
         route = next(r for r in AP.plan_steps(many)['steps'] if r['tag'] == 'route')
@@ -249,7 +249,7 @@ def test_analyze(tmp, one, two):
         AP.CLOSE_BALLS = 0.5, 16
         close.append(quiet(AP.analyze, array, **rules).get('first_grid'))
     finally:
-        AP.COARSE_FIRST_NETS, AP.CLOSE_BALLS = most, balls
+        AP.MANY_NETS, AP.CLOSE_BALLS = most, balls
     check('   many nets on the fine grid: the first pass takes the coarse one', got == (AP.GRID_FINE, AP.GRID_COARSE, AP.GRID_COARSE, AP.GRID_FINE) and 'in the first pass' in route['why'], (got, route['why'][:200]))
     check('   ...not with fewer', 'first_grid' not in k and AP.first_grid(k) == AP.GRID_FINE, k.get('first_grid'))
     check('   ...nor with an array of balls closer than that', close == [None, AP.GRID_COARSE], close)
@@ -354,11 +354,11 @@ def test_bus_step(tmp, off):
     import route_bus as rb
     on = board(os.path.join(tmp, 'on.kicad_pcb'), [('20.2', '20.2')])
     got = [quiet(rb.chain_grids, b) for b in (off, on)]
-    most, AP.COARSE_FIRST_NETS = AP.COARSE_FIRST_NETS, 0
+    most, AP.MANY_NETS = AP.MANY_NETS, 0
     try:
         got.append(quiet(rb.chain_grids, off))
     finally:
-        AP.COARSE_FIRST_NETS = most
+        AP.MANY_NETS = most
     check('8. the grids as the board stands: a part off the coarse one, the same part on it, and off it on a board of many nets', got == ['0.05 0.05', '0.1 0.1', '0.1 0.05'], got)
     pcb, given = parsed(on), {**os.environ, rb.GRIDS_SETTING: '0.1 0.05'}
     with awx_settings.given(given):
