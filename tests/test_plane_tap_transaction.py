@@ -33,6 +33,9 @@ on that net's own track (or, in check 3, nothing); the reconnect of a ripped net
 7. A net that one tap ripped and that is still a pad short is ripped for the next pad's tap too: that tap is a
    transaction with it as well. Before: the net was on the list of ripped nets already, so the second tap counted no
    victim, was kept unasked, and the net was left with none of its tracks.
+8. A net that three taps in a row could not be routed round is ripped for no pad after them (TAPS_UNDONE_IN_A_ROW); one
+   tap of them that stands, and the count begins anew. Before: the 38 ground balls of one array asked the same supplies
+   for the same room one after the other, and each time all of a route run was spent on it.
 """
 import contextlib
 import io
@@ -262,8 +265,65 @@ def main():
     check('7. a net ripped again for the next pad, and not joined round that tap, keeps what it had', now == first,
           f'{len(first)} track(s) after the first tap, {len(now)} after the second')
 
+    # 8. one pad after another asks for the same net
+    asked, runs = one_after_another(tmp, joins=())
+    check('8. a net that three taps in a row could not be routed round is ripped for none after them', asked == [True] * 3 + [False] * 3 and runs == 3, f'asked of pad after pad: {asked}, reconnects {runs}')
+    asked, runs = one_after_another(tmp, joins=('X3',))
+    check('8. ...a tap that stands begins the count anew', asked == [True] * 6 and runs == 6, f'asked of pad after pad: {asked}, reconnects {runs}')
+
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks hold' + (': FAIL ' + '; '.join(BAD) if BAD else ''))
     return 1 if BAD else 0
+
+
+def one_after_another(tmp, joins):
+    """Six pads of G, X1 to X6, each with no way to its plane but by a tap that rips A; the reconnect joins A round the taps of the pads JOINS alone.
+    -> (of each pad in turn, whether its tap might rip A, how many reconnects were run)"""
+    import repair_planes as rdp
+    import route
+    from kicad_parser import Segment, parse_kicad_pcb
+    path = os.path.join(tmp, 'row.kicad_pcb')
+    write_board(path, [('Y', 4.0, 4.0, 'G', 'th', 1.0, 1.0), ('A1', 6.0, 12.0, 'A', 'F.Cu', 0.5, 0.5), ('A2', 14.0, 12.0, 'A', 'F.Cu', 0.5, 0.5)]
+                + [(f'X{i}', 3.0 + 2 * i, 8.0, 'G', 'F.Cu', 0.5, 0.5) for i in range(1, 7)],
+                [('G', 'In1.Cu', FULL)], [(6.0, 12.0, 14.0, 12.0, 'A', 'F.Cu')])
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(path)
+    a = {n.name: i for i, n in pcb.nets.items()}['A']
+    asked, runs, at = {}, [], []
+
+    def no_tap(*_a, **_k):
+        return SimpleNamespace(success=False, segments=[], via=None, clearance_used=None, blocked_cells=[], params_label=None, reused_via_pos=None)
+
+    def rip_tap(pad, pad_layer, net_id, pcb_data, tap_config, config, max_search_radius, via_size, via_drill,
+                max_rip_nets, protected, first_failure, ripped_net_ids, verbose, write_lists=None, **_k):
+        asked.setdefault(pad.component_ref, a not in protected)
+        if a in protected:
+            return None
+        rdp._rip_net_from_pcb(pcb_data, a)
+        for lst in write_lists or ():
+            lst[:] = [d for d in lst if d.get('net_id') != a]
+        ripped_net_ids.append(a)
+        at[:] = [pad.component_ref]
+        return SimpleNamespace(success=True, clearance_used=None, blocked_cells=[], params_label=None, reused_via_pos=None, segments=[],
+                               via={'x': pad.global_x, 'y': 10.0, 'size': 0.5, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu'], 'net_id': net_id})
+
+    def sub_route(_input, _output, net_names, **k):
+        if list(net_names) != ['A'] or not at:
+            return 0, 1, 0.0, {'results': []}
+        runs.append(at.pop())
+        if runs[-1] not in joins:
+            return 0, 1, 0.0, {'results': []}
+        laid = [Segment(start_x=6.0, start_y=12.0, end_x=14.0, end_y=12.0, width=0.15, layer='F.Cu', net_id=a)]
+        k['pcb_data'].segments.extend(laid)
+        return 1, 0, 0.0, {'results': [{'net_id': a, 'new_segments': laid, 'new_vias': []}]}
+    keep = (rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route)
+    rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route = no_tap, rip_tap, sub_route
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            rdp.repair_planes(path, '', ['G'], ['In1.Cu'], track_width=0.15, clearance=0.15, zone_clearance=0.15, grid_step=0.1, via_size=0.5, via_drill=0.3,
+                              routing_layers=list(LAYERS), pcb_data=pcb, return_results=True, dry_run=True, rip_blocker_nets=True)
+    finally:
+        rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route = keep
+    return [asked.get(f'X{i}') for i in range(1, 7)], len(runs)
 
 
 NEW_TRACK_CELL = (8.0, 13.5)     # on the route the reconnect lays for A round the tap

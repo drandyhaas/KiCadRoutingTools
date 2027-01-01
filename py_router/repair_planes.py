@@ -251,6 +251,11 @@ def _via_site_consensus_blocker(pad, pcb_data, blocker_config, net_id,
 # set KICAD_PLANE_PARTIAL_RESTORE=1 to A/B the old policy on a corpus replay.
 _PLANE_PARTIAL_RESTORE = env_knobs.PLANE_PARTIAL_RESTORE
 
+#: A net that so many taps in a row could not be routed round is ripped for none after them in this run, until one it was ripped for stands. Each such tap routes its victims again with all
+#: a route run has, a quarter of a minute, and is undone: the 38 ground balls of one array asked the same two supplies for the same room one after the other, 47 times in eleven minutes, and had
+#: none of it. Over 403 such taps on 96 boards' steps three in a row lost one tap that stood
+TAPS_UNDONE_IN_A_ROW = 3
+
 # #517 (#480): repair ORDER -- most-constrained-first net order, and two
 # phases of pads (free-space taps first, rip-requiring pads last; the
 # 2026-07-30 A/B ladder's winner, sets 1-5: completion flat, drc -7, rips
@@ -1720,6 +1725,7 @@ def _repair_planes_all(
     # restored by the success-path settle: input copper stripped at write,
     # kept pieces emitted as new copper (board==file), gap left for reconnect.
     partial_restores: List = []
+    undone_by: Dict[int, int] = {}      # net -> how many taps in a row it could not be routed round (_rip_tap)
     # Trace-to-existing-plane-copper reaches the full via-search radius
     # (max_search_radius, the --max-search-radius CLI value) so a boxed pad whose
     # nearest existing same-net via sits past a smaller cap is still reachable
@@ -2012,7 +2018,9 @@ def _repair_planes_all(
                     -> the tap's result for the caller to lay, or None."""
                     from check_connected import check_net_connectivity
                     live = return_results or not dry_run
-                    barred: Set[int] = set()
+                    # (nor a net that the last taps before this one could not
+                    # be routed round: the balls of one supply stand alike)
+                    barred: Set[int] = {n for n, k in undone_by.items() if k >= TAPS_UNDONE_IN_A_ROW}
                     zones = list(getattr(pcb_data, 'zones', None) or [])
                     label = f"{pad.component_ref}.{pad.pad_number}"
 
@@ -2125,6 +2133,8 @@ def _repair_planes_all(
                             # copper its passes edited in place. Built again
                             # on demand.
                             shared_maps.drop_maps()
+                            for n in off:
+                                undone_by.pop(n, None)
                             print(f"    Pad {label} ({pad_layer})...",
                                   end=" ", flush=True)
                             return rr
@@ -2137,6 +2147,8 @@ def _repair_planes_all(
                         barred.update(worse)
                         if not set(worse) & set(off):
                             barred.update(off)
+                        for n in set(off) & barred:
+                            undone_by[n] = undone_by.get(n, 0) + 1
                         lost = ', '.join(pcb_data.nets[n].name
                                          for n in (worse or off)
                                          if n in pcb_data.nets)
