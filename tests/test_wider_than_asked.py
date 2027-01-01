@@ -28,6 +28,8 @@ at it, or at a signal's.
    would save more is drawn, and any other pour of the net takes any width.
 8. NO WIDER THAN A RULE OF THE BOARD LETS IT BE (#2353): the maximum of a track_width rule in the .kicad_dru, be it for the net, for one
    layer, or for what lies in a rule area or a part's courtyard, where only the track there is held to it. CONTROL: without it 3 mm.
+   And a net whose rule sets a minimum above the run's track width is drawn as wide as any other, for it has no impedance. CONTROL: one of a
+   tuning profile stays as it is.
 """
 import contextlib
 import io
@@ -353,8 +355,8 @@ def main():
                            ' (fp_rect (start -4 -5) (end 4 5) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd")))')
             return b
 
-        def rule(condition, layer=''):
-            return f'(version 1)\n(rule "most" {layer}(constraint track_width (max 0.6mm)) (condition "{condition}"))\n'
+        def rule(condition, layer='', window='(max 0.6mm)'):
+            return f'(version 1)\n(rule "most" {layer}(constraint track_width {window}) (condition "{condition}"))\n'
         net = "A.NetName == 'VBUS'"
         r = finished(line(left=3.0, right=3.0), td, 'free')[0]['VBUS']
         ok([w for *_x, w in r] == [3.0], f'8. no rule: 3 mm -- {r}')
@@ -362,6 +364,15 @@ def main():
         ok([w for *_x, w in r['VBUS']] == [0.6] and rec['wider_than_asked']['VBUS']['widest_mm'] == 0.6 and not widths(out), f"8. a rule for the net: its 0.6 -- {r['VBUS']}, {widths(out)}")
         r, _rec, out = finished(two_layers(), td, 'layer rule', rules=rule(net, '(layer "B.Cu") '))
         ok([w for *_x, w in r['VBUS']] == [3.0, 0.6, 3.0] and not widths(out), f"8. a rule for the net on B.Cu: 0.6 there and 3 on F.Cu -- {r['VBUS']}, {widths(out)}")
+        for window, wide in (('(min 0.5mm)', 3.0), ('(min 0.5mm) (max 0.8mm)', 0.8), ('(min 0.5mm) (max 0.5mm)', 0.5)):
+            r, _rec, out = finished(line(left=3.0, right=3.0), td, 'window', rules=rule(net, window=window))
+            ok([w for *_x, w in r['VBUS']] == [wide] and not widths(out), f"8. a rule of {window} and a track of 0.3: {wide} -- {r['VBUS']}, {widths(out)}")
+        entry = {'signal_layer': 'F.Cu', 'top_reference_layer': '', 'bottom_reference_layer': 'B.Cu', 'delay': 6000000, 'diff_pair_gap': 0, 'width': 400000}
+        pro = {'net_settings': {'classes': [{'name': 'Default', 'clearance': GAP, 'track_width': 0.2, 'tuning_profile': 'P50'}]},
+               'tuning_profiles': {'meta': {'version': 0}, 'tuning_profiles_impedance_geometric': [
+                   {'profile_name': 'P50', 'type': 0, 'target_impedance': 50.0, 'enable_time_domain_tuning': False, 'via_overrides': [], 'via_prop_delay': 0, 'layer_entries': [entry]}]}}
+        r = finished(line(left=3.0, right=3.0, w=0.4), td, 'profile', pro=pro, rules=rule(net, window='(min 0.3mm)'))[0]['VBUS']
+        ok([w for *_x, w in r] == [0.4], f'8. CONTROL: a net of a tuning profile stays at its 0.4 -- {r}')
         for name, condition in (('a rule area', "A.intersectsArea('room')"), ("a rule area, the net's tracks alone", f"{net} && A.intersectsArea('room')"), ('a courtyard', "A.intersectsCourtyard('U7')")):
             r, _rec, out = finished(with_room(), td, 'place', rules=rule(condition))
             r = r['VBUS']

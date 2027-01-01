@@ -3193,7 +3193,11 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     from protected_nets import GEOMETRY_REASONS, MATCHED_REASONS, read_for_pcb_data
     from rail_widths import (beyond_asked, narrow_places, one_after_the_other, said_places,
                              useful_widths, widen_rails, without_needless_ends)
-    _held = (set(getattr(config, 'net_layer_widths', None) or ())
+    # (a net that only keeps to a rule's window has no impedance: its widths are this run's track width, moved into the window)
+    _rules = getattr(config, 'rules', None)
+    _held = ({n for n, by in (getattr(config, 'net_layer_widths', None) or {}).items()
+              if _rules is None or _rules.tuning_profile(n) is not None
+              or any(abs(w - _rules.clamp_track_width(n, l, config.track_width)) > 1e-9 for l, w in by.items())}
              | set(getattr(config, 'coplanar_net_ids', None) or ()))
     try:
         _prot = {n: why for n, why in read_for_pcb_data(pcb_data, input_file).items()
