@@ -1635,6 +1635,9 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         return f
 
     # ---- first: everybody takes the cheapest, sharing priced up round by round
+    EVEN = 3            # (so many rounds on end in which no fewer share, and they stop: who shares still is settled in the turns. Each round asks at a third more for what is shared, and who finds
+    #                       no way round it looks through ever more ways that cost less: the last eight rounds over the same four lanes took 300 s of one search's 500)
+
     def rounds(self, n=25, grow=1.3, cap=1000.0):
         self.pen, self.seeking, self.cu, self.off_grid, self.off_vias, self._crossed, self._past = False, True, {}, {}, {}, {}, {}
         # (EACH WEIGHS WHAT IT STANDS TO LOSE: a pad one part in as many ways as it has. With the full weight the lanes arranged themselves round
@@ -1643,7 +1646,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.p.update((k, 1.0 / self.others[k].near) for k in order if self.rank(k))
         # (WHO IS IN NOBODY'S WAY, AND NOBODY IN ITS, IS NOT ASKED AGAIN: it keeps its way while the others look for theirs. What frees itself
         # beside it later it finds in `again`, which asks everybody)
-        todo = set(order)
+        todo, fewest, since, were = set(order), None, 0, None
         for r in range(n):
             self.pres = 0.0 if r == 0 else min(0.5 * grow ** (r - 1), cap)
             none = []
@@ -1677,9 +1680,13 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             self.log(f'  ONE SEARCH round {r}: sharing {nl} lanes, {len(hot) - nl} others; with no way {len(none)}; {self.told()}; {time.time() - self.t0:.0f} s', flush=True)
             self.tell('looking for places', len(hot) + len(none), len(self.order))
             todo = {*hot, *none}
-            if not nl and not none:
-                # (no lane shares: what the others still do is settled in a few turns, the lanes standing)
-                return not hot and len(order) == len(self.order)
+            if not nl and none in ([], were):
+                # (no lane shares: what the others still do is settled in a few turns, the lanes standing. Who had no way in the round before either has none to wait for)
+                return not hot and not none and len(order) == len(self.order)
+            fewest, since = ((nl, len(hot)), 0) if fewest is None or (nl, len(hot)) < fewest else (fewest, since + 1)
+            if since >= self.EVEN:
+                break
+            were = none
         return False
 
     def crossed(self):
@@ -1716,6 +1723,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
     #                       way on to find, still had 48 of 453 parties waiting at the limit, fewer and fewer, and served every one of them after 36 a party. But for so many
     #                       placings no more than LONG in all: with 1530 parties a placing takes ten times as long, and one search with half of them waiting took 1000 s to
     #                       come to the limit)
+    TIRED = 4           # (...and after so many times as many placings as there are parties with no fewer waiting, those that wait then are SET ASIDE and the others have their turn: of 541
+    #                       searches that settled nine stood still for so long. Two pins that fought for one place kept 320 pads, which wait till no lane, ball or pin does, from ever being asked)
 
     def turns(self, lim=None, say=500, old=None):
         """`old` {party: way}: from these ways, nothing laid yet; else from those that stand. In `lim` placings; where none are given in EACH a party, and the whole search, from no ways of a
@@ -1764,7 +1773,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         # when those are settled: laid again the moment it falls, it stands in the next one's way and falls again with whom it hangs on)
         rank = {k: self.rank(k) for k in self.order}
         qs = [collections.deque(k for k in q if rank[k] == r) for r in range(3)]
-        n, since, back, dry, now, low, best, fell = 0, 0, 0, 0, 0, None, None, 0
+        n, since, back, dry, now, low, best, fell, aside, shut = 0, 0, 0, 0, 0, None, None, 0, [], set()
         self.hist = []
         while any(qs) and n < min(fell + lim, most):
             while now < 3 and dry >= len(qs[now]):          # (none of this rank waits, or none of those that do has a way at all)
@@ -1774,12 +1783,15 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             k = qs[now].popleft()
             if self.way.get(k) is not None:
                 continue
-            n += 1
-            self.p[k] += self.hard
-            w = self.ask(k)
+            w = None
+            if k not in shut:
+                n += 1
+                self.p[k] += self.hard
+                w = self.ask(k)
             if w is None:
                 qs[now].append(k)
                 dry += 1
+                shut |= {k} & self.lanes.keys()         # (a lane that had no way has none yet where nobody made room. Who can hang on others may have one as soon as one of them stands)
                 continue
             now = dry = 0
             cu = self.copper(k, w)
@@ -1810,6 +1822,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                 for h in (o, *lean):
                     self.off(h)
                     put.append(h)
+            if put:
+                shut.clear()
             self.seen(k, w, put, n)
             for o in sorted(put, key=lambda o: (-self.p[o], str(o))):
                 qs[rank[o]].append(o)
@@ -1828,7 +1842,15 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                 for h, w_ in best[0].items():
                     if self.on_whom(h, w_):
                         self.set_(h, w_)
-                qs, since, back, self.stuck = [collections.deque(d) for d in best[1]], n, back + 1, True
+                qs, since, back, self.stuck, m = [collections.deque(d) for d in best[1]], n, back + 1, True, low
+                shut.clear()
+            if m == low and any(m) and n - fell >= self.TIRED * len(self.order):
+                r = next(r for r in range(3) if qs[r])
+                self.log(f'  ONE SEARCH: {len(qs[r])} set aside after {n} placings, {sum(m) - len(qs[r])} others to have their turn: {[str(k) for k in qs[r]][:12]}', flush=True)
+                aside += qs[r]
+                qs[r].clear()
+                m = low = tuple(len(d) for d in qs)
+                best, since, fell = (best[0], [list(d) for d in qs]), n, n
             self.tell(None, sum(m))
             if n % 100 == 0:
                 self.hist.append((n, sum(m)))
@@ -1836,7 +1858,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             if n % say == 0:
                 self.log(f'  ONE SEARCH placing {n}: {sum(m)} wait ({sum(x in self.lanes for x in qs[0])} lanes), fewest {sum(low)}; '
                          f'hardest {max(self.p.values()):.0f}; {self.told()}; {time.time() - self.t0:.0f} s', flush=True)
-        q = [k for d in qs for k in d if self.way.get(k) is None]
+        q = [k for d in (*qs, aside) for k in d if self.way.get(k) is None]
         top = sorted(self.p, key=lambda a: -self.p[a])[:12]
         self.log(f'  ONE SEARCH {"DONE" if not q else "STOPPED"} after {n} placings: {len(q)} wait {[str(k) for k in q][:12]}, fewest {sum(low) if low else 0}, back to it {back} times; '
                  f'hardest {[(str(a), round(self.p[a], 1)) for a in top]}; {self.told()}; ways asked {self.asked}, {time.time() - self.t0:.0f} s', flush=True)

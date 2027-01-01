@@ -33,7 +33,8 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
     via among it; none goes out where the net has no pad elsewhere; one that finds no way to the rest goes out itself and pays for the join left to the later steps;
     a pad of another part has its one via and its way on hangs like a ball; two of them on one via need one way on from it, and it ends on neither.
 16. a ball that ended on a neighbour's via is laid again when that via has moved away.
-17. a ball that is to have a via of its own (the lanes shut it in where it went out on its own layer) does not keep that way when the search goes on.
+17. a ball that is to have a via of its own (the lanes shut it in where it went out on its own layer) does not keep that way when the search goes on;
+18. two balls that fight for one place are set aside once that comes to nothing, and the pad that waits till no ball does has its turn.
 """
 import os
 import sys
@@ -945,6 +946,22 @@ told, was = s.handed_on(), {k: w[4] for k, w in s.way.items()}
 s, _ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
 s.better = lambda only=None: None
 check('17. ...with none named every way is kept', s.go_on(told) and {k: w[4] for k, w in s.way.items()} == was, (was, s.way))
+
+# ---- 18: a fight that comes to nothing
+def fight(tired=None):
+    S, said = side(), []
+    S.agents = [ball(S, 'X', 8, (5, 4), [(5, 5)]), ball(S, 'Y', 9, (5, 6), [(5, 5)])]
+    s = OS.Search([S], [], {}, [], log=lambda t, **_k: said.append(t), pads=[pad(S, 'C', 7, (2.0, 2.2), [(2, 2)]), way_on(S, 'on', 'C')])
+    s.TIRED = tired or s.TIRED
+    return s, s.rounds() or s.turns(), said
+
+
+s, ok, said = fight()
+n = [int(t.split('after ')[1].split()[0]) for t in said if 'set aside' in t]
+check('18. two balls with one place between them: one of them has it, the other is set aside after four times as many placings as there are parties, and the way on that waited has its turn',
+      not ok and s.way.get('on') is not None and len(s.left) == 1 and s.left[0] in ('X', 'Y') and n and 16 <= n[0] <= 24 and s.placings <= n[0] + 2, (ok, s.left, n, s.placings, s.way.get('on')))
+s, ok, said = fight(tired=99)
+check('18. ...where the two fight on, it is never asked (the path under test)', not ok and s.way.get('on') is None and s.placings >= 40, (s.way, s.placings))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

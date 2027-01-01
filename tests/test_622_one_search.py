@@ -37,7 +37,8 @@
    says that never asked before, whatever its ends cost by then;
 22. a whole search is not cut off while fewer and fewer wait: its limit of placings counts from where fewer last did, four times as long in all at the most, and past the limit for
    no more than so many placings in all; one that goes on from the ways of a field before, or is given its placings, takes no more than it is given. An array of 453 parties was left with 48 of them waiting at the limit, where three
-   times as many placings served every one.
+   times as many placings served every one;
+23. the rounds stop where no lane shares, whoever has no way at all, and where no fewer share for three on end; who had no way is asked again only once somebody has made room.
 """
 import heapq
 import math
@@ -615,6 +616,31 @@ got = [cut_off(12, 2, long=5), cut_off(12, 6, long=5)]
 check('22. ...and for no more than so many placings in all, but its own limit always', got == [(False, 5, 7), (False, 6, 6)], got)
 got = [cut_off(5, 2, lim=2), cut_off(5, 2, old={})]
 check('22. ...and no more than two where two are given, or where it goes on from a field before', got == [(False, 2, 3)] * 2, got)
+
+# ---- 23. what comes to nothing does not go on
+def told(nl, order_b, shut=()):
+    """a search of `nl` lanes whose lanes `shut` have a pin with no step and no via: (its console, whom it asked one after the other, it, whether all were laid)"""
+    Q, A, _B = bus(nl, order_b)
+    for k in shut:
+        c = Q.lanes[f'L{k}'].ends[0][1][0][0]
+        i, j = divmod(c, A.nj)
+        A.go[:, :, i, j] = OS.SHUT
+        A.place(None)[c] = False
+    said, asked, ask = [], [], Q.ask
+    Q.log = lambda s, **_k: said.append(s)
+    Q.ask = lambda k: (asked.append(k), ask(k))[1]
+    ok = Q.run()
+    return said, asked, Q, ok
+
+
+said, asked, Q, ok = told(4, [0, 3, 1, 2], shut=(2,))
+n_ = [s_ for s_ in said if 'ONE SEARCH round' in s_]
+check('23. a lane with no way at all does not hold up the rounds', not ok and [str(k) for k in Q.left] == ['L2'] and len(n_) < 8 and 'sharing 0 lanes' in n_[-1] and 'with no way 1' in n_[-1], (ok, Q.left, n_))
+check('23. ...nor is it asked again and again in the turns', asked.count('L2') <= len(n_) + 2, (asked.count('L2'), len(n_)))
+Q, _A, _B = bus(3, [0, 1, 2])
+said, Q.log, Q.foes = [], lambda s, **_k: said.append(s), lambda k, w, cu: {'L0'} if k == 'L1' else set()           # (two that always share)
+Q.rounds()
+check('23. three rounds on end with no fewer that share: the turns settle the rest', len(said) == 1 + Q.EVEN and 'sharing 1 lanes' in said[-1], said)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
