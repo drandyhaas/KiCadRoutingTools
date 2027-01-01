@@ -5161,6 +5161,11 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 break
             if r.get('only_on'):
                 continue
+            why = best and best[0] and nothing_to_close(start, *best)
+            if why:
+                skip_from(k, 0, why)
+                done = True
+                break
             # the narrower rung routes the whole step again, from its start
             print(f"  {len(best[0]['open_nets']) if best and best[0] else '?'} net(s) "
                   f"open: routing every net again at the {r['name']} sizes ({rung_text(r)})", flush=True)

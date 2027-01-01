@@ -24,7 +24,8 @@ whatever is routed first, and the route step ran up to eight passes over the who
    nor one whose pad stands nearer to a part than that part's rule lets it come;
 7. THE ROUTE PASSES stop where no open net has a way, and go on while one has; asked of the board the step starts from, at its finest sizes;
    with --finish before the first pass; a question that fails stops nothing; no net is asked twice. A net with a pad that nothing reaches
-   may have others apart: the passes go on for those;
+   may have others apart: the passes go on for those. Nor is every net routed again at finer sizes where the pass from the best board has
+   joined all that has a way (ten minutes of one board's hour went into that);
 8. THE SUPPLIES' STEP asks for no net once more of which such pads alone are left, nor takes another start's board through it.
 """
 import contextlib
@@ -337,6 +338,8 @@ with tempfile.TemporaryDirectory() as tmp:
 class Scripted(AP.ChainEvents):
     """each pass's open nets by its tag (a pass no one planned leaves '?'); `ways`: the nets no order closes"""
 
+    way_on = ()          # ((board, net): it has a way there)
+
     def __init__(self, leaves, ways):
         self.leaves, self.ways, self.cur, self.steps, self.last_iterations, self.asked = leaves, ways, 'start', [], 10, []
 
@@ -358,12 +361,15 @@ class Scripted(AP.ChainEvents):
     def still_apart(self, board, nets, sizes):
         return {n: self.pieces.get((board, n), 1) for n in nets}
 
+    def ways_from(self, board, nets, pairs, sizes, last=False, since=None, tried=False):
+        return {'way': [n for n in nets if (board, n) in self.way_on], 'without': [], 'ground': {}}
 
-def passes(leaves, ways, pieces=None, **kw):
+
+def passes(leaves, ways, pieces=None, way_on=(), **kw):
     a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, power_nets=[], congested=False, globs={},
              size_rungs=[dict(name='standard', clearance=0.12, track=0.12), dict(name='floor', clearance=0.09, track=0.1)])
     ch = Scripted(leaves, ways)
-    ch.pieces = pieces or {}
+    ch.pieces, ch.way_on = pieces or {}, way_on
     with contextlib.redirect_stdout(io.StringIO()) as said:
         _, best, _grade = AP.route_passes(ch, a, [F, B], ['1', '1'], **kw)
     return ch, [s['tag'] for s in ch.steps if s['tag'] != 'input'], best, said.getvalue()
@@ -381,6 +387,10 @@ some = {'route': ['A', 'B'], 'route_p2': ['A', 'B'], 'route_floor': ['A'], 'rout
 ch, ran, best, said = passes(some, 'A')
 check('7. one has a way: the passes go on until the others alone are left', ran == ['route', 'route_p2', 'route_floor'] and best == 'route_floor', (ran, best))
 check('7. ...and a net is named once', said.count('closes A:') == 1, said)
+on = {'route': ['A', 'B'], 'route_p2': ['A', 'B'], 'route_floor_on': ['A'], 'route_floor': ['A']}
+ch, ran, best, said = passes(on, 'A', way_on=[('route', 'B')])
+check('7. a pass from the best board joins the one that has a way: every net is not routed again for the other', ran == ['route', 'route_p2', 'route_floor_on']
+      and best == 'route_floor_on' and all('closes what is open: A' in ch.skipped.get(t, '') for t in ('route_floor', 'route_floor_p2')), (ran, best, ch.skipped))
 ch, ran, best, said = passes({'start': ['A']}, 'A', finish=True)
 check('7. --finish on a board whose open nets have none: no pass', ran == [] and best == 'start' and 'A' in ch.skipped.get('route', ''), (ran, best))
 ch, ran, best, said = passes({'start': ['A', 'B'], 'route': ['A']}, 'A', finish=True)
