@@ -175,9 +175,9 @@ def main():
                   f"{sorted(set(rungs))} floor {fab_floor}")
             rows = [r for r in (js.get('design_rules') or {}).get('narrowed', [])
                     if r.get('kind') == 'clearance' and r.get('site') == 'qfn escape']
-            check("one design_rules clearance row per escalated stub",
-                  len(rows) == len(esc) and all(abs(r['requested'] - 0.35) < 1e-9 for r in rows),
-                  f"{len(rows)} rows for {len(esc)} stubs")
+            check("design_rules counts every escalated stub, those of a net alike in one row",
+                  sum(r['count'] for r in rows) == len(esc) and all(abs(r['requested'] - 0.35) < 1e-9 for r in rows),
+                  f"{[r['count'] for r in rows]} for {len(esc)} stubs")
             check("the end-of-run Design rules line names it",
                   'Design rules [' in log and 'smallest clearance' in log)
             check("min_clearance_used is the lowest rung used",

@@ -10,12 +10,16 @@ no copper has.
 Checks, on the pocket of test_unblock_via_retry_h2h (the search and the wrapper are the real ones; what the tap writes down
 is written by a stand-in):
   1. the via is laid: its clearance is the run's smallest and is named;
-  2. it is not laid: the books say what they said before, a record from before it included.
+  2. it is not laid: the books say what they said before, a record from before it included;
+  3. what is said again and again is one row that counts (a search that asked for a via at each place in a row of pads wrote
+     40,000 alike into every summary of a run), another net, size or place has its own, and so has one of which more is
+     said; and what was only tried is off the count too.
 
     python3 tests/test_via_not_laid_off_the_books.py
 """
 import os
 import sys
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
@@ -63,6 +67,24 @@ def books(b_open, before=None):
 check('1. a via that is laid is on the books', (got := books(retry.B_OPEN)) == (True, 1, 0.1, 0.1, ['clearance']), got)
 check('2. one that is not is off them again', (got := books(retry.WALL + 2)) == (False, 1, None, None, []), got)
 check('2. what was on them before stays', (got := books(retry.WALL + 2, before=0.12)) == (False, 1, 0.12, 0.12, []), got)
+
+fab_tiers.reset_ledger()
+note = fab_tiers.note_narrowing
+for net, to, site in [(None, 0.47, 'clamp'), (3, 0.3, 'tap')] * 50 + [(None, 0.4, 'clamp'), (4, 0.3, 'tap')]:
+    note(net, 'via_diameter', 0.6, to, site)
+rows = lambda: [(r['net'], r['delivered'], r['site'], r['count']) for r in fab_tiers._LEDGER['narrowed']]                     # noqa: E731
+want = [(3, 0.3, 'tap', 50), (4, 0.3, 'tap', 1), (None, 0.4, 'clamp', 1), (None, 0.47, 'clamp', 50)]
+by_net = lambda its: sorted(its, key=lambda r: (r[0] is None, r[0] or 0, r[1]))                                               # noqa: E731
+check('3. the same said again counts on, each of another kind by itself', by_net(rows()) == want and fab_tiers.escalation_summary()['count'] == 102, rows())
+back = clearance_ledger.undo_from_here(types.SimpleNamespace(min_clearance_used=None))
+note(3, 'via_diameter', 0.6, 0.3, 'tap')
+note(5, 'via_diameter', 0.6, 0.3, 'tap')
+fab_tiers.annotate_narrowing(rule='a rule')
+note(5, 'via_diameter', 0.6, 0.3, 'tap')
+check('3. one of which more was said stays by itself', [r.get('rule') for r in fab_tiers._LEDGER['narrowed'] if r['net'] == 5] == ['a rule', None], fab_tiers._LEDGER['narrowed'][-2:])
+back()
+check('3. what was only tried is off the count', by_net(rows()) == want, rows())
+fab_tiers.reset_ledger()
 
 if fails:
     print(f'\nFAILED: {fails}')

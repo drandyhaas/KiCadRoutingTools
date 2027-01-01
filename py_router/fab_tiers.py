@@ -1912,19 +1912,29 @@ def ceiling_lowered_classes():
 def note_narrowing(net_id, kind, requested, delivered, site, count=1, net_name=None):
     """Record that ``site`` delivered ``kind`` (track_width / via_diameter /
     hole_size / clearance) at ``delivered`` where ``requested`` was asked, on
-    net ``net_id``. No-op when nothing actually shrank."""
+    net ``net_id``. No-op when nothing actually shrank. The same once more, a
+    few rows after the first, counts there: a search that asks for a via at
+    each place in a row of pads said the same of each, 40,000 rows and 5 MB in
+    every summary of the run."""
     try:
         if requested is None or delivered is None or delivered >= requested - 1e-9:
             return
     except TypeError:
         return
-    _LEDGER['narrowed'].append({
+    row = {
         'net': int(net_id) if net_id is not None else None,
         'net_name': net_name,
         'kind': kind, 'requested': round(float(requested), 4),
         'delivered': round(float(delivered), 4), 'site': site,
         'count': int(count),
-    })
+    }
+    for at, r in enumerate(reversed(_LEDGER['narrowed'][-8:])):
+        if r.keys() == row.keys() and all(r[k] == row[k] for k in row if k != 'count'):
+            r['count'] += row['count']
+            # (the last one said: annotate_narrowing's)
+            _LEDGER['narrowed'].append(_LEDGER['narrowed'].pop(-1 - at))
+            return
+    _LEDGER['narrowed'].append(row)
 
 
 def annotate_narrowing(**said):

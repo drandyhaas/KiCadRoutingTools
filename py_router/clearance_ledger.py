@@ -71,14 +71,14 @@ def undo_from_here(board_info):
     no summary."""
     import fab_tiers
     here, there = _min_clearance, getattr(board_info, 'min_clearance_used', None)
-    rows = {k: len(fab_tiers._LEDGER[k]) for k in ('narrowed', 'fab_tier')}
+    rows, tiers = [dict(r) for r in fab_tiers._LEDGER['narrowed']], len(fab_tiers._LEDGER['fab_tier'])     # (a row said again counts on, so what it counted is kept)
 
     def undo():
         global _min_clearance
         _min_clearance = here
         board_info.min_clearance_used = there
-        for k, n in rows.items():
-            del fab_tiers._LEDGER[k][n:]
+        fab_tiers._LEDGER['narrowed'] = [dict(r) for r in rows]
+        del fab_tiers._LEDGER['fab_tier'][tiers:]
     return undo
 
 
