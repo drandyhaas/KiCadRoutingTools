@@ -1229,6 +1229,8 @@ def generate_underpad_escape(footprint: Footprint,
         bga_pads_by_net.setdefault(p.net_id, []).append(p)
     fanned_net_ids = set()
     for s in pcb_data.segments:
+        if s.net_id in fanned_net_ids:
+            continue
         for _bp in bga_pads_by_net.get(s.net_id, ()):
             if (endpoint_on_pad(_bp, s.start_x, s.start_y, TOL)
                     or endpoint_on_pad(_bp, s.end_x, s.end_y, TOL)):

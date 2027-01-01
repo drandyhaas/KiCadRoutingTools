@@ -30,6 +30,7 @@ from bga_fanout.constants import FANOUT_DETECTION_TOLERANCE
 from bga_fanout.layer_assignment import try_reassign_layer
 from bga_fanout.grid import is_edge_pad
 from bga_fanout.geometry import (
+    PadsNear,
     endpoint_on_pad,
     create_45_stub,
     calculate_exit_point,
@@ -883,6 +884,7 @@ def find_existing_fanouts(pcb_data: PCBData, footprint: Footprint,
     # Check each segment to see if it connects to a BGA pad. A track end that
     # lands anywhere in the ball's copper counts (#1411), not only one within
     # `tolerance` of the centre.
+    near = {n: PadsNear(pads, tolerance) for n, pads in pads_by_net.items()}
     for segment in pcb_data.segments:
         if segment.net_id not in pads_by_net:
             continue
@@ -890,7 +892,7 @@ def find_existing_fanouts(pcb_data: PCBData, footprint: Footprint,
         # Every ball an end lands on is fanned (a ball-to-ball strap fans
         # both); the first one decides the exit, as it always has.
         hit = None
-        for pad in pads_by_net[segment.net_id]:
+        for pad in near[segment.net_id].at((segment.start_x, segment.start_y), (segment.end_x, segment.end_y)):
             s_at = endpoint_on_pad(pad, segment.start_x, segment.start_y, tolerance)
             e_at = endpoint_on_pad(pad, segment.end_x, segment.end_y, tolerance)
             if s_at or e_at:
@@ -953,7 +955,7 @@ def find_existing_fanouts(pcb_data: PCBData, footprint: Footprint,
     for via in pcb_data.vias:
         if via.net_id not in fanned_out_nets:
             continue
-        for pad in pads_by_net.get(via.net_id, ()):
+        for pad in near[via.net_id].at((via.x, via.y)):
             if endpoint_on_pad(pad, via.x, via.y, tolerance):
                 fanned_balls.add((pad.global_x, pad.global_y))
     return fanned_out_nets, occupied_exits, fanned_balls

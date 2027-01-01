@@ -44,6 +44,25 @@ def endpoint_on_pad(pad, x: float, y: float, tol: float) -> bool:
     return abs(dx) <= pad.size_x / 2.0 and abs(dy) <= pad.size_y / 2.0
 
 
+class PadsNear:
+    """PADS by place: `at` gives, in their order, those in whose copper, or window of `tol` mm, one of some points may lie (endpoint_on_pad is
+    the answer). A ground net of 150 balls and 3,000 tracks is half a million questions asked pair by pair."""
+
+    def __init__(self, pads, tol: float):
+        self.step = max((math.hypot(p.size_x, p.size_y) / 2.0 for p in pads), default=0.0) + tol + 1e-6
+        self.cells = {}
+        for k, p in enumerate(pads):
+            self.cells.setdefault((math.floor(p.global_x / self.step), math.floor(p.global_y / self.step)), []).append((k, p))
+
+    def at(self, *points) -> list:
+        its = {}
+        for i, j in {(math.floor(x / self.step), math.floor(y / self.step)) for x, y in points}:
+            for a in (i - 1, i, i + 1):
+                for b in (j - 1, j, j + 1):
+                    its.update(self.cells.get((a, b), ()))
+        return [its[k] for k in sorted(its)]
+
+
 def movable_passive(fp, pcb_data, copper_pads) -> bool:
     """True for a part place_fanout_clearance moves off the fanout's vias:
     an unlocked part of at most two copper pads with a movable-passive
