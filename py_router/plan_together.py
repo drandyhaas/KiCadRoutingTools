@@ -880,7 +880,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     h2h, drill = (getattr(config, k_, 0.0) or 0.0 for k_ in ('hole_to_hole_clearance', 'via_drill'))
     LC = [c / 1000.0 if c > 0 else -1.0 for c in config.get_layer_costs()]
     routable = [i for i in range(nL) if LC[i] > 0]
-    rep = dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], part=[], keepout=[], rounds=0, vias=0,
+    rep = dict(nets=0, planned=0, boxed=[], parted=[], shared=[], close=[], partial=[], part=[], keepout=[], rounds=0, vias=0,
                seconds=0.0, asks={}, ask_legs={}, taps=dict(named=[], joins=[]), small={})
     soft = set(soft or ()) & set(net_ids)
     bounds = pcb.board_info.board_bounds
@@ -2539,6 +2539,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     lane(lane_of[s['nid']], +1)
                 if s['path']:
                     stamp(s, +1)
+            if rep['rounds'] == 1:
+                # (a leg that has none now has no way at all: no other net's route is laid yet but at a price)
+                rep['parted'] = [s['name'] for s in pool if s['path'] and not s['full'] and not s.get('tap')]
             n_sh = n_on = 0
             for s in pool:
                 on = shared(s) if s['path'] else ()
@@ -3007,6 +3010,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             s['path'] = search(s, 0.0, first=True)
             if not s['path']:
                 rep['boxed'].append(s['name'])
+            elif env_knobs.PLAN_PARTED and len(s['tparts']) > 1:
+                # (...and a net in several pieces with a way to the nearest may have none to another: its whole tree, as free of price)
+                s['path'] = search(s, 0.0)
+                if not s['full']:
+                    rep['parted'].append(s['name'])
         rep['rounds'] = 1
         rep['seconds'] = round(time.time() - t0, 1)
         return {}, rep
@@ -3904,7 +3912,7 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     if verdict:
         # (asked for the plan's verdict alone, a caller asks of the run's signals which have no way at ITS sizes)
         ids = [nid for nid in ids if nid not in config.power_net_widths]
-    cap = env_knobs.PLAN_MAX_PADS or (MAX_PADS if verdict else 0)
+    cap = env_knobs.PLAN_MAX_PADS or (MAX_PADS if verdict and not env_knobs.PLAN_PARTED else 0)        # (a net of many pads is the one whose pads are parted)
     if cap:
         ids = [nid for nid in ids if len(pcb_data.nets[nid].pads) <= cap]
     # (a supply pad's tap is laid at the run's track: a net a custom rule holds above it is the router's, which
@@ -4000,7 +4008,7 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
         # (the plan's verdict alone, for a caller that asks which nets have no way on this board: written, and the
         # run ends before it routes anything)
         import json
-        out = {k: rep[k] for k in ('nets', 'planned', 'boxed', 'shared', 'close', 'partial', 'part', 'keepout',
+        out = {k: rep[k] for k in ('nets', 'planned', 'boxed', 'parted', 'shared', 'close', 'partial', 'part', 'keepout',
                                    'rounds')}
         # (...and THE WAY EACH NET WAS FOUND, kept or not: {name: its legs, each the corners [x, y, layer] of its
         # track, a change of layer two corners at one place}. A caller that asks which nets a step's copper left no

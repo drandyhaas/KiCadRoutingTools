@@ -24,7 +24,12 @@ small via (8 to 10 need KiCad, which fills the pour, and are skipped without it)
 8. the ground's ball is joined to the main body by that via, nothing moved for it; the other rail's ball, which that shuts in, is joined with it, the lane in its way laid again and both lanes locked as they
    were. (Whoever was joined first had the one way out, and the other net shipped open.) No clearance is less than the group's;
 9. where the board grades worse for it, it stays as it was, and the record says so;
-10. where no ball is cut off its pour the plan is asked for the nets alone.
+10. where no ball is cut off its pour the plan is asked for the nets alone, and which of them lie in pieces with no way between.
+
+And X with a second pad between the lanes, 2.5 mm from the first:
+
+13. each of the two has a way, to the other, and neither one to the third: X is joined as in 1, whole. (It read as a net with a way, and a rail without a pour, parted so on a board, shipped open.)
+    Where it would still lie in two pieces nothing of it is laid. Asked for after the others, and on a board without inner layers alone: with them a later step pours such a rail.
 
 And right after a lay that walled in a ball of a rail with many pads, none of them joined yet:
 
@@ -94,11 +99,11 @@ def ok(what, cond, detail=''):
         FAILS.append(what)
 
 
-def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None, many=False):
+def stage(td, name, a='A', b='B', x=(12.5, 10.3), worse=False, asked=None, many=False, more=()):
     """_shut_out on the board with the lanes A and B laid: (the board it was given, the one it hands on, its summary, what it said). X: where the pad between them stands; MANY: B
-    comes back with four vias more"""
+    comes back with four vias more; MORE: parts beside those"""
     pins = [pad(1, 0, 0, a, (0.5, 0.75)), pad(2, 0, 1, 'N', (0.5, 0.75)), pad(3, 0, 2, b, (0.5, 0.75))]        # (no track between them, however fine)
-    parts = [part('U1', 5, 9, pins), part('J1', 20, 9, pins), part('U2', *x, [pad(1, 0, 0, 'X', (0.5, 0.5))]), part('R2', 12.5, 14, [pad(1, 0, 0, 'X', (0.5, 0.5))]), NO_VIAS]
+    parts = [part('U1', 5, 9, pins), part('J1', 20, 9, pins), part('U2', *x, [pad(1, 0, 0, 'X', (0.5, 0.5))]), part('R2', 12.5, 14, [pad(1, 0, 0, 'X', (0.5, 0.5))]), *more, NO_VIAS]
     given, laid = board(td, name + '_given', parts), handed_on(board(td, name + '_laid', [*parts, lane(9, a), lane(11, b), track(5, 9, 5, 8, a)]), a, b)       # (a leg of A's no bus laid: not locked)
     js, work = laid[:-len('.kicad_pcb')] + '.summary.json', os.path.join(td, name)
     with open(js, 'w', encoding='utf-8') as f:
@@ -227,6 +232,14 @@ def main():
         finally:
             (kicad_oracle.kicad_unconnected, kicad_oracle.find_kicad_cli), env_knobs.LAID_SINCE = real, since
         ok('5. a list cut off is no answer, but for a step that asks between two of its own: there our own check counts', cut is None and own['X'] == 1 and not own['A'], (cut, own))
+        two = [part('U3', 15, 10.3, [pad(1, 0, 0, 'X', (0.5, 0.5))])]
+        laid, out, sj, said = stage(td, 'two', more=two)
+        was, now, rec = copper(laid), copper(out), sj.get('parted')
+        ok('13. a net of which two pads have a way to one another and none to the third is joined, whole, the lane in its way aside', not joined(laid, 'X') and all(joined(out, n) for n in 'XAB') and now['A'] == was['A'] and now['B'] != was['B']
+           and sj['grade']['open'] == [] and sj['grade']['drc']['n'] == 0, (rec, said, sj['grade']))
+        ok('13. ...and said', rec and (rec['asked'], rec['joined'], rec['moved'], rec['left']) == (['X'], ['X'], ['B'], {}) and 'left in pieces with no way between them' in said and 'shut_out' not in sj, (rec, said))
+        laid, out, sj, said = stage(td, 'two_pair', a='L_P', b='L_N', more=two)
+        ok('13. ...where no lane may go aside nothing of it is laid', out == laid and not copper(out).get('X') and sj['parted']['joined'] == [] and list(sj['parted']['left']) == ['X'] and RB.left_out(sj) == ['X'], (sj.get('parted'), said))
         was, laid, sj, new, clean, said, asked = lay(td, 'open')
         a, b = copper(was), copper(laid)
         moved = [n for n in 'AB' if b[n] != a[n]]           # (either lane may give way)
@@ -299,7 +312,7 @@ def two_rails(td, kf):
     rec = new.get('cut_off') or {}
     ok('9. a board that grades worse for it is not kept, and it says so', out == laid and rec.get('joined') == [] and 'grades worse' in rec['left']['U1.4'] and new['grade'] is g, (rec, said))
     laid, out, g, new, said, asked = strip(td, 'strip_none', cut=False)
-    ok('10. with no ball cut off the plan is asked for the nets alone', out == laid and asked == [['verdict']] and 'cut_off' not in new, (asked, said))
+    ok('10. with no ball cut off the plan is asked for the nets alone, then for those in pieces', out == laid and asked == [['verdict'], ['parted', 'verdict']] and 'cut_off' not in new, (asked, said))
 
 
 if __name__ == '__main__':

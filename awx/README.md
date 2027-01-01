@@ -1047,6 +1047,14 @@ has it. A pair's legs stay, and so does a lane that came back with four vias
 where it had fewer (`over_vias`): the question is asked once more without it.
 Kept where the board grades no worse.
 
+A net whose pieces the lanes have parted is asked for last, on a board without
+inner layers: a rail of which two balls have a way to each other and none to the
+rest. The plan's verdict took it for one with a way, and left every net of more
+than six pads out; it names such a net by itself now (`parted`,
+KICAD_PLAN_PARTED). It is kept only where it then lies in one piece: a rail laid
+in part takes ground and closes nothing. With inner layers a later step pours
+such a rail, and it is not asked for.
+
 The balls and pins of the group's own parts on a poured net are asked too
 (`pads_let_out`), where the grade has a ball cut off its pour, by KiCad's fill:
 those the route step's plan has no place for a via of, and had one before the
@@ -1289,6 +1297,16 @@ alone on its array a group of one:
    bus is laid again, the clean ones too: a start's field is one for all of
    them. (`tests/test_622_next_best_start.py`,
    `tests/test_622_group_one_queue.py` 13)
+
+   The same where a group is clean by its own grade and its last look
+   (`_shut_out`, below) names a net or a supply pad that has no way in the
+   route step's plan, and no lane can step aside for it (`_other_starts`): up
+   to three more lays, each from the best start left, no finer size tried for
+   them, and the one that leaves the least stands. Such a board ships with a
+   net open, for no later step moves a lane. It is rare, none of 44 boards'
+   steps. On one board of two layers eleven lays differed by a few hundredths
+   of a millimetre in where its chip stands: the seven that left such a net
+   or pad shipped with one open, the four that left none came out whole.
 6. **The group's escalation** (`--escalation fab|board|off`, route.py's own
    flag and default). A group that still leaves the board short of clean is
    routed again a rung down the fab ladder (`escalation_ladder`): the
@@ -1307,7 +1325,11 @@ alone on its array a group of one:
    where none is the field stands with the lanes that have ends and the
    rest handed on, named, to the step's router (`lattice_group.handed_on`,
    `bus_leftovers`): no lane without an end routes nothing of its group
-   (`tests/test_622_lattice_no_end_exit.py`). THE BUSES
+   (`tests/test_622_lattice_no_end_exit.py`). So does a ball array in which no
+   track passes between two vias of those sizes (`negotiated_buses.no_line`), a
+   designer's 0.6 mm vias at 0.8 mm pitch, before anything is read or searched:
+   the search of the ends broke off there, and every bus of the group was
+   handed on as it came. THE BUSES
    THAT FAILED ALONE (`_failed_buses`, `_bus_rung`): where the board that
    stands has nets open by some of the group's buses and nothing else
    amiss, a rung routes those buses alone -- their nets put back as the

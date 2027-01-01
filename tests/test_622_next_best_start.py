@@ -12,7 +12,9 @@ starts, is test_622_group_one_queue.py 13. Here the lays are stand-ins that leav
 4. of two alike the one that leaves fewer buses to route again;
 5. no second lay where the search kept no other start, where the first lay found no room at its sizes, or has no grade; the finer sizes answer as before;
 6. a pad shut in that a second lay of its own answers (shut_in_alone) comes first: no next start there;
-7. the summary of the board that stands says what both lays left, and the console which one stands.
+7. the summary of the board that stands says what both lays left, and the console which one stands;
+8. a group whose lanes leave a net or a pad no way, with every bus whole and nothing walled in (route_bus._other_starts): laid again, whole, from the best start that none was laid from, no finer size tried
+   for it, three times at the most; the lay that leaves the least stands, a lay that leaves a net open or a pad walled in never for one that does not. Where nothing is left, or no start, it is not.
 """
 import contextlib
 import json
@@ -47,7 +49,7 @@ def summary(left, by=1):
     return {'left': left, 'by': by, 'buses': [], 'grade': {'open': nets, 'drc': {'n': left[1]}, 'walled': {'walled': [f'U1.{i}' for i in range(left[2])]}}}
 
 
-def lay(lays, starts=(0, 2), alone=False, room=True):
+def lay(lays, starts=(0, 2), alone=False, room=True, after=None):
     """the group laid with LAYS [(what it leaves, by how many buses, does a cheap repair leave it clean)] one after another, where the first one's search kept the STARTS besides the one laid:
     (what was done in turn, the board that stands, its summary, what was said)"""
     done, said, lays = [], [], list(lays)
@@ -80,7 +82,7 @@ def lay(lays, starts=(0, 2), alone=False, room=True):
             lattice_group.starts_left = lambda group: {i: [0, 50.0 + i, 0] for i in starts} if group == os.path.join(td, 'g.bus', 'group') else {}
             was, rb._installed = rb._installed, lambda *_a: contextlib.nullcontext()
             try:
-                out, js, _code, sj, _got, recs = rb._lay_group(td, 'g', 'U1', GRP, 'cur', SIZES, [], 'board', {'U1': GRP}, None, False, lambda *a: said.append(' '.join(map(str, a))), ('U1',) if alone else ())
+                out, js, _code, sj, _got, recs = rb._lay_group(td, 'g', 'U1', GRP, 'cur', SIZES, [], 'board', {'U1': GRP}, None, False, lambda *a: said.append(' '.join(map(str, a))), ('U1',) if alone else (), after=after)
             finally:
                 rb._installed = was
             kept = json.load(open(js)).get('next_start')
@@ -124,6 +126,45 @@ check('5. ...and no grade', done == [ONE, ('finer sizes from', 'g.kicad_pcb')] a
 
 done, out, sj, kept, said, *_r = lay([((0, 0, 1), 1, False)], alone=True)
 check('6. a pad shut in that a second lay of its own answers: neither', done == [ONE] and 'a via of its own in a second lay' in said, (done, said))
+
+done, out, sj, kept, said, *_r = lay([((1, 0, 0), 1, False)], after='before.kicad_pcb')
+check('8. a lay from another start: no start after it and no finer size', done == [('lay', 'g.kicad_pcb', 'before.kicad_pcb')], done)
+
+
+def others(*lays, starts=3):
+    """_other_starts on a group whose first lay left LAYS[0], each {'left': (nets open, violations, walled), 'pads': what has no way}, the later ones those after it, with so many STARTS not laid:
+    (the lay that stands, by its number, its `other_starts`, how each was laid, what was said)"""
+    import lattice_group
+    real, said, laid, todo = lattice_group.starts_left, [], [], list(lays)
+    with tempfile.TemporaryDirectory(prefix='other_starts_') as td:
+        def made(n):
+            q, out = todo.pop(0), os.path.join(td, f'{n}.kicad_pcb')
+            open(out, 'w').close()
+            return out, out[:-len('.kicad_pcb')] + '.json', 0, dict(summary(q['left']), cut_off={'left': {p: 'no way' for p in q['pads'] if '.' in p}}, shut_out={'left': {p: 'no way' for p in q['pads'] if '.' not in p}}), [], []
+
+        def again(tag, after=None):
+            laid.append((tag, os.path.basename(after)))
+            return made(len(laid))
+        lattice_group.starts_left = lambda group: {i: [0, 9.0, 0] for i in range(starts - len(laid))} if group == os.path.join(td, 'g.bus', 'group') else {}
+        try:
+            out, js, _code, sj, *_more = rb._other_starts(made(0), again, lambda its: its, td, 'g', said.append)
+        finally:
+            lattice_group.starts_left = real
+        kept = json.load(open(js)).get('other_starts') if os.path.isfile(js) else None
+    return int(os.path.basename(out)[0]), kept, laid, '\n'.join(said)
+
+
+whole, (B1, B2, B3) = (0, 0, 0), [(f'g.other{i}', 'g.kicad_pcb') for i in (1, 2, 3)]
+got = others(dict(left=whole, pads=()))
+check('8. nothing left: laid once, nothing said', got == (0, None, [], ''), got)
+got = others(dict(left=whole, pads=('GND at U1.J2', 'V')), dict(left=whole, pads=()))
+check('8. a pad and a net left no way: laid from another start, which leaves none, and that stands', got[:3] == (1, [['GND at U1.J2', 'V']], [B1]) and 'GND at U1.J2, V: left no way by the lanes' in got[3] and 'it stands' in got[3], got)
+got = others(dict(left=whole, pads=('U1.1', 'U1.2')), dict(left=whole, pads=('U1.3',)), dict(left=whole, pads=()))
+check('8. ...one fewer: that one, and one more from there', got[:3] == (2, [['U1.1', 'U1.2'], ['U1.3']], [B1, B2]), got)
+got = others(dict(left=whole, pads=('U1.1',)), dict(left=(1, 0, 0), pads=()), dict(left=(0, 0, 1), pads=()), dict(left=whole, pads=('U1.9',)), dict(left=whole, pads=()), starts=9)
+check('8. ...one that leaves a net of a bus open, or a pad walled in, or as much, is none for it: the first stands, and there is no fourth', got[:3] == (0, [['U1.1']] * 4, [B1, B2, B3]) and got[3].count('not kept') == 3, got)
+got = others(dict(left=whole, pads=('U1.1',)), starts=0)
+check('8. ...no start left: the first as it is', got[:3] == (0, [['U1.1']], []), got)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

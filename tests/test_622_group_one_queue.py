@@ -184,9 +184,12 @@ with tempfile.TemporaryDirectory() as td:
     ends2 = {nm: p['ends'][nm] for b in json.load(open(os.path.join(two, 'group.json')))['buses'].values() for p in [b['plan']] for nm in p['ends']}
     check('13. the next best start laid, nothing searched, every net with both its ends', f'START {nxt} (' in told and 'did not lay' in told and 'searched 4 at once' not in told
           and sorted(ends2) == sorted(BUS) and all(len(e) == 2 for e in ends2.values()) and json.load(open(os.path.join(two, 'starts', 'laid.json'))) == [nxt], told[-1500:])
+    check('13. ...and it is none of those left for a lay after it', json.load(open(os.path.join(grp, 'starts', 'laid.json'))) == sorted([first, nxt]) and nxt not in LG.starts_left(grp) and set(LG.starts_left(grp)) == set(left) - {nxt}, LG.starts_left(grp))
     check('13. ...its worth what its own search had found', 'IS NOT AS ITS OWN PROCESS FOUND IT' not in told and str(tuple(seen[nxt][:3])) in told, (seen[nxt], told[-900:]))
     with open(os.path.join(grp, 'starts', f'{nxt}.json'), 'w') as fh:
         json.dump({str(nxt): [seen[first][0] + 1, *seen[nxt][1:]]}, fh)
+    with open(os.path.join(grp, 'starts', 'laid.json'), 'w') as fh:
+        json.dump([first], fh)
     check('13. a start that leaves more that must not be than the one laid is none to go on with', nxt not in LG.starts_left(grp) and LG.starts_left(os.path.join(td, 'nowhere')) == {})
     # (by the copper on the board, no frame in it: how far out of the array each net's tracks reach on either side of it)
     half = (N - 1) / 2 * PITCH

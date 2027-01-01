@@ -529,6 +529,9 @@ def refresh() -> None:
     # which no other net's route decides. The report's `boxed` is the whole plan's; its other keys are empty (no
     # supply pad's via is asked).
     g['PLAN_BOXED_ONLY'] = _opt_in('KICAD_PLAN_BOXED_ONLY')
+    # ...and KICAD_PLAN_PARTED=1: of a net in several pieces the whole tree too, one of which a piece has no way to the rest
+    # named in `parted` (the whole plan names them in any case).
+    g['PLAN_PARTED'] = _opt_in('KICAD_PLAN_PARTED')
     # ...and KICAD_PLAN_COPPER=<a JSON list of net names>: with KICAD_PLAN_ONLY, those nets' routes in the plan
     # drawn as the run would lay them, in the report's `copper` (a step that lays these nets alone, the others
     # finding their ways as the plan has them).

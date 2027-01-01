@@ -551,8 +551,14 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False, after=None):
               + (f', cut: {", ".join(sorted(best["apart"]))}' if best['apart'] else '') + ') -- laid as it stood', flush=True)
         rc = _solve(cap_dir, board, out, best['ban'], starts=[best['start']], laid=best['fin'], far=best['far'])[0]
     os.makedirs(os.path.join(out, 'starts'), exist_ok=True)
+    its_ = {c_['start'] for c_ in rounds}
     with open(os.path.join(out, 'starts', 'laid.json'), 'w', encoding='utf-8') as f:
-        json.dump(sorted({c_['start'] for c_ in rounds}), f)
+        json.dump(sorted(its_), f)
+    if after:                                   # (and of the search they were taken from: starts_left)
+        with open(os.path.join(after, 'starts', 'laid.json'), encoding='utf-8') as f:
+            its_ |= set(json.load(f))
+        with open(os.path.join(after, 'starts', 'laid.json'), 'w', encoding='utf-8') as f:
+            json.dump(sorted(its_), f)
     if best['walled'] and best is cur:
         print(f'  walled in all the same: {", ".join(sorted(best["walled"]))}', flush=True)
     if best['lost']:
