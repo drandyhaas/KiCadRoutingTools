@@ -9455,10 +9455,12 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
     neighbour still has. A graze that no candidate clears is left for the DRC
     report.
 
-    ``max_shift`` HARD-caps how far any copper may move (callers pass half the
-    routing grid step): this pass is strictly a micrometre-scale touch-up, so a
-    graze needing more than that is genuinely mis-routed and must stay visible
-    in the DRC report rather than be papered over with a wild move.
+    ``max_shift`` HARD-caps how much may be missing for any copper to move (callers
+    pass half the routing grid step, which is what a track ends short by on a pin
+    midway between two lines of the grid; one no wider than that pin): this pass is strictly a
+    micrometre-scale touch-up, so a graze needing more than that is genuinely
+    mis-routed and must stay visible in the DRC report rather than be papered
+    over with a wild move.
 
     Returns (segments_changed, nets_changed, original_segments_to_remove,
     added_segments) -- same contract as nudge_grazing_octolinear.
@@ -9708,9 +9710,14 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                                                  g.end_x, g.end_y)
                                 <= g.width / 2.0 - r_end + 1e-4):
                             return
+                    # (an end on a pin midway between two grid lines lacks just max_shift. Where the track is wider than its
+                    # pin it is narrowed to the pin's width instead, by the pass after this one)
+                    far = max_shift + (MARGIN if any(
+                        min(p.size_x, p.size_y) >= s.width - 1e-6 and abs(px - p.global_x) <= p.size_x / 2 and abs(py - p.global_y) <= p.size_y / 2
+                        for p in pcb_data.pads_by_net.get(net_id, ()) if not p.rect_rotation) else 0.0)
                     for m in (1.0, 1.8, 3.0):
                         d = (shortfall + MARGIN) * m
-                        if d > max_shift:
+                        if d > far:
                             continue
                         to = round(px + awx * d, 4), round(py + awy * d, 4)
                         ways = [_shifted_end(g, vk(g.start_x, g.start_y) == vk(px, py),

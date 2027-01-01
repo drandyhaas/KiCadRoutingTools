@@ -7,6 +7,8 @@ Three shapes, mirroring the real stress-corpus defects:
     re-bend keeps anchors fixed, so only sliding the vertex itself can fix it.
   * BOW: a long leg passing sub-clearance of a foreign via mid-segment, its
     near end anchored by its own via (butterstick CATG vs SDMMC0.DAT1).
+  * MIDWAY: a pin midway between two grid lines, its track ended on the one
+    nearer to the next pad: half a grid step is missing, just max_shift.
   * CAP: a graze needing more than max_shift must be left alone -- the pass is
     a micrometre-scale touch-up, never a wild move.
 Every track it leaves longer than a grid step (twice max_shift) runs at a
@@ -134,6 +136,15 @@ def run():
                 ok = False
     check("vertex: no endpoint moved farther than max_shift", ok)
     check("vertex: no track is tilted", added and not _tilted(added))
+
+    # --- MIDWAY: a 0.2 mm pin 0.2 mm beside a wide one, 0.05 mm off a 0.1 mm grid ----
+    own, wide = _pad('D1', 42.738, 96.05, 0.675, 0.2, 1, '/SIG'), _pad('D1', 42.3, 95.55, 1.55, 0.4, 2, '/OTHER')
+    pcb = _board({1: [own], 2: [wide]}, [Segment(start_x=42.7, start_y=98.0, end_x=42.7, end_y=96.0, width=0.2, layer='F.Cu', net_id=1)], [])
+    check("midway fixture: half a step is missing", abs(0.3 - _seg_pad_dist(pcb.segments[0], wide) - 0.05) < 1e-9)
+    n_ch, _n, _r, added = nudge_grazing_microshift([], pcb, {1}, clearance=0.2, max_shift=0.05)
+    left = [s for s in pcb.segments if s.net_id == 1]
+    check("midway: moved clear, on its pin, and not tilted", n_ch > 0 and min(_seg_pad_dist(s, wide) for s in left) >= 0.3 - 1e-4
+          and _comps(pcb, 1) == 1 and not _tilted(added, 0.1))
 
     # --- BOW: mid-segment graze vs a foreign via (butterstick CATG shape) ----
     CLR2 = 0.0889
