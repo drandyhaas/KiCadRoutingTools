@@ -1326,13 +1326,16 @@ def plan_lines(plan):
 
 #: The most a group's lay may leave -- nets open, violations and pads walled in, together -- for the step's remedies to be asked (the lanes in the way moved, the router before the rungs, the
 #: next start of the ends, the group laid again with its lesson or from another start). Of some 610 lays of 45 boards one left more and came out whole, by a finer size. Nor is a group that leaves
-#: more at its last size handed on: its lanes stand locked, and every pad they wall in ships open (_lay_group). The boards that left 17 to 71 so were at their hour's end with the remedies
-HOPELESS = 8
+#: more at its last size handed on: its lanes stand locked, and every pad they wall in ships open (_lay_group). The boards that left 17 to 71 so were at their hour's end with the remedies.
+#: LAST_ASKED: the most for which the router is asked first, where all that is left is the router's (cheap_first: ten lanes of two buses joined in a minute, where three finer sizes took twenty and left one),
+#: and for which a group is asked once more before it is given up, for all it left together with the lanes in their way: nothing finer follows, and every lane of it hangs on the answer. Of ten
+#: pads walled in by 92 lanes nine came free so, of six nets open and four pads walled in all but two; 20 and more were never brought down to what the other remedies mend
+HOPELESS, LAST_ASKED = 8, 16
 
 
-def hopeless(sj):
-    """whether the lay of summary SJ, one with a grade, leaves more than the step's remedies mend"""
-    return HOPELESS < sum(_group_key(sj)) < math.inf
+def hopeless(sj, most=HOPELESS):
+    """whether the lay of summary SJ, one with a grade, leaves more than the step's remedies mend (`most`)"""
+    return most < sum(_group_key(sj)) < math.inf
 
 
 def _lay_once(cur, step_out, step_json, s, grp, sizes, router, k, inproc, log, after=None):
@@ -1365,7 +1368,7 @@ def _lay_once(cur, step_out, step_json, s, grp, sizes, router, k, inproc, log, a
     # rounds going on, left the board clean in 15 s
     rb_ = [r_ for r_ in router if r_['group'] == s]
     pre_ = cut_ = None
-    first_ = cheap_first(step_out, sj_, s) if os.path.isfile(step_out) and not hopeless(sj_) else None
+    first_ = cheap_first(step_out, sj_, s) if os.path.isfile(step_out) and not hopeless(sj_, LAST_ASKED) else None
     # (...NOT WHERE ITS LANES LEFT A POCKET THAT SHUTS A PAD IN, which none of the repairs answers: the escalation at once)
     shut_ = pocket_shut(cur, step_out, sj_, sizes) if first_ else []
     if shut_:
@@ -1495,7 +1498,11 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     bus_events.emit('group', 'end', group=s, exit=code, open=len(neg_g['open']) if neg_g else None,
                     drc=neg_g['drc']['n'] if neg_g else None,
                     walled=len(neg_g['walled']['walled']) if neg_g else None, summary=step_json)
-    # A GROUP THAT LEAVES MORE THAN ANY REMEDY MENDS IS GIVEN UP (HOPELESS): the board goes on as it came to it, its buses with every other net's
+    # A GROUP THAT LEAVES MORE THAN ANY REMEDY MENDS IS GIVEN UP (HOPELESS): the board goes on as it came to it, its buses with every other net's. (Asked once more before that: LAST_ASKED)
+    if os.path.isfile(step_out) and hopeless(sj_) and not hopeless(sj_, LAST_ASKED):
+        with _installed(_standing_sizes(cur, sj_, sizes)[0]):
+            sj_, _clean = _lanes_aside(cur, step_out, step_json, sj_, log, sizes, most=LAST_ASKED)
+        neg_g = sj_.get('grade')
     if os.path.isfile(step_out) and hopeless(sj_):
         sj_['given_up'] = list(_group_key(sj_))
         log(f'route_bus: {sum(_group_key(sj_))} left at the last size the step may use, more than its remedies mend ({HOPELESS}): the group is GIVEN UP, its buses are routed with the other nets')
@@ -4047,13 +4054,13 @@ def let_out_in_words(rec):
         + (f'; left: {", ".join(f"{n} ({q})" for n, q in rec["left"].items())}' if rec['left'] else '')
 
 
-def _lanes_aside(board, step_out, step_json, sj, log, sizes):
+def _lanes_aside(board, step_out, step_json, sj, log, sizes, most=HOPELESS):
     """A LAY WITH NETS OPEN OR PADS WALLED IN, AND NO VIOLATION, MENDED BY MOVING THE LANES IN THEIR WAY, before the group is laid again from another start or at a finer size: STEP_OUT and
     its summary in place, `let_out`, `pads_out`, `rails_out` in it. THE WHOLE NET first (let_out), one of few pads (plan_together.MAX_PADS); a pad that is walled in still is then ASKED FOR BY ITSELF
     (pads_let_out); and only for what that leaves a net of many is laid whole: for two balls of a rail of 57 pads that took the ground of so many others that four nets shipped open, where by themselves
-    they were free with one lane a track aside. The summary, and whether the board grades clean now"""
+    they were free with one lane a track aside. Of a lay that leaves more than `most` nothing is asked. The summary, and whether the board grades clean now"""
     key = _group_key(sj)
-    if key == (0, 0, 0) or key[1] != 0 or key[0] == math.inf or hopeless(sj):
+    if key == (0, 0, 0) or key[1] != 0 or key[0] == math.inf or sum(key) > most:
         return sj, False
     from coherent_nets import net_keys
     from copy_board import copy_board

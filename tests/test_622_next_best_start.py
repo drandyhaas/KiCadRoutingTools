@@ -15,7 +15,8 @@ starts, is test_622_group_one_queue.py 13. Here the lays are stand-ins that leav
 7. the summary of the board that stands says what both lays left, and the console which one stands;
 8. a group whose lanes leave a net or a pad no way, with every bus whole and nothing walled in (route_bus._other_starts): laid again, whole, from the best start that none was laid from, no finer size tried
    for it, three times at the most; the lay that leaves the least stands, a lay that leaves a net open or a pad walled in never for one that does not. Where nothing is left, or no start, it is not.
-9. a lay that leaves more than any of these ever mended (route_bus.HOPELESS): the finer sizes at once, and where they leave as much no board is handed on, and the summary says what was left.
+9. a lay that leaves more than any of these ever mended (route_bus.HOPELESS): the finer sizes at once, and where they leave as much no board is handed on, and the summary says what was left;
+10. ...but where they leave no more than LAST_ASKED it is asked for together with the lanes in its way once more first, and the group stands where that leaves as little as any remedy mends.
 """
 import contextlib
 import json
@@ -50,12 +51,12 @@ def summary(left, by=1):
     return {'left': left, 'by': by, 'buses': [], 'grade': {'open': nets, 'drc': {'n': left[1]}, 'walled': {'walled': [f'U1.{i}' for i in range(left[2])]}}}
 
 
-def lay(lays, starts=(0, 2), alone=False, room=True, after=None):
+def lay(lays, starts=(0, 2), alone=False, room=True, after=None, aside=None):
     """the group laid with LAYS [(what it leaves, by how many buses, does a cheap repair leave it clean)] one after another, where the first one's search kept the STARTS besides the one laid:
-    (what was done in turn, the board that stands, its summary, what was said)"""
+    (what was done in turn, the board that stands, its summary, what was said). `aside`: what asking for all of it together with the lanes in its way leaves"""
     done, said, lays = [], [], list(lays)
     keep = {n: getattr(rb, n) for n in ('_lay_once', '_escalated', '_buses_left', 'shut_in_alone', '_router_step', '_supply_ties', '_pocket_ties', 'router_first', 'bus_leftovers', '_standing_sizes',
-                                        'parse_kicad_pcb_quiet')}
+                                        'parse_kicad_pcb_quiet', '_lanes_aside')}
     emit = bus_events.emit
     import lattice_group
     left_ = lattice_group.starts_left
@@ -75,6 +76,11 @@ def lay(lays, starts=(0, 2), alone=False, room=True, after=None):
             if rb._group_key(sj) != (0, 0, 0):
                 done.append(('finer sizes from', os.path.basename(out)))
             return out, js, code, sj
+        def asked(cur, out, js, sj, log, sizes, most=rb.HOPELESS):
+            done.append(('asked once more', rb._group_key(sj), most))
+            return dict(sj, **summary(aside)), aside == (0, 0, 0)
+        if aside is not None:
+            rb._lanes_aside = asked
         try:
             rb._lay_once, rb._escalated, rb._buses_left, bus_events.emit = once, escalated, (lambda sj, _grp: sj.get('by', 9)), lambda *_a, **_k: None
             rb.shut_in_alone, rb.router_first, rb.bus_leftovers, rb.parse_kicad_pcb_quiet = (lambda *_a: alone), (lambda *_a: None), (lambda *_a: []), lambda p: p
@@ -133,6 +139,17 @@ check('9. nine things left: no start after it and no remedy, the finer sizes at 
       and sj.get('given_up') == [3, 1, 5] and 'GIVEN UP' in said and EXISTS == [False], (done, sj.get('given_up'), said, EXISTS))
 done, out, sj, kept, said, *_r = lay([((3, 1, 4), 2, False), ((3, 1, 4), 2, False)])
 check('9. ...eight: as ever, and handed on', done == [ONE, TWO, ('finer sizes from', 'g.kicad_pcb')] and 'given_up' not in sj and EXISTS == [True], (done, sj.get('given_up'), EXISTS))
+
+asked = lambda left: ('asked once more', left, rb.LAST_ASKED)                  # noqa: E731
+done, out, sj, kept, said, *_r = lay([((0, 0, 9), 0, False)], aside=(0, 0, 2))
+check('10. nine pads walled in, asked for together once more, two left: the group stands', done == [ONE, ('finer sizes from', 'g.kicad_pcb'), asked((0, 0, 9))] and 'given_up' not in sj and EXISTS == [True],
+      (done, sj.get('given_up'), EXISTS))
+done, out, sj, kept, said, *_r = lay([((6, 0, rb.LAST_ASKED - 6), 0, False)], aside=(0, 0, 9))
+check('10. ...nine left: given up with what is left now', done[2:] == [asked((6, 0, rb.LAST_ASKED - 6))] and sj.get('given_up') == [0, 0, 9] and EXISTS == [False], (done, sj.get('given_up')))
+done, out, sj, kept, said, *_r = lay([((6, 0, rb.LAST_ASKED - 5), 0, False)], aside=(0, 0, 2))
+check('10. ...one more than that: not asked', done[2:] == [] and sj.get('given_up') == [6, 0, rb.LAST_ASKED - 5], (done, sj.get('given_up')))
+done, out, sj, kept, said, *_r = lay([((0, 0, rb.HOPELESS), 0, False), ((0, 0, rb.HOPELESS), 0, False)], aside=(0, 0, 2))
+check('10. ...and a lay whose remedies had their turn is not asked again', all(d[0] != 'asked once more' for d in done), done)
 
 done, out, sj, kept, said, *_r = lay([((1, 0, 0), 1, False)], after='before.kicad_pcb')
 check('8. a lay from another start: no start after it and no finer size', done == [('lay', 'g.kicad_pcb', 'before.kicad_pcb')], done)

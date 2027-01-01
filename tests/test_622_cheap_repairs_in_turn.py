@@ -20,7 +20,7 @@ THE SEQUENCE
 4. the group's lay with both faults: the ties first (told the router's nets), then the router ON THE TIED BOARD; left clean, that board stands and no rung is laid;
 5. ...the ties tying nothing clean: the escalation from the lay, the router not asked;
 6. ...the router not leaving the tied board clean: what both laid thrown away, the escalation from the lay;
-7. ...a ball walled in that is not the router's: the escalation, no cheap repair.
+7. ...a ball walled in that is not the router's, or more left than the router is asked for first: the escalation, no cheap repair.
 
 THE ROUTER ACROSS THE PLANES
 8. router_args: an inner layer carrying a pour at the price the chain gives it after a bus step
@@ -298,6 +298,13 @@ with tempfile.TemporaryDirectory() as td:
     got, _sj = run_lay(td, group_sj(td, {'DP2_N'}, walled=('B7',)))
     check('7. a ball walled in that is not the router\'s: the escalation, no cheap repair',
           got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
+    was_, rb.LAST_ASKED = rb.LAST_ASKED, 0
+    try:
+        got, _sj = run_lay(td, group_sj(td, {'DP2_N'}))
+    finally:
+        rb.LAST_ASKED = was_
+    check(f'7. more left than the router is asked for first (LAST_ASKED, {was_}, twice what any other remedy is asked for: {rb.HOPELESS}): the escalation, no cheap repair',
+          was_ == 2 * rb.HOPELESS and got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
     got, _sj = run_lay(td, group_sj(td, {'DP2_N'}), shut=['R1.3 (X)'])
     check('15. a pocket the lanes shut a pad in, beside a load cut and a net open: the escalation at once',
           got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)

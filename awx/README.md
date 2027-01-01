@@ -1368,7 +1368,10 @@ alone on its array a group of one:
    step's own result. A LAY THAT LEAVES MORE THAN EIGHT nets open, violations and pads walled in
    (`HOPELESS`) is offered no remedy but a finer size, and a group that leaves more
    at the last one is GIVEN UP: the board goes on as it came to the group, `given_up`
-   in its summary. Of some 610 lays of 45 boards one left more and came out whole, by a
+   in its summary. Up to sixteen (`LAST_ASKED`) the router is asked for first, where
+   all of them are the router's, and are asked for once before a group is given up, all
+   together with the lanes in their way: of ten pads walled in by 92 lanes one was
+   left so. Of some 610 lays of 45 boards one left more and came out whole, by a
    finer size; four boards with 17 to 71 left spent the rest of an hour on them, and
    their lanes stood locked in the way of every net after them. Where the ends of the
    last size already leave more than eight lanes without one, none of its lanes is laid
