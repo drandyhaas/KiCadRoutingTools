@@ -19,7 +19,8 @@ awx/lp_memo.py: the LPs of whole_geo, whole_embed and whole_polish).
    verdicts, before _far_caged asks each free ball again on the route step's own grid (test_622_far_cage_route_grid).
    On the same strewn board, balls of the array whose nets have pads off it, against two wall sets and three rungs;
    the balls of one net asked in one call answered as one by one (the grid's question with it); and both verdicts
-   must appear.
+   must appear. THE ROOM ROUND A BALL LOOKED AT FIRST (_sealed) changes no verdict: each ball answered as with that look
+   left out, some of them shut in by it, and for those no raster larger than its box is read.
 3. THE LP MEMO: the same LP asked again in a process is answered as it was -- a hit, the very values -- and a copy (the
    caller may write to it); one value changed by an ulp is a miss; an answer of arrays in a tuple (whole_geo's duals
    and basis) is kept and handed back alike.
@@ -463,6 +464,28 @@ def test_far_cage(wall_sets=None, one_call=True):
         one = [bool(rb._far_caged(whole, [q], rungs[0], to)[0]) for q in qs]
         check(f'far: {len(qs)} balls of one net in one call, {sum(one)} caged: each answered as alone',
               [bool(v) for v in rb._far_caged(whole, qs, rungs[0], to)] == one)
+    if one_call:
+        # (the room round a ball looked at first, whatever the size of the box)
+        import grid_router
+        far, sealed, asked_, size = grid_router.far_cage_test, rb._sealed, [], []
+        its = [by_net[i][0] for i in nets if i not in fixed][:40]
+        to = lambda q: [o for o in pcb.nets[q.net_id].pads if o.component_ref != ref]              # noqa: E731
+        try:
+            rb._sealed = lambda args, i: False
+            plain = [bool(rb._far_caged(whole, [q], rungs[1], to(q))[0]) for q in its]
+            rb._sealed = lambda args, i: asked_.append(sealed(args, i)) or asked_[-1]
+            grid_router.far_cage_test = lambda *a: size.append(a[1] * a[2]) or far(*a)
+            got, near = [], []
+            for q in its:
+                size.clear()
+                got.append(rb._far_caged(whole, [q], rungs[1], to(q))[0])
+                near.append(max(size[1:] or size))                    # (the first is the screen's, read round the ball and its nearest pad)
+        finally:
+            grid_router.far_cage_test, rb._sealed = far, sealed
+        n = sum(g == rb.SEALED for g in got)
+        check(f'far: {len(its)} balls, {n} shut in close by: each answered as without that look', [bool(g) for g in got] == plain and 2 <= n < len(its), (n, sum(plain), sum(map(bool, got))))
+        room = (2 * rb.SEAL_BOX / rb.CAGE_STEP + 1) ** 2
+        check('far: ...and of those no larger raster is read', all(s <= room for g, s in zip(got, near) if g == rb.SEALED), sorted(s for g, s in zip(got, near) if g == rb.SEALED)[-3:])
     check(f'far: the cases both ways: {caged} caged, {free} free', caged >= 4 and free >= 4)
 
 

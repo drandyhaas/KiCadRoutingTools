@@ -6809,11 +6809,14 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
         whole = _CageCrop(pcb, keep)
         for balls in bus_events.ticking(list(asked.values())):
             qs = [q for q, _to in balls]
-            caged = [bool(c_) for c_ in _far_caged(whole, qs, rung, balls[0][1], grid=grid)]
-            if reach is not None and any(caged):
-                again = iter(_far_caged(whole, [q for q, c_ in zip(qs, caged) if c_], rung, balls[0][1], reach,
+            got = _far_caged(whole, qs, rung, balls[0][1], grid=grid)
+            caged = [bool(c_) for c_ in got]
+            # (one SEALED is shut in however large the box)
+            more = [c_ and c_ != SEALED for c_ in got] if reach is not None else []
+            if any(more):
+                again = iter(_far_caged(whole, [q for q, c_ in zip(qs, more) if c_], rung, balls[0][1], reach,
                                         grid=grid))
-                caged = [c_ and bool(next(again)) for c_ in caged]
+                caged = [bool(next(again)) if m_ else c_ for c_, m_ in zip(caged, more)]
             out += [f'{q.component_ref}.{q.pad_number}' for q, c_ in zip(qs, caged) if c_]
         out.sort(key=order.__getitem__)
     return out
@@ -6900,12 +6903,20 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
     at += [min(((o.global_x, o.global_y) for o in to), key=lambda o, q=q: math.dist(o, q)) for q in at]
     near = (max(view[0], min(x for x, _y in at) - SCREEN_NEAR), max(view[1], min(y for _x, y in at) - SCREEN_NEAR),
             min(view[2], max(x for x, _y in at) + SCREEN_NEAR), min(view[3], max(y for _x, y in at) + SCREEN_NEAR))
-    left = list(range(len(balls)))
+    left, out = list(range(len(balls))), [False] * len(balls)
+
+    def unsealed(its):
+        """those of ITS whose own room reaches the sides of a small box round them: of the others no larger box is asked"""
+        for i in its:
+            if _sealed(args, i):
+                out[i] = SEALED
+        return [i for i in its if not out[i]]
     if (near[2] - near[0]) * (near[3] - near[1]) < 0.6 * w * h * step * step:
         if grid:
             left = [i for i, c_ in enumerate(_screened(a, balls, rung, view, args, near)) if c_]
+        left = unsealed(left)
         if left:            # (the raster with a cell to spare)
-            got = far_cage_test(*_cells_in([*args[:19], args[19] + step, *args[20:-1], args[-1][left]], near))
+            got = _shut_in([*args[:19], args[19] + step, *args[20:-1], args[-1][left]], near)
             open_ = [i for i, c_ in zip(left, got) if not c_]
             if grid and open_:
                 from plane_pad_tap import _ITEM_MARGIN
@@ -6913,11 +6924,12 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
                 shut = open_ if a.asks + track > _ITEM_MARGIN else _shut_on_grid(a, balls, rung, to, open_, _grid_of(a)[0], near)
                 open_ = [i for i in open_ if i not in shut]
             left = [i for i in left if i not in open_]
+    else:
+        left = unsealed(left)
     if left and grid:
         left = [i for i, c_ in zip(left, _screened(a, balls, rung, view, [*args[:-1], args[-1][left]])) if c_]
-    out = [False] * len(balls)
     if left:
-        caged = [bool(c_) for c_ in far_cage_test(*args[:-1], args[-1][left])]
+        caged = _shut_in([*args[:-1], args[-1][left]])
         for i, c_ in zip(left, _on_route_grid(a, [balls[i] for i in left], rung, to, view, caged) if grid else caged):
             out[i] = c_
     return out
@@ -7009,6 +7021,36 @@ def _screen_edge_walls(a, box, band, t):
     return out
 
 
+SEALED, SEAL_BOX = 2, 4.0                # (_far_caged's answer for a ball that is shut in close by; how far round it that is looked for, mm)
+
+
+def _shut_in(args, box=None):
+    """[whether far_cage_test's `args` shut in each of its balls] (`box`: read there alone, _cells_in). FIRST THE ROOM ROUND THE BALL ITSELF (_sealed). The test walks from the far pads and ends at the ball:
+    a ball it reaches costs it a fiftieth of a second, for one it does not it walks all the room of a board, twenty times as long, and a tenth of the questions were nine tenths of a grade's time.
+    (Not where what is read is little more than that room's own box)"""
+    from grid_router import far_cage_test
+    x0, y0, x1, y1 = box or args[0]
+    far = [(x1 - x0) * (y1 - y0) < 2 * (2 * SEAL_BOX) ** 2 or not _sealed(args, i) for i in range(len(args[30]))]
+    asked = [*args[:-1], args[-1][far]]
+    got = iter(far_cage_test(*(asked if box is None else _cells_in(asked, box))) if any(far) else ())
+    return [bool(next(got)) if f else True for f in far]
+
+
+def _sealed(args, i):
+    """whether the room of ball `i` of far_cage_test's `args` ends before the sides of the box SEAL_BOX round it, with no far pad in it. The raster's room is the same there in any larger box: it is shut in,
+    however large a box is asked. (The box's sides are ways out here; and a wall just past them, which the raster of the box does not see, leaves it more room, never less)"""
+    import numpy as np
+    from grid_router import far_cage_test
+    view, w, h, step = args[:4]
+    (sx, sy), k = args[30][i][:2], int(SEAL_BOX / step)
+    x0, y0, x1, y1 = max(0, sx - k), max(0, sy - k), min(w - 1, sx + k), min(h - 1, sy + k)
+    xs, ys = np.arange(x0, x1 + 1), np.arange(y0, y1 + 1)
+    ring = np.concatenate([np.column_stack([xs, np.full(len(xs), y)]) for y in (y0, y1)] + [np.column_stack([np.full(len(ys), x), ys]) for x in (x0, x1)])
+    sides = np.column_stack([ring, np.zeros(len(ring), dtype=np.int64), np.full(len(ring), (1 << args[4]) - 1)]).astype(np.int64)
+    mid = lambda c, o: o + (c + 0.5) * step                                     # noqa: E731
+    return bool(far_cage_test(*_cells_in([*args[:29], np.concatenate([sides, args[29]]), args[30][[i]]], (mid(x0, view[0]), mid(y0, view[1]), mid(x1, view[0]), mid(y1, view[1]))))[0])
+
+
 def _cells_in(args, box):
     """`args`, far_cage_test's, for those cells of its raster alone that lie in `box` (x0, y0, x1, y1), the box's sides walls"""
     import numpy as np
@@ -7042,7 +7084,6 @@ def _screened(a, balls, rung, view, args, near=None):
     margin's second term). Only a ball free bare and caged under the margin is asked of the map, whose build is most
     of the question's time."""
     import numpy as np
-    from grid_router import far_cage_test
     track, _via, clearance = rung
     g, art, _edge = _grid_of(a)
     step = float(args[3])
@@ -7052,7 +7093,7 @@ def _screened(a, balls, rung, view, args, near=None):
     sc[12] = a.holes + np.array([0.0, 0.0, 0.0, 0.0, 2.0 * g]) if len(a.holes) else a.holes
     sc[17] = list(a.keepouts) + art + _screen_edge_walls(a, view, clearance + track / 2.0 + 2.0 * g, step)
     sc[19] = float(clearance) + _screen_margin(g, step)
-    return far_cage_test(*(sc if near is None else _cells_in(sc, near)))
+    return _shut_in(sc, near)
 
 
 def _on_route_grid(a, balls, rung, to, view, caged):
