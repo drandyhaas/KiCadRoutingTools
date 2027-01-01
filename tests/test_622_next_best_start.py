@@ -164,7 +164,7 @@ def others(*lays, starts=3):
         def made(n):
             q, out = todo.pop(0), os.path.join(td, f'{n}.kicad_pcb')
             open(out, 'w').close()
-            return out, out[:-len('.kicad_pcb')] + '.json', 0, dict(summary(q['left']), cut_off={'left': {p: 'no way' for p in q['pads'] if '.' in p}}, shut_out={'left': {p: 'no way' for p in q['pads'] if '.' not in p}}), [], []
+            return out, out[:-len('.kicad_pcb')] + '.json', 0, dict(summary(q['left']), **({'given_up': [9, 0, 0]} if q.get('given_up') else {}), cut_off={'left': {p: 'no way' for p in q['pads'] if '.' in p}}, shut_out={'left': {p: 'no way' for p in q['pads'] if '.' not in p}}), [], []
 
         def again(tag, after=None):
             laid.append((tag, os.path.basename(after)))
@@ -183,12 +183,16 @@ got = others(dict(left=whole, pads=()))
 check('8. nothing left: laid once, nothing said', got == (0, None, [], ''), got)
 got = others(dict(left=whole, pads=('GND at U1.J2', 'V')), dict(left=whole, pads=()))
 check('8. a pad and a net left no way: laid from another start, which leaves none, and that stands', got[:3] == (1, [['GND at U1.J2', 'V']], [B1]) and 'GND at U1.J2, V: left no way by the lanes' in got[3] and 'it stands' in got[3], got)
-got = others(dict(left=whole, pads=('U1.1', 'U1.2')), dict(left=whole, pads=('U1.3',)), dict(left=whole, pads=()))
-check('8. ...one fewer: that one, and one more from there', got[:3] == (2, [['U1.1', 'U1.2'], ['U1.3']], [B1, B2]), got)
-got = others(dict(left=whole, pads=('U1.1',)), dict(left=(1, 0, 0), pads=()), dict(left=(0, 0, 1), pads=()), dict(left=whole, pads=('U1.9',)), dict(left=whole, pads=()), starts=9)
-check('8. ...one that leaves a net of a bus open, or a pad walled in, or as much, is none for it: the first stands, and there is no fourth', got[:3] == (0, [['U1.1']] * 4, [B1, B2, B3]) and got[3].count('not kept') == 3, got)
-got = others(dict(left=whole, pads=('U1.1',)), starts=0)
-check('8. ...no start left: the first as it is', got[:3] == (0, [['U1.1']], []), got)
+got = others(dict(left=whole, pads=('V', 'U1.2')), dict(left=whole, pads=('W',)), dict(left=whole, pads=()))
+check('8. ...one fewer: that one, and one more from there', got[:3] == (2, [['U1.2', 'V'], ['W']], [B1, B2]), got)
+got = others(dict(left=whole, pads=('V',)), dict(left=(1, 0, 0), pads=()), dict(left=(0, 0, 1), pads=()), dict(left=whole, pads=('W',)), dict(left=whole, pads=()), starts=9)
+check('8. ...one that leaves a net of a bus open, or a pad walled in, or as much, is none for it: the first stands, and there is no fourth', got[:3] == (0, [['V']] * 4, [B1, B2, B3]) and got[3].count('not kept') == 3, got)
+got = others(dict(left=whole, pads=('V',)), starts=0)
+check('8. ...no start left: the first as it is', got[:3] == (0, [['V']], []), got)
+got = others(dict(left=whole, pads=('V',)), dict(left=(9, 0, 0), pads=(), given_up=True), dict(left=whole, pads=()))
+check('8. ...none after one that is given up', got[:3] == (0, [['V']], [B1]), got)
+got = others(dict(left=whole, pads=('U1.1', 'U1.2')), dict(left=whole, pads=()))
+check('8. ...nor for supply pads alone, which a later step joins to their planes', got == (0, None, [], ''), got)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

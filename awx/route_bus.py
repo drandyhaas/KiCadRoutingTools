@@ -1687,12 +1687,17 @@ def _other_starts(its, lay, look, work, name, log):
     (`look`: _other_pads, _shut_out). Every bus is whole there, no rule broken and no pad walled in, and the board ships with a net open all the same, for no later step moves a lane. Seldom: of 44
     boards' steps none left such a net or pad. On one board of two layers, its chip in several places a few hundredths of a millimetre apart, seven lays did and four did not: the seven shipped
     with a net open, the four whole. The ends are searched
-    from several orders of the lanes; the best one not laid yet is laid (`lay(tag, after=)`: no finer size is tried for it), OTHER_STARTS times at the most. Returns the lay that leaves the
-    least, as the rungs are judged and then by what it leaves no way, with `other_starts` in its summary: [what each left no way]"""
+    from several orders of the lanes; the best one not laid yet is laid (`lay(tag, after=)`: no finer size is tried for it), OTHER_STARTS times at the most, and no more after one that is given up:
+    they come the best first. Returns the lay that leaves the
+    least, as the rungs are judged and then by what it leaves no way, with `other_starts` in its summary: [what each left no way].
+
+    SUPPLY PADS ALONE ARE NO REASON ON A BOARD WITH INNER LAYERS: the steps after this one join such a pad to its plane, and the one group laid again for some, a quarter of an hour each time, came
+    out worse both times"""
     import lattice_group
     import negotiated_buses
     key = lambda got: (*_group_key(got[3]), len(left_out(got[3])))         # noqa: E731
-    left, told, board = left_out(its[3]), [], os.path.join(work, f'{name}.kicad_pcb')
+    asks = lambda sj: left_out(sj) if 'plan_leaves' in sj or any((sj.get(q) or {}).get('left') for q in ('shut_out', 'parted')) else []         # noqa: E731
+    left, told, board = asks(its[3]), [], os.path.join(work, f'{name}.kicad_pcb')
     while left and len(told) <= OTHER_STARTS:
         told.append(left)
         if len(told) > OTHER_STARTS or not lattice_group.starts_left(negotiated_buses.ends_of(board)):
@@ -1703,7 +1708,9 @@ def _other_starts(its, lay, look, work, name, log):
         log(f'route_bus: from that start: {key(two)} against {key(its)} (nets open, violations, walled, left no way) -- ' + ('it stands' if stands else 'not kept, the lay before stands')
             + f' ({int(time.time() - t0)} s)')
         if stands:
-            its, left = two, left_out(two[3])
+            its, left = two, asks(two[3])
+        elif two[3].get('given_up'):
+            break
     if told:
         its[3]['other_starts'] = told
         with open(its[1], 'w', encoding='utf-8') as f:
