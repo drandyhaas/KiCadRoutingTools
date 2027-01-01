@@ -689,8 +689,27 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
         log(f'route_bus: the group\'s ends ended {rc} ({os.path.relpath(glog, work)}) -- nothing routed')
         return 1, []
     log(f'  the group\'s ends in {int(time.time() - t_r)} s')
+    # (NOR ARE THE LANES OF A GROUP LAID WHERE MORE OF THEM HAVE NO END THAN THE STEP'S REMEDIES MEND, at the last sizes it may use: each ships open, and the group is given up for as many
+    # when they lie, route_bus.HOPELESS. One of 25 such lanes took half an hour over the rest)
+    bare = without_ends(group)
+    if bare > rb.HOPELESS:
+        log(f'route_bus: {bare} lanes have no end at the last size the step may use, more than its remedies mend ({rb.HOPELESS}): the group is GIVEN UP before any is laid, its buses are routed with the '
+            f'other nets')
+        if json_out:
+            with open(json_out, 'w', encoding='utf-8') as f:
+                json.dump(dict(out=out, ends=dict(exit=rc, without=bare), given_up=[bare, 0, 0], secs=int(time.time() - t0)), f, indent=1)
+        return 1, []
     return route_on_field(board, os.path.join(group, 'shared_field.kicad_pcb'), out, buses, k, inproc, log, json_out,
                           t0=t0, settings={'GROUP_ENDS': group, **of_group}, **sizes)
+
+
+def without_ends(group):
+    """how many lanes of its buses the ends laid in the directory `group` leave without one at one of their arrays (group.json's `without`, bus by bus)"""
+    try:
+        with open(os.path.join(group, 'group.json'), encoding='utf-8') as f:
+            return sum(len(b.get('without') or ()) for b in json.load(f)['buses'].values())
+    except (OSError, ValueError, KeyError):
+        return 0
 
 
 # (the ends' process goes on as several copies of itself, lattice_group.Forks: no library in it may have threads of its own by then)

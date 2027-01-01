@@ -18,6 +18,7 @@ room at these sizes, room on a rung below" (group_ends.NO_ROOM) that the group's
      group.json; no run of the group ends with nothing routed;
   4. an array in which no track passes between two vias of the first sizes, a designer's own 0.8 mm vias at 1 mm pitch (negotiated_buses.no_line): the same, a rung down, before anything is
      read or searched. (The search of the ends raised an error there, and every bus of the group was handed on as it came, though the board's rules allowed a via with room beside it.)
+  5. where the last sizes leave more lanes without an end than the step's remedies mend (route_bus.HOPELESS), the group is given up there, and none of its lanes is laid.
 
     python3 tests/test_622_lattice_no_end_exit.py
 """
@@ -200,6 +201,32 @@ with tempfile.TemporaryDirectory() as td:
         nbs._capture_all = real
     check('4. the group ends there with no room, a rung below to answer, and no bus of it is read', got == (1, []) and rb._no_room(sj) and sj['ends']['no_line'] == ['U1', 'U2'] and 'no track passes between two vias of U1' in told[0]
           and told.index('CAPTURED') > 1, (got, sj, told))
+
+with tempfile.TemporaryDirectory() as td:
+    # 5. too many without an end
+    import types
+    board, out, js, laid, said, real = _board(td), os.path.join(td, 'g.kicad_pcb'), os.path.join(td, 'g.summary.json'), [], [], (nbs._capture_all, nbs.subprocess, nbs.route_on_field)
+
+    def ended(n):
+        """the ends' process, which leaves `n` lanes of the bus without one"""
+        def popen(argv, **_k):
+            os.makedirs(argv[argv.index(next(a_ for a_ in argv if a_.endswith('group_ends.py'))) + 2], exist_ok=True)
+            with open(os.path.join(td, 'g.bus', 'group', 'group.json'), 'w') as f:
+                json.dump({'buses': {'U2': {'without': [f'S{i}' for i in range(n)]} if n else {}}}, f)
+            return types.SimpleNamespace(poll=lambda: 0, returncode=0, pid=0)
+        return types.SimpleNamespace(Popen=popen, STDOUT=-2)
+    nbs._capture_all, nbs.route_on_field = lambda *_a, **_k: {'U2': True}, lambda *_a, **_k: (laid.append(1), (0, ['laid']))[1]
+    stop, nbs.step_processes.stop = nbs.step_processes.stop, lambda _p: None
+    got = []
+    try:
+        for n in (rb.HOPELESS, rb.HOPELESS + 1):
+            nbs.subprocess = ended(n)
+            got.append(nbs.route_grouped(board, out, pair, None, True, said.append, js, rungs_below=None, **SIZES))
+    finally:
+        (nbs._capture_all, nbs.subprocess, nbs.route_on_field), nbs.step_processes.stop = real, stop
+    sj = json.load(open(js))
+    check('5. as many lanes without an end as the remedies mend: the others are laid; one more: the group is given up, nothing laid, and says so', got == [(0, ['laid']), (1, [])] and laid == [1]
+          and sj['given_up'] == [rb.HOPELESS + 1, 0, 0] and 'GIVEN UP before any is laid' in said[-1] and not rb._no_room(sj) and rb._group_key(sj)[0] == float('inf'), (got, laid, sj, said[-1:]))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 if BAD:

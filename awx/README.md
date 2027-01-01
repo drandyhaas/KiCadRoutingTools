@@ -1370,7 +1370,9 @@ alone on its array a group of one:
    at the last one is GIVEN UP: the board goes on as it came to the group, `given_up`
    in its summary. Of some 610 lays of 45 boards one left more and came out whole, by a
    finer size; four boards with 17 to 71 left spent the rest of an hour on them, and
-   their lanes stood locked in the way of every net after them.
+   their lanes stood locked in the way of every net after them. Where the ends of the
+   last size already leave more than eight lanes without one, none of its lanes is laid
+   (`negotiated_buses.without_ends`).
    The board handed on ships as route.py ships its own
    (`shipped_rules`), where a net was routed: its project's floor lowered
    to the copper it carries, and every track and via the step laid below
