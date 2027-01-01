@@ -38,7 +38,7 @@
 22. a whole search is not cut off while fewer and fewer wait: its limit of placings counts from where fewer last did, four times as long in all at the most, and past the limit for
    no more than so many placings in all; one that goes on from the ways of a field before, or is given its placings, takes no more than it is given. An array of 453 parties was left with 48 of them waiting at the limit, where three
    times as many placings served every one;
-23. the rounds stop where no lane shares, whoever has no way at all, and where no fewer share for three on end; who had no way is asked again only once somebody has made room.
+23. the rounds stop where no lane shares, whoever has no way at all, and where nobody has taken another way for two on end; who had no way is asked again only once somebody has made room.
 """
 import heapq
 import math
@@ -640,7 +640,13 @@ check('23. ...nor is it asked again and again in the turns', asked.count('L2') <
 Q, _A, _B = bus(3, [0, 1, 2])
 said, Q.log, Q.foes = [], lambda s, **_k: said.append(s), lambda k, w, cu: {'L0'} if k == 'L1' else set()           # (two that always share)
 Q.rounds()
-check('23. three rounds on end with no fewer that share: the turns settle the rest', len(said) == 1 + Q.EVEN and 'sharing 1 lanes' in said[-1], said)
+check('23. two rounds on end in which nobody takes another way: the turns settle the rest', len(said) == 1 + Q.STILL and 'sharing 1 lanes' in said[-1], said)
+Q, _A, _B = bus(3, [0, 1, 2])
+said, Q.log, Q.foes = [], lambda s, **_k: said.append(s), lambda k, w, cu: {'L0'} if k == 'L1' else set()
+was, OS.same_way = OS.same_way, lambda w, w0: False            # (...one of which goes another way each time)
+Q.rounds(n=9)
+OS.same_way = was
+check('23. ...but not as long as one of them still does', len(said) == 9, len(said))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -1641,9 +1641,9 @@ cuts), which the lay after it reads. A group has one round.
   (`tests/test_622_one_search.py` 22).
 - **What comes to nothing does not go on.** The first rounds, in which a place
   may be shared at a price that rises, stop where no lane shares any more, and
-  where no fewer share for three rounds on end: whoever still looks for a way
-  round at a price of a hundred vias looks through everything that costs less,
-  and the turns settle it in less time. A lane that has no way at all holds
+  where nobody has taken another way for two rounds on end: whoever still looks
+  for a way round at a price of a hundred vias looks through everything that costs
+  less, and the turns settle it in less time. A lane that has no way at all holds
   nobody up, and is asked again only once somebody has made room. And a fight for
   one place, no fewer waiting after four placings a party, is **set aside**: those
   who wait then are left without, and the others have their turn. Two pins that

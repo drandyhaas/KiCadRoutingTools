@@ -1635,8 +1635,9 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         return f
 
     # ---- first: everybody takes the cheapest, sharing priced up round by round
-    EVEN = 3            # (so many rounds on end in which no fewer share, and they stop: who shares still is settled in the turns. Each round asks at a third more for what is shared, and who finds
-    #                       no way round it looks through ever more ways that cost less: the last eight rounds over the same four lanes took 300 s of one search's 500)
+    STILL = 2           # (so many rounds on end in which nobody takes another way, and they stop: who shares still is settled in the turns. Each round asks a third more for what is shared, and who
+    #                       finds no way round it looks through ever more ways that cost less: the last eight rounds, the same four lanes where they were, took 300 s of one search's 500.
+    #                       Not where no fewer share: lanes that still move come to better fields, and one board's were 35 to 95 vias dearer without)
 
     def rounds(self, n=25, grow=1.3, cap=1000.0):
         self.pen, self.seeking, self.cu, self.off_grid, self.off_vias, self._crossed, self._past = False, True, {}, {}, {}, {}, {}
@@ -1646,15 +1647,16 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.p.update((k, 1.0 / self.others[k].near) for k in order if self.rank(k))
         # (WHO IS IN NOBODY'S WAY, AND NOBODY IN ITS, IS NOT ASKED AGAIN: it keeps its way while the others look for theirs. What frees itself
         # beside it later it finds in `again`, which asks everybody)
-        todo, fewest, since, were = set(order), None, 0, None
+        todo, still, were = set(order), 0, None
         for r in range(n):
             self.pres = 0.0 if r == 0 else min(0.5 * grow ** (r - 1), cap)
-            none = []
+            none, moved = [], False
             for i, k in enumerate(order):
                 if k not in todo:
                     continue
                 if r == 0:
                     self.tell(None, len(self.order) - i)
+                w0 = self.way.get(k)
                 for h in self.hang(k) if k in self.lanes else ():
                     self.off(h)             # (a pad that hangs on a lane is asked after it, and is no obstacle to it)
                     todo.add(h)
@@ -1662,7 +1664,9 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                 w = self.ask(k)
                 if w is None:
                     none.append(k)
+                    moved |= w0 is not None
                     continue
+                moved = moved or w0 is None or not (same_way(w, w0) and same_vias(w, w0) if k in self.lanes else str(w[1:5]) == str(w0[1:5]))
                 self.set_(k, w)
             hot = [k for k in order if self.way.get(k) is not None and (self.foes(k, self.way[k], self.cu[k][0]) or self.in_way(k, self.way[k]) or self.adrift(k)
                                                                        or self.past_another(k, self.way[k]))]
@@ -1683,8 +1687,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             if not nl and none in ([], were):
                 # (no lane shares: what the others still do is settled in a few turns, the lanes standing. Who had no way in the round before either has none to wait for)
                 return not hot and not none and len(order) == len(self.order)
-            fewest, since = ((nl, len(hot)), 0) if fewest is None or (nl, len(hot)) < fewest else (fewest, since + 1)
-            if since >= self.EVEN:
+            still = 0 if moved else still + 1
+            if still >= self.STILL:
                 break
             were = none
         return False
