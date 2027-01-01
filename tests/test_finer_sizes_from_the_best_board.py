@@ -100,6 +100,10 @@ check('1. ...every start\'s best board is kept for the supplies\' step', [b for 
 best, runs, _args, ch = passes({**std, 'route_floor': g('S'), 'route_floor_p2': g()}, {})
 check('2. none has a way: the step is laid anew at once', runs == FIRST + [('route_floor', 'start'), ('route_floor_p2', 'route_floor')] and best == 'route_floor_p2', runs)
 check('2. ...and that is said', 'no net left open has a way on the best board' in ch.skipped['route_floor_on'], ch.skipped)
+for first, ran in ((True, [('route', 'start')]), (False, FIRST)):
+    best, runs, _args, ch = passes({**std, 'route_floor': g('S'), 'route_floor_p2': g()}, {'route': {'none': first}})
+    check(f'2. the question of the board of the first pass answered with {"nothing at all: no second one at its sizes" if first else "something: there is one"}', runs[:len(ran) + 1] == ran + [('route_floor', 'start')]
+          and ('has a way on the board of route' in ch.skipped.get('route_p2', '')) == first and best == 'route_floor_p2', (runs, ch.skipped.get('route_p2')))
 
 # ---- 3
 for what, grade, out, ships in (('as many open', g('S', 'T'), way('S'), 'route_p2'), ('as many, one join less', g('S', 'T', joins=0), way('S'), 'route_floor_on'),

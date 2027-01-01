@@ -2701,10 +2701,11 @@ class Chain(ChainEvents):
     def ways_from(self, board, nets, pairs, sizes, last=False, since=None, tried=False):
         """{'way': [those of NETS, open on BOARD, that have a way on it at SIZES], 'without': [[P, N, [[x, y]]], ..]: the PAIRS whose
         stretch round that pad is taken up for it, 'ground': {net: [[x, y], ..]}: the other nets whose tracks round those pads are, but for
-        those of the board SINCE} (ways_on.ways_from; TRIED: every pass left them open, LAST: no other is left). No way where the question
-        fails"""
+        those of the board SINCE} (ways_on.ways_from; TRIED: every pass left them open, LAST: no other is left), and 'none': whether that is
+        nothing at all. No way where the question fails, and no 'none'"""
         self.say('Which of the open nets have a way on the best board...')
-        return self._ways('ways_from', board, [list(nets), [list(p) for p in pairs], last, since, tried], sizes) or {'way': [], 'without': [], 'ground': {}}
+        got = self._ways('ways_from', board, [list(nets), [list(p) for p in pairs], last, since, tried], sizes)
+        return dict(got, none=not (got['way'] or got['without'] or got['ground'])) if got else {'way': [], 'without': [], 'ground': {}}
 
     def whose_distance(self, board, nets, sizes):
         """{one of NETS, open on BOARD: the nets of the net classes that ask more whose distance closes its way at SIZES} (ways_on.whose_distance); {} where the
@@ -5225,6 +5226,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             # (a pass that goes on from a board with nets open: with the ground round their pads cleared, where that gives one its way)
             on = rung_best if i else best if finish and not k else None
             got = ways(r, *on) if on else None
+            if i and got.get('none'):
+                for tag in passes[i:]:
+                    ch.skip(tag, f'no net left open has a way on the board of {passes[i - 1]}, nor one with the ground round its pads cleared')
+                break
             tag, out = passes[i], None
             if got and got['ground']:
                 out, tag = laid_from(*on, got, args, tag, fewer, not k, key_of(r, on[1]))

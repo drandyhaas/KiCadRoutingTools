@@ -123,7 +123,9 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stdout(io.StringIO()):
         chain = AP.Chain(at, tmp).ways_from(at, asked, PAIRS, SIZES, since=at), AP.Chain(at, tmp).ways_from(at, ['BOTH'], PAIRS, SIZES, True, at)
         none = AP.Chain(at, tmp).ways_from(os.path.join(tmp, 'no such board'), asked, PAIRS, SIZES)
-    check('2. the chain has it from a child process, and no way where that fails', chain == (got, both[1]) and none == {'way': [], 'without': [], 'ground': {}}, (chain, none))
+        shut = AP.Chain(at, tmp).ways_from(at, ['SHUT'], PAIRS, SIZES)
+    check('2. the chain has it from a child process, and no way where that fails', chain == ({**got, 'none': False}, {**both[1], 'none': False}) and none == {'way': [], 'without': [], 'ground': {}}, (chain, none))
+    check('2. ...it is told where the answer is nothing at all', shut == {'way': [], 'without': [], 'ground': {}, 'none': True}, shut)
 
     # ---- 3
     long_ = [((2, 3), (2, 9.8), 'F.Cu', 'P', False), ((2, 9.8), (15, 9.8), 'F.Cu', 'P', False)]

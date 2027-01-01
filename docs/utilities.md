@@ -3584,7 +3584,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    another, and round such a pad several have to move at once. So begin the second pass
    of every rung, the standard sizes' too, the one a narrower rung begins with, and the
    first of `--finish`. Where there is nothing to take up, the second pass goes on from
-   the board as it stands.
+   the board as it stands. Where no net left open has a way, on that board or with ground
+   taken up, there is no second pass: it would lay the same tracks once more.
 
    Every pass but the first counts only with fewer open nets than the best board has, and
    begins with a plan of all its nets together, made in seconds. Where that leaves more
