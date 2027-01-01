@@ -66,7 +66,7 @@ REGISTRY = {
     'plane_obstacle_builder.py:build_routing_obstacle_map': ('composed', '@_area_composed_builder'),
     'plane_region_connector.py:build_base_obstacles': ('composed', '@_area_composed_builder'),
     # stamp only for a composed caller (the call graph is checked)
-    'obstacle_map.py:add_rule_area_keepout_obstacles': ('exempt', 'a keep-out area, not a clearance pair'),
+    'obstacle_map.py:_block_runs': ('exempt', "a keep-out area's cells, no clearance pair, or a pour barrier's, inside build_base_obstacle_map"),
     'obstacle_map.py:add_pour_barrier_obstacles': ('inside', 'build_base_obstacle_map'),
     'obstacle_map.py:_add_segment_obstacle_with_exclusion': ('inside', 'net stubs'),
     'obstacle_map.py:_stamp_rungs_at_own_via': ('inside', 'net stubs / pads / vias'),

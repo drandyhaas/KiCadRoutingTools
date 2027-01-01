@@ -2035,28 +2035,33 @@ _INTERIOR_RUNS_ROWS = 0
 _INTERIOR_RUNS_MAX_ROWS = 8_000_000      # ~96 MB of int32 runs
 
 
+def _runs_kept(key, make) -> np.ndarray:
+    """The column runs MAKE() gives, kept under KEY: the last ones asked for, so
+    many rows of them together."""
+    global _INTERIOR_RUNS_ROWS
+    runs = _INTERIOR_RUNS.get(key)
+    if runs is not None:
+        _INTERIOR_RUNS.move_to_end(key)
+        return runs
+    runs = make()
+    runs.setflags(write=False)
+    _INTERIOR_RUNS[key] = runs
+    _INTERIOR_RUNS_ROWS += len(runs)
+    while _INTERIOR_RUNS_ROWS > _INTERIOR_RUNS_MAX_ROWS and len(_INTERIOR_RUNS) > 1:
+        _INTERIOR_RUNS_ROWS -= len(_INTERIOR_RUNS.popitem(last=False)[1])
+    return runs
+
+
 def filled_graphic_interior_runs(pcb_data, coord: GridCoord, shape, clip_bounds=None,
                                  layer_idx=None):
     """`filled_graphic_interior_cells` as span rows (`filled_graphic_interior_spans`).
     Empty when the shape covers no cell centre."""
-    global _INTERIOR_RUNS_ROWS
-    key = None
-    if not shape.owner_ref:
-        key = (shape.ring, coord.grid_step,
-               tuple(clip_bounds) if clip_bounds is not None else None)
-        runs = _INTERIOR_RUNS.get(key)
-        if runs is not None:
-            _INTERIOR_RUNS.move_to_end(key)
-            return _interior_run_rows(runs, layer_idx)
-    box = _filled_graphic_interior_box(pcb_data, coord, shape, clip_bounds)
-    runs = (_box_column_runs(*box) if box is not None
-            else np.empty((0, 3), dtype=np.int32))
-    if key is not None:
-        runs.setflags(write=False)
-        _INTERIOR_RUNS[key] = runs
-        _INTERIOR_RUNS_ROWS += len(runs)
-        while _INTERIOR_RUNS_ROWS > _INTERIOR_RUNS_MAX_ROWS and len(_INTERIOR_RUNS) > 1:
-            _INTERIOR_RUNS_ROWS -= len(_INTERIOR_RUNS.popitem(last=False)[1])
+    def make():
+        box = _filled_graphic_interior_box(pcb_data, coord, shape, clip_bounds)
+        return (_box_column_runs(*box) if box is not None
+                else np.empty((0, 3), dtype=np.int32))
+    runs = make() if shape.owner_ref else _runs_kept(
+        (shape.ring, coord.grid_step, tuple(clip_bounds) if clip_bounds is not None else None), make)
     return _interior_run_rows(runs, layer_idx)
 
 
@@ -2331,84 +2336,73 @@ def add_rule_area_keepout_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
             _tc = ko_track_of[extra_on_layer(extra_clearance, layer_list[_li])]
             track_groups.setdefault(_tc, []).append(_li)
 
-        # Bounding box gets a clearance margin so we also catch cells just outside
-        # the polygon whose track/via copper would still intrude past the boundary.
-        margin = max(max(ko_track_of.values()), ko_via) + coord.grid_step
-        o_gx_lo, o_gy_lo, o_nx, o_ny, inside, edge_dist = _rasterize_polygon_box(
-            poly, coord, margin, clip_bounds=clip)
-        if inside is None:
-            continue
+        # A keep-out is a filled region, so its cells are stamped as column
+        # runs where the map takes them (`_stamps_spans`): the same cells,
+        # each once, in a row per run instead of a row per cell and layer --
+        # a whole-board mask artwork is millions of cells at every build.
+        runs = _area_runs(poly, [h for h in ko.get('holes') or () if len(h) >= 3], coord,
+                          {*track_groups} | ({ko_via} if block_vias else set()), clip)
+        for _tc, _idxs in track_groups.items():
+            _block_runs(obstacles, runs[_tc], _idxs)
+        if block_vias:
+            _block_runs(obstacles, runs[ko_via], vias=True)
 
+
+def _area_runs(poly, holes, coord: GridCoord, reaches, clip_bounds=None) -> Dict[float, np.ndarray]:
+    """{reach: the cells an area closes, as column runs (`_box_column_runs`)}:
+    those inside POLY or nearer to it than the reach, so that the copper of a
+    track or via stays out and not its centre alone, less those in one of its
+    HOLES at the reach or more from the hole's edge (the area is a ring, #95).
+    KEPT (`_runs_kept`): every map of a run, the small ones of the rescues above
+    all, asks for the same few areas in the same windows, and of their rasters,
+    nine bytes a cell, only the last few are at hand."""
+    key = (np.asarray(poly, dtype=np.float64).tobytes(), *(np.asarray(h, dtype=np.float64).tobytes() for h in holes),
+           coord.grid_step, tuple(clip_bounds) if clip_bounds is not None else None)
+    masks = {}
+
+    def make(reach):
+        if not masks:
+            # (one raster for all the reaches)
+            box = _rasterize_polygon_box(poly, coord, max(reaches) + coord.grid_step, clip_bounds=clip_bounds)
+            masks['box'] = box[:4], box[4], box[5], [_rasterize_polygon_box(h, coord, max(reaches), clip_bounds=clip_bounds) for h in holes]
+        (gx_lo, gy_lo, nx, ny), inside, edge_dist, hollow = masks['box']
+        if inside is None:
+            return np.empty((0, 3), dtype=np.int32)
         # Boundary cells resolve OPEN (GRID_TIE_EPS): a cell centre sitting
         # EXACTLY at the clearance is decided by float rounding otherwise, and
         # since edge_dist is measured in absolute board coordinates the answer
         # varied with the polygon's POSITION (measured: 8 different cell sets
         # for one rectangle at clearance 0.2 on a 0.1 grid).
-        track_masks = {_tc: inside | (edge_dist < _tc - GRID_TIE_EPS)
-                       for _tc in track_groups}
-        via_mask = inside | (edge_dist < ko_via - GRID_TIE_EPS)
+        mask = inside | (edge_dist < reach - GRID_TIE_EPS)
+        # #556: a hole on its OWN raster, mapped back into the outer one. A
+        # cell outside it has h_inside False, and inside it the banded distance
+        # is exact below the threshold and at or above it elsewhere.
+        for h_gx_lo, h_gy_lo, h_nx, _h_ny, h_inside, h_edge in hollow:
+            if h_inside is None:
+                continue
+            # (the complement of the test above, by the same epsilon)
+            hgx, hgy = _box_masked_cells(h_gx_lo, h_gy_lo, h_nx, h_inside & (h_edge >= reach - GRID_TIE_EPS))
+            sel = (hgx >= gx_lo) & (hgx < gx_lo + nx) & (hgy >= gy_lo) & (hgy < gy_lo + ny)
+            mask[(hgy[sel].astype(np.int64) - gy_lo) * nx + (hgx[sel].astype(np.int64) - gx_lo)] = False
+        return _box_column_runs(gx_lo, gy_lo, nx, ny, mask)
+    return {r: _runs_kept((key, r), lambda: make(r)) for r in sorted(reaches)}         # noqa: B023
 
-        # Holes: the keep-out is the outer polygon MINUS its holes (a ring).
-        # Cells deep inside a hole (>= the relevant clearance from the hole
-        # edge) are routable; cells in the ring, or in the hole but within
-        # clearance of the ring copper, stay blocked (issue #95).
-        # #556: evaluated on the HOLE's own raster (scanline inside + banded
-        # edge distance, like every other polygon pass) and mapped back into
-        # the outer meshgrid arithmetically. The previous dense
-        # (_points_inside_polygon + _points_edge_distance over the whole OUTER
-        # array) was the last cells-x-edges kernel in the build: a whole-board
-        # ring keep-out paid outer_cells x hole_edges PER HOLE. Byte-identical:
-        # a cell outside the hole raster has h_inside False (no mask change),
-        # and inside it the banded distance is exact below the threshold while
-        # values at/above it still satisfy `>= clear` exactly as the true
-        # distance would (threshold strictly exceeds both clearances).
-        holes = ko.get('holes') or []
-        if holes:
-            for hole in holes:
-                if len(hole) < 3:
-                    continue
-                h_margin = max(max(ko_track_of.values()), ko_via)
-                h_gx_lo, h_gy_lo, h_nx, h_ny, h_inside, h_edge = _rasterize_polygon_box(
-                    hole, coord, h_margin, clip_bounds=clip)
-                if h_inside is None:
-                    continue
-                hgx, hgy = _box_masked_cells(h_gx_lo, h_gy_lo, h_nx, h_inside)
-                sel = ((hgx >= o_gx_lo) & (hgx < o_gx_lo + o_nx)
-                       & (hgy >= o_gy_lo) & (hgy < o_gy_lo + o_ny))
-                if not sel.any():
-                    continue
-                idx = ((hgy[sel].astype(np.int64) - o_gy_lo) * o_nx
-                       + (hgx[sel].astype(np.int64) - o_gx_lo))
-                h_sel_edge = h_edge[h_inside][sel]
-                # Complement of the blocking test above -- shift by the same
-                # epsilon or a ring cell could be both blocked and unblocked.
-                for _tc, track_mask in track_masks.items():
-                    track_mask[idx[h_sel_edge >= _tc - GRID_TIE_EPS]] = False
-                via_mask[idx[h_sel_edge >= ko_via - GRID_TIE_EPS]] = False
 
-        # A keep-out is a filled region, so its cells are stamped as column
-        # runs where the map takes them (`_stamps_spans`): the same cells,
-        # each once, in a row per run instead of a row per cell and layer --
-        # a whole-board mask artwork is millions of cells at every build.
-        _as_spans = _stamps_spans(obstacles)
-        for _tc, _idxs in track_groups.items():
-            track_mask = track_masks[_tc]
-            if track_mask.any():
-                if _as_spans:
-                    _runs = _box_column_runs(o_gx_lo, o_gy_lo, o_nx, o_ny, track_mask)
-                    for _li in _idxs:
-                        obstacles.add_blocked_cell_spans_batch(
-                            _interior_run_rows(_runs, _li))
-                else:
-                    t_gx, t_gy = _box_masked_cells(o_gx_lo, o_gy_lo, o_nx, track_mask)
-                    _block_cells_sel(obstacles, t_gx, t_gy, _idxs)
-        if block_vias and via_mask.any():
-            if _as_spans:
-                obstacles.add_blocked_via_spans_batch(_interior_run_rows(
-                    _box_column_runs(o_gx_lo, o_gy_lo, o_nx, o_ny, via_mask)))
-            else:
-                v_gx, v_gy = _box_masked_cells(o_gx_lo, o_gy_lo, o_nx, via_mask)
-                obstacles.add_blocked_vias_batch(np.column_stack([v_gx, v_gy]))
+def _block_runs(obstacles, runs, layer_idxs=(), vias: bool = False) -> None:
+    """Column runs closed to tracks on the layers, and to VIAS: as they are on a
+    map that takes them, cell by cell on any other."""
+    if not len(runs):
+        return
+    if _stamps_spans(obstacles):
+        for li in layer_idxs:
+            obstacles.add_blocked_cell_spans_batch(_interior_run_rows(runs, li))
+        if vias:
+            obstacles.add_blocked_via_spans_batch(_interior_run_rows(runs))
+        return
+    cells = cells_of(runs)
+    _block_cells_sel(obstacles, cells[:, 0], cells[:, 1], layer_idxs)
+    if vias:
+        obstacles.add_blocked_vias_batch(cells)
 
 
 def add_pour_barrier_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
@@ -2455,18 +2449,20 @@ def add_pour_barrier_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                        + extra_on_layer(extra_clearance, b.get('layer'))
                        + config.track_width / 2)
         via_clear = clear + config.via_size / 2
-        margin = max(track_clear, via_clear) + coord.grid_step
         for poly in b.get('polygons') or []:
+            if not band_only:
+                runs = _area_runs(poly, (), coord, {track_clear, via_clear}, clip)
+                _block_runs(obstacles, runs[track_clear], [li])
+                _block_runs(obstacles, runs[via_clear], vias=True)
+                continue
             gx_lo, gy_lo, nx, _ny, inside, edge_dist = _rasterize_polygon_box(
-                poly, coord, margin, clip_bounds=clip)
+                poly, coord, max(track_clear, via_clear) + coord.grid_step, clip_bounds=clip)
             if inside is None:
                 continue
             # Boundary cells resolve OPEN, as the rule-area stamp does.
             track_mask = inside | (edge_dist < track_clear - GRID_TIE_EPS)
-            via_mask = inside | (edge_dist < via_clear - GRID_TIE_EPS)
-            if band_only:
-                obstacles.offered[0] += int(np.count_nonzero(inside))
-                via_mask = via_mask & ~inside
+            via_mask = ~inside & (edge_dist < via_clear - GRID_TIE_EPS)
+            obstacles.offered[0] += int(np.count_nonzero(inside))
             if track_mask.any():
                 t_gx, t_gy = _box_masked_cells(gx_lo, gy_lo, nx, track_mask)
                 _block_cells_sel(obstacles, t_gx, t_gy, [li])

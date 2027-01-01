@@ -19,10 +19,15 @@ edge), at two grids:
   2. the same through the static-base proxy, whose stamps go to the bitmaps;
   3. probing agrees too: every cell of a window blocks tracks per layer and
      vias in one exactly where it does in the other;
-  4. the span path ran (span rows reached the map) and the cell path did not
-     use them; a sink that is not the map or the proxy gets cells;
+  4. a sink that is not the map or the proxy gets cells, and the map none;
   5. an overlap stays a count of two: unstamping one keep-out's cells leaves
-     the other's blocked.
+     the other's blocked;
+  6. the cells of both are those nearer to the area (its outline less its
+     holes) than the copper's reach, by shapely's distance from each centre;
+  7. what an area closes is kept (`_area_runs`): one raster a ring for both
+     reaches, none when a map asks again, one more for another width, and the
+     same cells when nothing can be kept (#2347: of the rasters themselves
+     only a few fit, and a rescue at a fine grid made each of them five times).
 
     python3 tests/test_keepout_span_stamps.py
 """
@@ -30,6 +35,7 @@ import os
 import sys
 
 import numpy as np
+import shapely
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
@@ -116,9 +122,11 @@ class CellsOnly:
         return getattr(self._real, name)
 
 
-def stamp(sink, grid, keepouts=KEEPOUTS):
+def stamp(sink, grid, keepouts=KEEPOUTS, width=None):
     cfg = GridRouteConfig(layers=list(LAYERS))
     cfg.grid_step = grid
+    if width:
+        cfg.track_width = width
     add_rule_area_keepout_obstacles(sink, _PCB(keepouts, BOUNDS), cfg)
 
 
@@ -153,26 +161,67 @@ for grid in (0.1, 0.05):
        and sa.content_digest() != a.content_digest()
        and probe(sa, grid) == probe(a, grid))
 
-# 4 (the other half): the span path really is taken on the map.
-calls = []
-_orig = obstacle_map._box_column_runs
 
 
-def _counted(*args):
-    calls.append(1)
-    return _orig(*args)
+def counted(name, run):
+    """how often obstacle_map's NAME is called while RUN runs"""
+    calls, real = [], getattr(obstacle_map, name)
+    setattr(obstacle_map, name, lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    try:
+        run()
+    finally:
+        setattr(obstacle_map, name, real)
+    return len(calls)
 
 
-obstacle_map._box_column_runs = _counted
+def fresh():
+    return GridObstacleMap(len(LAYERS))
+
+
+# 4 (the other half): the map is stamped by column runs, no cell made of them.
+ok('4: the map takes the column runs, the other sink the cells of each',
+   counted('cells_of', lambda: stamp(fresh(), 0.1)) == 0
+   and counted('cells_of', lambda: stamp(CellsOnly(fresh()), 0.1)) >= len(KEEPOUTS))
+
+# 6: the cells, by another ruler.
+for grid in (0.1, 0.05):
+    cfg, by_hand, by_runs = GridRouteConfig(layers=list(LAYERS)), fresh(), fresh()
+    gx, gy = np.meshgrid(np.arange(round(BOUNDS[0] / grid), round(BOUNDS[2] / grid) + 1),
+                         np.arange(round(BOUNDS[1] / grid), round(BOUNDS[3] / grid) + 1))
+    at = np.column_stack([gx.ravel(), gy.ravel()]).astype(np.int32)
+    for q in KEEPOUTS:
+        off = shapely.distance(shapely.Polygon(q['polygon'], q['holes']), shapely.points(at * grid))
+        clear = cfg.clearance if q.get('clearance') is None else q['clearance']
+        for li, layer in enumerate(LAYERS):
+            if not q['tracks_allowed'] and (not q['layers'] or layer in q['layers'] or '*.Cu' in q['layers']):
+                shut = at[off < clear + cfg.track_width / 2 - 1e-6]
+                by_hand.add_blocked_cells_batch(np.column_stack([shut, np.full(len(shut), li, dtype=np.int32)]))
+        if not q['vias_allowed']:
+            by_hand.add_blocked_vias_batch(at[off < clear + cfg.via_size / 2 - 1e-6])
+    stamp(by_runs, grid)
+    ok(f'6 grid {grid}: every cell nearer to an area than the reach, and no other',
+       by_hand.content_digest() == by_runs.content_digest() != fresh().content_digest())
+
+# 7: kept.
+rings = sum(1 + len(q['holes']) for q in KEEPOUTS)
+obstacle_map._INTERIOR_RUNS.clear()
+obstacle_map._INTERIOR_RUNS_ROWS = 0
+first, again, wider = (counted('_rasterize_polygon_box', run) for run in (
+    lambda: stamp(fresh(), 0.1), lambda: stamp(CellsOnly(fresh()), 0.1), lambda: stamp(fresh(), 0.1, width=0.45)))
+ok('7: one raster a ring, none the second time, and for another width those the tracks need', first == rings > again == 0 < wider < rings,
+   (rings, first, again, wider))
+kept, tight, most = fresh(), fresh(), obstacle_map._INTERIOR_RUNS_MAX_ROWS
+stamp(kept, 0.1)
+stamp(kept, 0.1, width=0.45)
+obstacle_map._INTERIOR_RUNS.clear()
+obstacle_map._INTERIOR_RUNS_ROWS, obstacle_map._INTERIOR_RUNS_MAX_ROWS = 0, 1
 try:
-    stamp(GridObstacleMap(len(LAYERS)), 0.1)
-    n_map = len(calls)
-    stamp(CellsOnly(GridObstacleMap(len(LAYERS))), 0.1)
-    n_sink = len(calls) - n_map
+    stamp(tight, 0.1)
+    stamp(tight, 0.1, width=0.45)
+    held = len(obstacle_map._INTERIOR_RUNS), obstacle_map._INTERIOR_RUNS_ROWS == sum(map(len, obstacle_map._INTERIOR_RUNS.values()))
 finally:
-    obstacle_map._box_column_runs = _orig
-ok('4: the map is stamped by column runs, the other sink is not',
-   n_map >= len(KEEPOUTS) and n_sink == 0, f'{n_map} run builds, {n_sink}')
+    obstacle_map._INTERIOR_RUNS_MAX_ROWS = most
+ok('7: with room for none but the last, the same cells', held == (1, True) and kept.content_digest() == tight.content_digest(), held)
 
 # 5: counts, not bits -- the overlap of two keep-outs is stamped twice.
 two = [KEEPOUTS[0], KEEPOUTS[6]]
