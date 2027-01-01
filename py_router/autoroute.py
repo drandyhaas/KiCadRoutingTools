@@ -1016,6 +1016,11 @@ def finish_rails(ch, a, board, grade):
         from protected_nets import pro_path_for_board, read_power_widths
         told = {*read_power_widths(pro_path_for_board(board)), *nodes}
         nodes += [n for n in a.get('power_nets') or () if n not in told and n in a['globs']]
+    elif supplies_give_way(a):
+        # (and those that a pass at the supplies' narrow width laid, asked for their full one again)
+        from protected_nets import pro_path_for_board, read_power_widths
+        told = read_power_widths(pro_path_for_board(board))
+        nodes += [n for n in a['power_nets'] if n in a['globs'] and n not in nodes and told.get(n, RAIL_WIDTH) < rail_width(a, n) - 1e-9]
     out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *(_rules_args(a) if a.get('board_rules') else []), *(
         ['--power-nets', *[a['globs'][n] for n in nodes], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in nodes]] if nodes else [])],
         'rails', hold=True)
@@ -1931,6 +1936,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     lines = [n for n in sorted(signs.lines) if n in widths]
     said = rail_width_sources(pcb, lines, board)
     widths.update({n: max(widths[n], w) for n, w in line_widths(pcb, [n for n in lines if n not in said], board).items()})
+    # (what the passes after the first sizes ask, supplies_give_way: a net that nothing makes wide but RAIL_WIDTH is then as wide as they draw any)
+    said = rail_width_sources(pcb, [*widths], board)
+    narrow = {n: rungs[-1]['track'] if w == RAIL_WIDTH and n not in said else w for n, w in widths.items()}
     # (what is told by the circuit alone, where no agent has put it on record)
     guessed = {**({} if 'supply_line' in signs.recorded else {**signs.sources, **signs.feeds}), **({} if 'power_output' in signs.recorded else signs.outputs)}
     guessed = sorted((n, why) for n, why in guessed.items() if n in power_nets)
@@ -1963,7 +1971,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 floor_first=bool(floor_first), bus_step=bool(bus_step), size_rungs=rungs,
                 planes=planes, kept_pours=[] if finish else keep,
                 regions=[] if finish else regions,
-                plane_nets=plane_nets, power_nets=power_nets, power_widths=widths, class_nets={n: c for n, (c, _w) in by_class.items()}, outputs=outputs,
+                plane_nets=plane_nets, power_nets=power_nets, power_widths=widths, power_narrow=narrow, class_nets={n: c for n, (c, _w) in by_class.items()}, outputs=outputs,
                 switch_nodes=switch_nodes, coil_outputs=coil_outputs, layer_costs=layer_costs, supply_layers=supply_layers,
                 parts=parts, grid=grid,
                 # the fine-pitch parts whose fanout must end every escape on
@@ -3021,11 +3029,13 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
             nearer_row()
         if k:
             size = rung_text(dict(r, cut=None)) + ', those nets of a net class nearer whose distance closes their way' * bool(r.get('cut'))
-            row(on_tag(tags), 'route', f"route the nets still open at the {r['name']} sizes ({size}), from the best board so far",
+            row(on_tag(r), 'route', f"route the nets still open at the {r['name']} sizes ({size}), from the best board so far",
                 'only where one of them has a way there, as it stands or with the tracks that shut it in taken up round its pad and '
                 'planned together with it (ways_on.ways_from); every other net keeps the wider sizes', optional=True)
             if k == 1 and a.get('classes_apart') and not r.get('cut'):
                 nearer_row()
+            if r.get('only_on'):
+                continue
             row(tags[0], 'route',
                 f"route every net again at the {r['name']} sizes ({rung_text(r)})",
                 'only while nets stay open after the wider sizes; from the board '
@@ -4354,7 +4364,19 @@ def route_rungs(a):
     bus = a.get('bus') or {}
     after = a.get('after_bus', bool(bus.get('buses') and not bus.get('missing')) and any(float(c) < 0 for c in a.get('layer_costs') or ()))
     rungs = [dict(sizes[0], priced=True), *sizes[1:]] if after or a.get('supply_layers') else sizes
-    return [*rungs, dict(rungs[-1], name='classes', cut=True)] if a.get('classes_apart') else rungs
+    if supplies_give_way(a):
+        rungs = [rungs[0], *(dict(r, narrow=True) for r in rungs[1:] or [dict(rungs[0], name='narrow', only_on=True)])]
+    last = {k: v for k, v in rungs[-1].items() if k != 'only_on'}
+    return [*rungs, dict(last, name='classes', cut=True)] if a.get('classes_apart') else rungs
+
+
+def supplies_give_way(a):
+    """Whether A has a supply that nothing but RAIL_WIDTH makes wider than the board's other nets: each rung after the first asks for it at their width
+    (`narrow`), and where the board has no narrower sizes there is a rung for that alone, which goes on from the best board and lays
+    nothing anew (`only_on`). A tenth of a millimetre more on each of six supplies cost a dense
+    two-layer board two of its last nets; but no supply loses it on a board that closes without. The finishing step asks for the full width again (finish_rails)"""
+    least = a.get('power_narrow') or {}
+    return any(least.get(n, math.inf) < rail_width(a, n) - 1e-9 for n in a.get('power_nets') or ())
 
 
 def rung_costs(a, rung, layers, costs):
@@ -4368,6 +4390,7 @@ def rung_costs(a, rung, layers, costs):
 def rung_text(r):
     """A rung's sizes as the plan and the log say them"""
     return f"{r['clearance']:g} mm clearance, {r['track']:g} mm track" + (f", via {r['via']:g}/{r['drill']:g}" if r.get('via') else '') + (
+        ', the supplies as narrow as the other nets' if r.get('narrow') else '') + (
         ", the net classes that ask more than the board's ordinary nets at that clearance too" if r.get('cut') is True else
         f", {len(r['cut'])} net(s) of such net classes at that clearance too" if r.get('cut') else '')
 
@@ -4375,11 +4398,11 @@ def rung_text(r):
 def route_tags(a):
     """The route passes' step tags, one list per rung (route_rungs): 'route',
     'route_p2', ... for the first, 'route_<rung>', 'route_<rung>_p2', ... for
-    each one after it (#2021)."""
+    each one after it (#2021); none for one that only goes on from the best board (on_tag)."""
     out = []
     for k, r in enumerate(route_rungs(a)):
         head = 'route' if k == 0 else f"route_{r['name']}"
-        out.append([head + (f'_p{i + 1}' if i else '') for i in range(ROUTE_PASSES)])
+        out.append([head + (f'_p{i + 1}' if i else '') for i in range(0 if r.get('only_on') else ROUTE_PASSES)])
     return out
 
 
@@ -4388,9 +4411,9 @@ LAST_PASSES = ('route_on', 'route_last')       # the passes from the best board 
 UNPAIRED = 'route_unpaired'                    # ...and the one after them, a pair given up whole
 
 
-def on_tag(tags):
-    """The tag of the pass a narrower rung begins with, from the best board so far (TAGS: the rung's, route_tags)"""
-    return f'{tags[0]}_on'
+def on_tag(r):
+    """The tag of the pass the narrower rung R begins with, from the best board so far"""
+    return f"route_{r['name']}_on"
 
 
 def _later_args(args, given=None):
@@ -4538,7 +4561,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if a['power_nets']:
             b += ['--power-nets', *[a['globs'][n] for n in a['power_nets']],
                   '--power-nets-widths',
-                  *[f"{rail_width(a, n):g}" for n in a['power_nets']]]
+                  *[f"{(a['power_narrow'] if r.get('narrow') else {}).get(n) or rail_width(a, n):g}" for n in a['power_nets']]]
         if a.get('net_priority'):
             # --net-priority: the nets it names route earlier and are ripped
             # later, in every route pass, rip-up on for all
@@ -4594,7 +4617,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if a.get('classes_apart'):
             ch.skip(NEARER, why)
         for j in range(k, len(tags)):
-            for tag in ([on_tag(tags[j])] if j > max(k, 0) else []) + tags[j][i if j == k else 0:]:
+            for tag in ([on_tag(rungs[j])] if j > max(k, 0) else []) + tags[j][i if j == k else 0:]:
                 ch.skip(tag, why)
         for tag in (*LAST_PASSES, UNPAIRED):
             ch.skip(tag, why)
@@ -4813,7 +4836,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     def key_of(r, board, without=()):
         """... for a pass from BOARD at R's sizes, those stretches of pairs taken up as well"""
-        return lambda ground: (board, r['track'], r['clearance'], r.get('via'), json.dumps([r.get('cut'), list(without), ground]))
+        return lambda ground: (board, r['track'], r['clearance'], r.get('via'), json.dumps([r.get('cut'), r.get('narrow'), list(without), ground]))
 
     def row_tag(row):
         """(the tag of the next pass under the planned ROW, the row it is shown under where that is not its own)"""
@@ -4966,7 +4989,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
                    f"class is at or under {r['clearance']:g} mm already")
             print(f"  {r['name']} sizes not routed: {why}", flush=True)
-            for tag in [on_tag(tags[k]), *tags[k]]:
+            for tag in [on_tag(r), *tags[k]]:
                 ch.skip(tag, why)
             continue
         if k and turned():
@@ -4976,7 +4999,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             if k == 1 and r.get('cut'):
                 come_nearer()
             # first from the best board: one that joins half of the open nets or more is followed by another
-            row = on_tag(tags[k])
+            row = on_tag(r)
             while not (best and best[0]) or best[0]['open']:
                 was = best[0]['open'] if best and best[0] else 0
                 if not (goes_on(r, row) or goes_on(r, row, left=True)) or 2 * best[0]['open'] > was or not best[0]['open']:
@@ -4987,6 +5010,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 skip_from(k, 0, 'no open net left')
                 done = True
                 break
+            if r.get('only_on'):
+                continue
             # the narrower rung routes the whole step again, from its start
             print(f"  {len(best[0]['open_nets']) if best and best[0] else '?'} net(s) "
                   f"open: routing every net again at the {r['name']} sizes ({rung_text(r)})", flush=True)

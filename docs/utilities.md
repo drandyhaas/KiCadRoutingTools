@@ -3506,7 +3506,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
    narrower sizes. While nets stay open, and a board with a bus has been through 14.,
    each narrower size rung has its turn
-   (`route_floor`, or `route_least` with `--board-rules`), and on a board with a net
+   (`route_floor`, or `route_least` with `--board-rules`). In it the supplies give way too: one
+   that only the 0.3 mm makes wider than the other nets is laid as narrow as they are, and a
+   board that has no narrower sizes has a pass for that alone, from the best board on
+   (`route_narrow_on`, `autoroute.supplies_give_way`). The finishing step asks for their full width again. And on a board with a net
    class that asks more than the board's ordinary nets one after them all, `route_classes`: the
    finest sizes again, the nets of such classes no farther off than any other
    (`--net-clearances`). Before the whole board goes to a finer size those nets alone come

@@ -781,7 +781,11 @@ manifest routes.
     `min_track_width`, `--via-size` / `--via-drill` at `min_via_diameter` /
     `min_through_hole_diameter` with a ring of `min_via_annular_width`
     (`autoroute.py --board-rules` does so by itself, its `route_least_on` and
-    `route_least` passes). The class
+    `route_least` passes). In the same passes let the supplies give way: one that got
+    its 0.3 mm only because nothing says more about it goes to the signals' width in
+    `--power-nets-widths`, also where the class's sizes are the least already: there
+    one more pass from the best board on is enough, with `--layers` and costs as its
+    second pass has them (`route_narrow_on`). The finishing command widens it again where there is room. The class
     says what the board is drawn with, not what is forbidden, and a step narrows only the
     net that fails: beside a row of pins 0.5 mm apart the class vias of the neighbours are
     what shuts it in. Say which of the boards you kept: the whole step at the least sizes
@@ -4106,6 +4110,11 @@ Rules of the loop:
   - `preexisting_blockers` hints repeat for the same nets → re-run those
     nets with the hinted `--rip-existing-nets` set (the engine now
     self-escalates once in reconciliation; a manual retry may widen the set).
+  - Nets stay open after the signal step, whatever the rules → in the passes that
+    follow, give the supplies that have 0.3 mm only by default (no class width, no
+    traced current) the signals' `--track-width` in `--power-nets-widths`. On a dense
+    two-layer board that room is what the last nets lack; a board that closes without
+    keeps them wide, and the finishing command widens them where it can.
   - Power multipoint pads fail inside a BGA courtyard → shrink that rail's
     `--power-nets-widths` entry toward the ball-field width (0.15–0.2) or
     promote the rail to a plane/region and re-run.

@@ -262,6 +262,8 @@ def main():
                     signs = NetSigns(pcb := parse_kicad_pcb(path))
                     net_roles(pcb, signs)
         on_record(td, more)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            own = AP.analyze(os.path.join(td, 'with.kicad_pcb'), board_rules=True)
     a, b = plan['with'], plan['without']
     for net, yes, what, _p in table:
         said = 'output' if net in a['outputs'] else net in a['supplies']
@@ -281,6 +283,14 @@ def main():
     wide = {'FRONT': 0.5, 'GUARDED': AP.RAIL_WIDTH, 'WIRED': 0.5, 'SINKS': AP.RAIL_WIDTH, 'MOT_1': AP.RAIL_WIDTH, 'SPEAKER': 0.5}
     ok('2. a line at half the width of its pads', {n: a['power_widths'][n] for n in wide} == wide and all(a['power_widths'][n] >= AP.RAIL_WIDTH for n in signs.lines & set(a['power_widths'])),
        str({n: a['power_widths'].get(n) for n in sorted(signs.lines)}))
+    # (and what each is asked for while nets stay open after the first sizes: a rail as wide as any net, a line by its pads as before)
+    ok('2. while nets stay open a rail is as narrow as any net, a line no narrower', all(
+        {q['power_widths'][n] for n in rails} == {AP.RAIL_WIDTH} and {q['power_narrow'][n] for n in rails} == {AP.size_rungs(q)[-1]['track']}
+        and q['power_narrow']['FRONT'] == q['power_widths']['FRONT'] == 0.5 and AP.supplies_give_way(q) for q in (a, own)),
+       str([(q['size_rungs'], {n: q['power_narrow'][n] for n in [*sorted(rails)[:3], 'FRONT']}) for q in (a, own)]))
+    rungs = AP.route_rungs(own)
+    ok('2. a rung for that after the first, where the sizes have none', [r.get('narrow') for r in rungs] == [None] + [True] * (len(rungs) - 1) and len(rungs) == max(2, len(AP.size_rungs(own)))
+       and not any(r.get('narrow') for r in AP.route_rungs(dict(own, power_narrow=own['power_widths']))), str(rungs))
     ok('2. the plan says what told it', re.fullmatch(r'through FB\d+ to a supply pin of U\d+', a['supplies']['BEAD'])
        and re.fullmatch(r'held by a capacitor to a supply pin of U\d+', a['supplies']['PULLS'])
        and re.fullmatch(r'through F\d+, Q\d+, 2 capacitors to ground', a['supplies']['FUSED']), str({n: a['supplies'][n] for n in supplies}))

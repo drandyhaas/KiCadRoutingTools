@@ -78,7 +78,7 @@ at = tags.index('with_bus') if 'with_bus' in tags else 0
 check('1. with --bus-step-too the second chain is a row between the passes at the first sizes and the finer ones, an optional one',
       its[(TOO,)][at] == ('with_bus', 'chain', True) and tags[at - 2:at] == ['route', 'route_p2'] and tags[at + 1] == 'route_floor_on' and 'bus' not in tags, tags)
 floor = [t for t, *_r in its[(TOO, '--floor-first')]]
-check('1. ...with one size alone it stands before the last passes', floor[floor.index('with_bus') - 1:floor.index('with_bus') + 2] == ['route_p2', 'with_bus', 'route_on'], floor)
+check('1. ...with one size alone it stands before the passes the supplies give way in', floor[floor.index('with_bus') - 1:floor.index('with_bus') + 2] == ['route_p2', 'with_bus', 'route_narrow_on'], floor)
 check('1. ...none with --keep-placement, nor on a board without a ball array', not any(t == 'with_bus' for t, *_r in its[(TOO, '--keep-placement')] + rows(NO_ARRAY, TOO)), its)
 for other in ('--bus-step', '--no-bus-step', '--finish'):
     r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'autoroute.py'), ARRAY, 'o.kicad_pcb', '--dry-run', TOO, other], capture_output=True, text=True)

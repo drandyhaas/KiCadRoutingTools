@@ -22,6 +22,7 @@ In a chain of your own each of these is a command:
 |------|--------------|---------|
 | First | The ground, and on four and more layers the largest supply, are poured as planes | [`route_planes.py`](route-plane.md) |
 | While routing | Every other supply is routed at a width of its own, 0.3 mm at least, and what leads a current from one part to another, a line in front of a supply or the output of a power stage, at half the width of the pads it joins, as designers draw it. The [plan of all nets](planning-together.md) keeps the room for it, and gives each pad of a poured net its via | `route.py --power-nets ... --power-nets-widths ...` (below) |
+| | Where nets stay open after that, the next passes lay a supply that only the 0.3 mm makes wide as narrow as the other nets; the finishing step widens it again where there is room | `route.py --power-nets ... --power-nets-widths ...` |
 | On the finished board | A larger supply that ended in tracks gets an area of an inner layer, and its pads a via each into it (four and more layers) | `supply_blocks.py`, then `route.py` for those nets |
 | | A voltage converter gets patches of copper: between the chip and its coil, behind the coil, and at its input; where it steps up, at its output | `switch_patches.py` |
 | | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
