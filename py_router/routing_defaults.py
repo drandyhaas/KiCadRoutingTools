@@ -396,6 +396,8 @@ GIVE_WAY_REACH = 2.0              # mm: what gives way to a pad that stands shut
                                   # at once (geometry_utils.stretch, ways_on)
 PLAN_ENDED = 4                    # route.py's exit code where a run ended by its
                                   # own plan, no board written (KICAD_PLAN_FEWER)
+PLAN_OVER = 3                     # ...where one lays every net anew: with so many
+                                  # more left out than were open, for any reason
 PLAN_ASKED = 8                    # as many nets, or pairs, the autorouter asks the
                                   # plan of one by one: each question is a run of
                                   # route.py up to its plan

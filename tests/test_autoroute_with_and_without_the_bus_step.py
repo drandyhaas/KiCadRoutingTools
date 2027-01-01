@@ -272,7 +272,7 @@ with tempfile.TemporaryDirectory() as TMP:
     class Scripted(AP.Chain):
         ran = []
 
-        def run(self, kind, args, tag, parent=None, hold=False, fewer=None):
+        def run(self, kind, args, tag, parent=None, hold=False, fewer=None, anew=False):
             self.ran.append((kind, tag))
             self.started.add(tag)
             self.steps.append({'tag': tag, 'tool': kind, 'ok': True})
@@ -329,7 +329,7 @@ with tempfile.TemporaryDirectory() as TMP:
             self.buses = self
             self.whole, self.a, self.plan, self.work, self.stands = whole, {}, {}, TMP, Stands()
 
-        def run(self, kind, args, tag, parent=None, hold=False, fewer=None):
+        def run(self, kind, args, tag, parent=None, hold=False, fewer=None, anew=False):
             self.did.append(tag)
             self.started.add(tag)
             self.steps.append({'tag': tag})

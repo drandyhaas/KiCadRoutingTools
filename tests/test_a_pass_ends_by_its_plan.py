@@ -7,16 +7,18 @@
 Such a pass counts only with fewer nets open. It begins with a plan of all its nets together, made in seconds, and that names the
 nets it has a way for only over ground another route keeps. More of them than were open: the search after it has no more ground to
 give, and the pass went on for minutes to a board that was thrown away. The nets the plan leaves for another reason (no way on its
-grid, a route laid as far as it reaches, a supply pad without a via) are often joined after it and do not count.
+grid, a route laid as far as it reaches, a supply pad without a via) are often joined after it and do not count -- but for a pass that
+lays every net anew (KICAD_PLAN_ANEW): that one ends where the plan leaves out PLAN_OVER nets more than were open, for any reason.
 
 1. route.py on three nets before a gap for one, and one with no way at all: with KICAD_PLAN_FEWER=1 it ends after its plan (exit 4,
    no board, the two nets named); with 2, as many as it leaves at the gap, it goes on, and lays the copper it lays without the setting.
+   With three more nets with no way at all, six are left out where two were open: a pass that lays every net anew ends, another goes on.
 2. autoroute.Chain.run: such a step is done and not failed, says why, and has no board. Chain.plan_leaves: what the plan of a pass leaves out, asked
    without the pass: nothing is routed, nothing written, no step of the chain begun. A pass that comes after such a question lays the plan that was
    made for it (plan_together._asked_for), and one with another track's width makes its own. Whoever compares two plans asks for shorter ones, whose
    rounds do not go on where a net is left in others' way; such a one is laid too, but where they would have.
 3. route_passes: the number each pass has to come under; the second pass goes on from the board as it stands where the one with the
-   ground cleared has ended; a step laid anew at a finer size that has ended has no second pass.
+   ground cleared has ended; a step laid anew at a finer size that has ended has no second pass. It alone is told that it lays every net anew.
 4. ...where several nets are shut in and the pass with the ground round all their pads cleared has ended, they are taken one after the
    other: the plan is asked of the ground of each alone, the least first, and the pass runs with the first that leaves fewer nets open.
 """
@@ -43,19 +45,21 @@ def check(what, ok, detail=''):
     print(('ok   ' if ok else 'FAIL ') + what + (f' -- got {detail}' if detail != '' and not ok else ''))
 
 
-NETS = ['', 'A', 'B', 'C', 'SHUT', 'WALL']
+NETS = ['', 'A', 'B', 'C', 'SHUT', 'WALL', 'SHUT2', 'SHUT3', 'SHUT4']
 
 
-def write(path, gap):
+def write(path, gap, more=0):
     """A, B and C each from a pad on the left to one on the right of a wall across the board on both layers, open for GAP mm in the middle of F.Cu;
-    SHUT has a pad in a ring of the wall's copper with more of it underneath, so no way at all"""
-    pads = [(n, x, 7 + 3 * k) for k, n in enumerate(NETS[1:4]) for x in (3, 17)] + [('SHUT', 3, 3), ('SHUT', 7, 3)]
+    SHUT, and as many of its kind as MORE says, has a pad in a ring of the wall's copper with more of it underneath, so no way at all"""
+    pads = [(n, x, 7 + 3 * k) for k, n in enumerate(NETS[1:4]) for x in (3, 17)]
+    shut = [('SHUT', 3, 3, 7), ('SHUT2', 3, 17, 7), ('SHUT3', 17, 3, 13), ('SHUT4', 17, 17, 13)][:1 + more]
+    pads += [(n, x, y) for n, at, y, to in shut for x in (at, to)]
     parts = ''.join(f'''\t(footprint "t:p{k}" (layer "F.Cu") (uuid "00000000-0000-0000-0001-{k:012d}") (at {x} {y})
 \t\t(property "Reference" "P{k}" (at 0 0 0) (layer "F.SilkS"))
 \t\t(attr smd)
 \t\t(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (net {NETS.index(n)} "{n}")))\n''' for k, (n, x, y) in enumerate(pads))
-    wall = [((10, 0.4), (10, 10 - gap / 2 - 0.15), 0.3, 'F.Cu'), ((10, 10 + gap / 2 + 0.15), (10, 19.6), 0.3, 'F.Cu'), ((10, 0.4), (10, 19.6), 0.3, 'B.Cu'), ((2, 3), (4, 3), 2, 'B.Cu'),
-            *((a, b, 0.2, 'F.Cu') for a, b in zip([(2.4, 2.4), (3.6, 2.4), (3.6, 3.6), (2.4, 3.6)], [(3.6, 2.4), (3.6, 3.6), (2.4, 3.6), (2.4, 2.4)]))]
+    wall = [((10, 0.4), (10, 10 - gap / 2 - 0.15), 0.3, 'F.Cu'), ((10, 10 + gap / 2 + 0.15), (10, 19.6), 0.3, 'F.Cu'), ((10, 0.4), (10, 19.6), 0.3, 'B.Cu'), *(((x - 1, y), (x + 1, y), 2, 'B.Cu') for _n, x, y, _to in shut),
+            *(((x + a, y + b), (x + c, y + d), 0.2, 'F.Cu') for _n, x, y, _to in shut for (a, b), (c, d) in zip([(-.6, -.6), (.6, -.6), (.6, .6), (-.6, .6)], [(.6, -.6), (.6, .6), (-.6, .6), (-.6, -.6)]))]
     tracks = ''.join(f'\t(segment (start {a[0]:g} {a[1]:g}) (end {b[0]:g} {b[1]:g}) (width {w:g}) (locked yes) (layer "{lay}") (net 5) (uuid "00000000-0000-0000-0000-{k:012d}"))\n' for k, (a, b, w, lay) in enumerate(wall))
     with open(path, 'w', encoding='utf-8') as f:
         f.write('(kicad_pcb (version 20241229) (generator "t") (general (thickness 1.6))\n\t(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))\n'
@@ -79,16 +83,23 @@ with tempfile.TemporaryDirectory() as tmp:
     src = write(os.path.join(tmp, 'b.kicad_pcb'), 0.4)       # (room for one track of 0.15 and its clearance on both sides)
     env = {k: v for k, v in os.environ.items() if not k.startswith('KICAD_')}
 
-    def route(tag, **more):
+    def route(tag, board=src, args=ARGS, **more):
         out = os.path.join(tmp, tag, 'o.kicad_pcb')
         os.makedirs(os.path.dirname(out))
-        r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route.py'), src, out, *ARGS], capture_output=True, text=True, encoding='utf-8', env=dict(env, **more))
+        r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route.py'), board, out, *args], capture_output=True, text=True, encoding='utf-8', env=dict(env, **more))
         return r.returncode, out if os.path.exists(out) else None, r.stdout + r.stderr
     free, one, two = route('free'), route('one', KICAD_PLAN_FEWER='1'), route('two', KICAD_PLAN_FEWER='2')
     check('1. the plan has room for one of the three at the gap, and a way for the two others over its ground; the fourth net has none', '1 with no way (SHUT), 2 on ground another route keeps' in free[2] and free[1], free[2][-600:])
     check('1. one net was open before: the run ends after its plan, no board written', one[:2] == (routing_defaults.PLAN_ENDED, None) and '1 were open before and the run counts only with fewer, so it ends here' in one[2]
           and 'Plan: 1 of 4 net(s) with a route, and 2 with a way only over ground another route keeps' in one[2], one)
     check('1. two were open: as many, and it goes on, to the same copper as without the number', two[0] == free[0] and two[1] and 'it ends here' not in two[2] and copper(two[1]) == copper(free[1]), two[:2])
+    its = [*ARGS[:5], 'SHUT2', 'SHUT3', 'SHUT4', *ARGS[5:]]
+    shut = write(os.path.join(tmp, 'shut.kicad_pcb'), 0.4, more=3)
+    anew, on = (route(tag, shut, its, KICAD_PLAN_FEWER='2', **more) for tag, more in (('anew', dict(KICAD_PLAN_ANEW='1')), ('on', {})))
+    check('1. six left out where two were open, four of them with no way at all: a pass that lays every net anew ends by its plan', anew[:2] == (routing_defaults.PLAN_ENDED, None)
+          and 'Plan: 1 of 7 net(s) with a route, 6 without one of their own: 2 were open before, and a run that lays every net anew counts only with fewer, so it ends here' in anew[2], anew)
+    check('1. ...one that goes on from a board does not', on[0] == free[0] and on[1] and 'it ends here' not in on[2], on[:2])
+    check('1. ...nor one that lays every net anew and leaves out no more than three above that', (lambda r: r[1] and 'it ends here' not in r[2])(route('few', KICAD_PLAN_FEWER='2', KICAD_PLAN_ANEW='1')))
 
     # ---- 2
     said, real = [], AP.emit
@@ -137,14 +148,15 @@ class Scripted(AP.ChainEvents):
     def __init__(self, leaves, ground, of=None, plans=(), without=(), always=False):
         self.cur, self.steps, self.leaves, self.ground, self.last_iterations, self.runs = 'start', [], {k: list(v) for k, v in leaves.items()}, ground, 10, []
         self.of, self.plans, self.planned, self.without, self.always, self.taken = of, plans, [], list(without), always, []
-        self.baseline, self.given, self.now = "the chain's input", 'given', {}
+        self.baseline, self.given, self.now, self.anew = "the chain's input", 'given', {}, []
 
     def grade(self, board):
         return self.now.get(board, g('S', 'T'))
 
-    def run(self, kind, args, tag, parent=None, hold=False, fewer=None):
+    def run(self, kind, args, tag, parent=None, hold=False, fewer=None, anew=False):
         self.steps.append(dict(tag=tag, tool=kind))
         self.runs.append((tag, self.cur, fewer))
+        self.anew += [tag] * anew
         got = self.leaves[tag].pop(0) if self.leaves.get(tag) else g('S', 'a pass nobody expected')
         self.ended = got is None
         if got is None:
@@ -188,6 +200,7 @@ def passes(leaves, ground=(), finish=False, groups=None, **more):
 three = g('S', 'T', 'U')
 best, runs, ch = passes(dict(route=[three], route_p2=[None, g('S', 'T')], route_floor_on=[None], route_floor=[g('S')], route_floor_p2=[g()]), ('route', 'route_p2'))
 check('3. each pass has to come under the open nets of the best board, the first under none', [(t, f) for t, _b, f in runs] == [('route', None), ('route_p2', 3), ('route_p2', 3), ('route_floor_on', 2), ('route_floor', 2), ('route_floor_p2', 1)], runs)
+check('3. ...and the one that lays the step anew at the finer size, it alone, is told so', ch.anew == ['route_floor'], ch.anew)
 check('3. no room for all at once: the second pass goes on from the board as it stands', runs[1:3] == [('route_p2', 'route, cleared', 3), ('route_p2', 'route', 3)] and best == 'route_floor_p2', runs)
 check('3. ...and at a finer size the step is laid anew', runs[3:5] == [('route_floor_on', 'route_p2, cleared', 2), ('route_floor', 'start', 2)], runs)
 best, runs, ch = passes(dict(route=[three], route_p2=[g('S', 'T')], route_floor=[None]))

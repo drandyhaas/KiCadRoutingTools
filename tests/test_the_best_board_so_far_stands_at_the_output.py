@@ -175,7 +175,7 @@ with tempfile.TemporaryDirectory() as TMP:
         def __init__(self, opens):
             self.steps, self.cur, self.last_iterations, self.opens, self.given, self.stands = [], 'start', 10, list(opens), [], self
 
-        def run(self, kind, args, tag, parent=None, hold=False, fewer=None):
+        def run(self, kind, args, tag, parent=None, hold=False, fewer=None, anew=False):
             self.started.add(tag)
             self.steps.append({'tag': tag})
             return tag, {}, {}

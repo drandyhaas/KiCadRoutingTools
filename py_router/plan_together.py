@@ -228,7 +228,7 @@ from freed_memory import give_back
 import env_knobs
 from kicad_dru import pad_kind
 from progress_stages import loops, tick, ticking, upto
-from routing_defaults import OVERLAID_PAD_COST, PLAN_ENDED
+from routing_defaults import OVERLAID_PAD_COST, PLAN_ENDED, PLAN_OVER
 
 SQ2 = math.sqrt(2.0)
 INF = float('inf')
@@ -3880,7 +3880,7 @@ def _asked_for(pcb_data, ids, taps):
     import sys
     from kicad_parser import PARSE_STORE, board_key
     said = [a for i, a in enumerate(sys.argv[1:]) if i > 1 or not a.endswith('.kicad_pcb')]
-    its = sorted((k, v) for k, v in os.environ.items() if k.startswith(('KICAD_', 'KRT_')) and k not in ('KICAD_PLAN_FEWER', PARSE_STORE))
+    its = sorted((k, v) for k, v in os.environ.items() if k.startswith(('KICAD_', 'KRT_')) and k not in ('KICAD_PLAN_FEWER', 'KICAD_PLAN_ANEW', PARSE_STORE))
     return 'plan', board_key(pcb_data.source_path), said, its, list(ids), sorted(taps), next(_NTH)
 
 
@@ -3976,6 +3976,13 @@ def _plan_of(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
               f"another route keeps ({', '.join(n.split('/')[-1] for n in rep['shared'][:6])}{', ...' if len(rep['shared']) > 6 else ''}): "
               f"{env_knobs.PLAN_FEWER} were open before and the run counts only with fewer, so it ends here "
               f"({time.time() - t0:.1f} s)", flush=True)
+        raise SystemExit(PLAN_ENDED)
+    out = rep['nets'] - rep['planned']
+    if env_knobs.PLAN_ANEW and env_knobs.PLAN_FEWER > 0 and out > env_knobs.PLAN_FEWER + PLAN_OVER and not env_knobs.PLAN_ONLY:
+        # (...and one that lays every net anew, whatever it leaves them out for: what the search joins after the plan it cuts elsewhere. Of 10 that left out more than three above what was
+        # open one came to fewer, by one net, and each took many minutes more; of 9 that left out fewer all did)
+        print(f"Plan: {rep['planned']} of {rep['nets']} net(s) with a route, {out} without one of their own: {env_knobs.PLAN_FEWER} were open before, and a run that lays every net "
+              f"anew counts only with fewer, so it ends here ({time.time() - t0:.1f} s)", flush=True)
         raise SystemExit(PLAN_ENDED)
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, of_plan, small)

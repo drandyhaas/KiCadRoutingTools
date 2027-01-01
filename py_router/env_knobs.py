@@ -547,6 +547,9 @@ def refresh() -> None:
     # only asked what its plan leaves out (a line JSON_PLAN) and ends there in any case; at -2 of a plan whose rounds do
     # not go on where a net is left in others' way (plan_together.STALL_ON), for whoever compares two.
     g['PLAN_FEWER'] = _i('KICAD_PLAN_FEWER', 0)
+    # ...such a run that lays every net of the board anew (1): it ends as well where its plan leaves out more nets than
+    # that number and routing_defaults.PLAN_OVER, for whatever reason.
+    g['PLAN_ANEW'] = _opt_in('KICAD_PLAN_ANEW')
     # ...and =0, THE NETS ALONE, without the supply pads' vias that are planned with them (plan_together.plan_run,
     # `taps`).
     g['PLAN_TAPS'] = _s('KICAD_PLAN_TAPS', '1') != '0'

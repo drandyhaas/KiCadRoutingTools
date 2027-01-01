@@ -2698,7 +2698,7 @@ class Chain(ChainEvents):
         env.update({k: v for k, v in self.env.items() if k not in os.environ})
         return env
 
-    def run(self, kind, args, tag, parent=None, hold=False, fewer=None):
+    def run(self, kind, args, tag, parent=None, hold=False, fewer=None, anew=False):
         """Run one tool from the current board to a fresh output; returns
         (output path or None, JSON_SUMMARY dict or None, JSON_SUMMARY_MIN).
         ``last_iterations`` is the router iterations its JSON_SUMMARY lines
@@ -2712,7 +2712,8 @@ class Chain(ChainEvents):
 
         FEWER (a route pass): its board counts only with fewer nets open than
         that, and the step ends by its own plan where this leaves more without
-        ground (KICAD_PLAN_FEWER). `ended` then says so, and None is returned."""
+        ground (KICAD_PLAN_FEWER), and ANEW, one that lays every net again, where it
+        leaves out too many for whatever reason (KICAD_PLAN_ANEW). `ended` then says so, and None is returned."""
         self.end_step()
         self.n += 1
         out = os.path.join(self.work, f'step{self.n:02d}_{tag}.kicad_pcb')
@@ -2734,6 +2735,8 @@ class Chain(ChainEvents):
             ev['events'] = bus_events_path(out)
         if fewer is not None:
             env.setdefault('KICAD_PLAN_FEWER', str(fewer))
+            if anew:
+                env.setdefault('KICAD_PLAN_ANEW', '1')
         self.started.add(tag)
         emit('AUTOROUTE_STEP', under(self, dict(ev, state='running', t=round(time.time(), 3))))
         if tag in _fail_steps():
@@ -4506,8 +4509,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     it has no ground to add. Of 27 such passes two came to fewer, each with
     nine nets open or more. What the plan leaves for another reason (no way on
     its grid, a route laid as far as it reaches, a supply pad without a via) is
-    often joined after it and does not count. A rung whose first pass ends so
-    has no second.
+    often joined after it and does not count -- but for a pass that routes the
+    step anew: that one joins as many nets after its plan as it cuts elsewhere,
+    and ends where the plan leaves out PLAN_OVER nets more than are open. A rung
+    whose first pass ends so has no second.
     THE NETS ONE AFTER THE OTHER. Where a pass with the ground round the pads of
     several shut-in nets cleared ends so, they ask for more room together than
     there is. So they are taken one by one, the one with the least to take up
@@ -4579,7 +4584,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
 
     groups = a.get('route_groups') or []
 
-    def route_pass(args, tag, fewer=None, parent=None):
+    def route_pass(args, tag, fewer=None, parent=None, anew=False):
         """One route pass from the current board: one call, or -- when a
         .kicad_dru clearance rule keeps groups of nets apart -- one call per
         route group, each from the board the one before laid (one call would
@@ -4593,7 +4598,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.last_iterations summed over its calls and the current board back
         where the pass started, as for one call."""
         if not groups:
-            return ch.run('route', args, tag, parent=parent, hold=True, fewer=fewer)[0]
+            return ch.run('route', args, tag, parent=parent, hold=True, fewer=fewer, anew=anew)[0]
         start, out, its = ch.cur, None, None
         for j, nets in enumerate(groups):
             last = j == len(groups) - 1
@@ -4601,7 +4606,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                              + ([] if last else ['--defer-audits']),
                              tag if j == 0 else f'{tag}_g{j + 1}',
                              parent=parent if j == 0 else tag,
-                             hold=j == len(groups) - 1, fewer=fewer)
+                             hold=j == len(groups) - 1, fewer=fewer, anew=anew)
             if ch.ended:
                 out = None
                 break
@@ -5048,7 +5053,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             if not (got and got['ground']) or ch.ended and not k:     # (none to clear; at the first sizes, no room with any cleared: from the board as it stands)
                 ch.cur = on[1] if on else ch.cur
                 tag, parent = row_tag(passes[i])
-                out = route_pass(args, tag, fewer, parent)
+                out = route_pass(args, tag, fewer, parent, anew=bool(k and not i))
             made[out] = r
             if ch.last_iterations is not None:
                 spent = (spent or 0) + ch.last_iterations
