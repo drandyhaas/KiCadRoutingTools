@@ -2018,8 +2018,6 @@ def generate_underpad_escape(footprint: Footprint,
             return "via vs the board edge"
         if filled_gate.via_hit(x, y, 2 * vr, net_id, _filled_cl) is not None:
             return "via in a foreign filled graphic"
-        if hole_gate and hole_gate.via_why(x, y, 2 * vr, 2 * vdr, net_id):
-            return "via vs a hole_clearance rule"
         for (ox, oy, orr, odr, onid) in ctx['vias']:
             d = math.hypot(ox - x, oy - y)
             if d < vdr + odr + _h2h - 1e-6:
@@ -2053,6 +2051,9 @@ def generate_underpad_escape(footprint: Footprint,
                 d = math.hypot(x - x1, y - y1)
             if d < vr + half_w + clearance + _cx(snid) - 1e-6:
                 return "via ring vs a foreign track"
+        # (the dearest test, and last: most sites it refuses are refused above)
+        if hole_gate and hole_gate.via_why(x, y, 2 * vr, 2 * vdr, net_id):
+            return "via vs a hole_clearance rule"
         return None
 
     # Geometry helpers ---------------------------------------------------------
@@ -2158,8 +2159,6 @@ def generate_underpad_escape(footprint: Footprint,
                     return False
             return True
 
-        start = (sx, sy, top_idx if start_layer is None else start_layer)
-        g = {start: 0.0}
         _h = _SIDE_H[side] if side else heur
         if goal is not None:
             _gx, _gy = goal
@@ -2167,32 +2166,38 @@ def generate_underpad_escape(footprint: Footprint,
             def _h(ix, iy):
                 ddx, ddy = abs(ix - _gx), abs(iy - _gy)
                 return 1.6 * min(ddx, ddy) + abs(ddx - ddy)
-        pq = [(_h(sx, sy), start)]
-        came = {}
         # #561 hot-loop: byte-equivalent mechanical speedup -- localize the
         # per-iteration lookups and index the occupancy bytearrays directly
         # (identical arithmetic, identical heap tuples, identical step order,
         # so the search expands and ties exactly as before).
         _heappop = heapq.heappop
         _heappush = heapq.heappush
-        _g_get = g.get
         _ony = occ.ny
         _onx = occ.nx
+        # A STATE IS ONE NUMBER, (ix * ny + iy) * layers + layer: two of one
+        # cost come off the heap by column, row and layer as the tuples did.
+        # A state that comes off the heap again at the cost it was spread from
+        # is passed over: every step from it is there already.
+        _nl = occ.nl
+        _stepk = [(dx, dy, (dx * _ony + dy) * _nl, 1.0 if dx == 0 or dy == 0 else 1.6) for dx, dy in _STEPS]
+        start = (sx * _ony + sy) * _nl + (top_idx if start_layer is None else start_layer)
+        pq = [(_h(sx, sy), start)]
+        came = {}
+        g = {start: 0.0}
+        _g_get = g.get
+        spread = {}
+        _spread_get = spread.get
         _ogrid = occ.grid
         _has_soft = occ.has_soft
         _soft = occ.soft
         _soft_owner = occ.soft_owner
-        _steps = _STEPS
         _home = home
         _pour_soft = getattr(occ, 'pour_soft', None)
         _vcache = {}
-        # The three helpers the neighbour loop called per step -- exempt(),
-        # occ.soft_foreign() and the heuristic -- are written out inline
-        # below: the same expressions, the same order of tests, so the same
-        # cells are pushed at the same costs (byte-equivalent, like #561).
-        # K41's fanout stage profiled 200M such calls, a quarter of the
-        # search time (2026-09-06). `hm`: 0 = goal (octile to the goal),
-        # 1..4 = side (left, right, up, down), 5 = the boundary heuristic.
+        # The helpers of a step -- exempt(), occ.soft_foreign() and the
+        # heuristic -- are written out inline: the same expressions, so the
+        # same cells are pushed at the same costs. `hm`: 0 = goal (octile to
+        # the goal), 1..4 = side (left, right, up, down), 5 = the boundary.
         if goal is not None:
             hm = 0
         elif side:
@@ -2213,11 +2218,17 @@ def generate_underpad_escape(footprint: Footprint,
                         _vcache[k] = bool(via_ok(*occ.xy(ix, iy), k[2]))
                     return _vcache[k]
                 its = {li: home - cv_all - ((cv_lay or {}).get(li) or _EMPTY) for li in route_layers}
-                if not occ.way_out(start, route_layers, {None: home, **its}, net_id, (bx0, by0, bx1, by1), side,
+                if not occ.way_out((sx, sy, start % _nl), route_layers, {None: home, **its}, net_id, (bx0, by0, bx1, by1), side,
                                    None if not allow_via else via_at if via_ok is not None else lambda ix, iy: True):
                     return None
             _, cur = _heappop(pq)
-            cx, cy, L = cur
+            cg = g[cur]
+            if _spread_get(cur) == cg:
+                continue
+            cidx = cur // _nl
+            L = cur % _nl
+            cx = cidx // _ony
+            cy = cidx % _ony
             if goal is not None:
                 _done = (cx, cy) == goal
             else:
@@ -2233,41 +2244,53 @@ def generate_underpad_escape(footprint: Footprint,
                     cur = came[cur]
                     path.append(cur)
                 path.reverse()
-                return path
-            cg = g[cur]
+                return [(*divmod(k // _nl, _ony), k % _nl) for k in path]
+            spread[cur] = cg
             if L in route_layers:
                 _gL = _ogrid[L]
                 cvL = _cv_lay.get(L) if _cv_lay is not None else None
                 _softL = _soft[L] if _has_soft else None
                 _ownL = _owned[L] if _owned is not None else None
-                for dx, dy in _steps:
-                    nx, ny = cx + dx, cy + dy
-                    if not (0 <= nx < _onx and 0 <= ny < _ony):
+                _psL = _pour_soft.get(L) if _pour_soft is not None else None
+                _inside = 0 < cx < _onx - 1 and 0 < cy < _ony - 1
+                for dx, dy, dk, step in _stepk:
+                    nx = cx + dx
+                    ny = cy + dy
+                    if not (_inside or 0 <= nx < _onx and 0 <= ny < _ony):
                         continue
-                    inwin = bx0 <= nx <= bx1 and by0 <= ny <= by1
-                    if side is not None and not inwin \
-                            and not _left_on(side, nx, ny):
+                    nxt = cur + dk
+                    # (a step costs what it is at the least: one that is no
+                    # cheaper than the way there so far is none, whatever
+                    # the tests below say)
+                    was = _g_get(nxt, 1e18)
+                    if not cg + step < was:
                         continue
+                    if hm:
+                        if side is not None and not (bx0 <= nx <= bx1 and by0 <= ny <= by1) \
+                                and not _left_on(side, nx, ny):
+                            continue
                     if dx != 0 and dy != 0:
                         # No corner-cutting: a diagonal step past a blocked
                         # orthogonal neighbour clips that obstacle's clearance
                         # (the diagonal line passes nearer the via/pad than
                         # either cell). Forbid it. (exempt() inlined.)
-                        if _gL[(cx + dx) * _ony + cy]:
-                            c1 = (cx + dx, cy)
+                        if _gL[nx * _ony + cy]:
+                            c1 = (nx, cy)
                             corner = not (c1 in _home and c1 not in cv_all
                                           and not (cvL and c1 in cvL))
                         else:
                             corner = False
-                        if not corner and _gL[cx * _ony + cy + dy]:
-                            c2 = (cx, cy + dy)
+                        if not corner and _gL[cidx + dy]:
+                            c2 = (cx, ny)
                             corner = not (c2 in _home and c2 not in cv_all
                                           and not (cvL and c2 in cvL))
                     else:
                         corner = False
-                    if goal is not None and not inwin and (nx, ny) != goal:
+                    if not hm and (nx, ny) != goal and not (bx0 <= nx <= bx1 and by0 <= ny <= by1):
                         if reach_out is not None and not corner:
                             reach_out.add((nx, ny))
+                        continue
+                    if corner:
                         continue
                     nidx = nx * _ony + ny
                     # An owned stamp (#1682) takes no home lift, corners included.
@@ -2276,10 +2299,10 @@ def generate_underpad_escape(footprint: Footprint,
                         if _t and net_id not in _onets[_t]:
                             continue
                         if dx != 0 and dy != 0:
-                            _t = _ownL[(cx + dx) * _ony + cy]
+                            _t = _ownL[nx * _ony + cy]
                             if _t and net_id not in _onets[_t]:
                                 continue
-                            _t = _ownL[cx * _ony + cy + dy]
+                            _t = _ownL[cidx + dy]
                             if _t and net_id not in _onets[_t]:
                                 continue
                     # Every step passes the occupancy test, the exit step and
@@ -2292,25 +2315,19 @@ def generate_underpad_escape(footprint: Footprint,
                         if not (nc in _home and nc not in cv_all
                                 and not (cvL and nc in cvL)):
                             continue
-                    if corner:
-                        continue
-                    step = 1.0 if (dx == 0 or dy == 0) else 1.6   # discourage zig-zag
                     # Soft keep-out (#278): stepping through a movable
                     # passive's pad zone is legal but leaves a graze the
                     # cap-placement step may be unable to clear -- pay a
                     # steep per-cell premium so routes detour when any
                     # detour exists, and only graze when boxed in.
                     # (occ.soft_foreign inlined.)
-                    if _softL is not None and (nx, ny) not in _home and \
-                            _softL[nidx] and _soft_owner.get((L, nidx)) != net_id:
+                    if _softL is not None and _softL[nidx] and (nx, ny) not in _home and \
+                            _soft_owner.get((L, nidx)) != net_id:
                         step += 4.0
-                    if _pour_soft is not None:
-                        _ps = _pour_soft.get(L)
-                        if _ps is not None:
-                            step += _ps[nidx]
-                    nxt = (nx, ny, L)
+                    if _psL is not None:
+                        step += _psL[nidx]
                     ng = cg + step
-                    if ng < _g_get(nxt, 1e18):
+                    if ng < was:
                         g[nxt] = ng
                         came[nxt] = cur
                         if hm == 0:
@@ -2334,38 +2351,38 @@ def generate_underpad_escape(footprint: Footprint,
             # #254). commit() emits the pad-CLAMPED size only at the exact pad
             # centre cell (sx, sy); any other home cell gets the full via_size
             # -- the gate must use the size that will actually be emitted.
+            if not allow_via or (cx, cy) not in home:
+                continue
             _at_center = (cx, cy) == (sx, sy)
             # #561: memoize via_ok per (cell, at_center) WITHIN this search --
             # the answer is pure until commit() mutates copper (after astar
             # returns), and the same home cells are re-queried on every heap
-            # visit (profiled: 1.6M calls, 503 of 582 s). Byte-equivalent.
-            if allow_via and (cx, cy) in home and via_ok is not None:
+            # visit (profiled: 1.6M calls, 503 of 582 s).
+            if via_ok is not None:
                 _vk = (cx, cy, _at_center)
                 _vr = _vcache.get(_vk)
                 if _vr is None:
                     _vr = bool(via_ok(*occ.xy(cx, cy), _at_center))
                     _vcache[_vk] = _vr
-            else:
-                _vr = True
-            if allow_via and (cx, cy) in home and \
-                    (via_ok is None or _vr):
-                for L2 in route_layers:
-                    if L2 == L:
-                        continue
-                    # An OFF-centre via sits inside the home exemption disk,
-                    # which hides real foreign obstacles (a neighbour ball's
-                    # via/track) from the blocking test -- require the
-                    # destination-layer cell to be genuinely clear there.
-                    # (The centre cell keeps the original semantics: its via
-                    # is clamped inside the pad copper.)
-                    if not _at_center and occ.blocked(L2, cx, cy):
-                        continue
-                    nxt = (cx, cy, L2)
-                    ng = cg + via_cost
-                    if ng < g.get(nxt, 1e18):
-                        g[nxt] = ng
-                        came[nxt] = cur
-                        heapq.heappush(pq, (ng + heur(cx, cy), nxt))
+                if not _vr:
+                    continue
+            for L2 in route_layers:
+                if L2 == L:
+                    continue
+                # An OFF-centre via sits inside the home exemption disk,
+                # which hides real foreign obstacles (a neighbour ball's
+                # via/track) from the blocking test -- require the
+                # destination-layer cell to be genuinely clear there.
+                # (The centre cell keeps the original semantics: its via
+                # is clamped inside the pad copper.)
+                if not _at_center and occ.blocked(L2, cx, cy):
+                    continue
+                nxt = cidx * _nl + L2
+                ng = cg + via_cost
+                if ng < _g_get(nxt, 1e18):
+                    g[nxt] = ng
+                    came[nxt] = cur
+                    _heappush(pq, (ng + heur(cx, cy), nxt))
         return None
 
     # Layer policy: near-edge balls escape on the BGA's own layer (no via),
