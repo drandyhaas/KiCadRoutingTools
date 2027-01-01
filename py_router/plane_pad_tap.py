@@ -1876,13 +1876,13 @@ def try_tap_pad(
     # A net-filtered keep-out that forbids the net's vias (net_keepouts): this
     # search places on maps of its own, which the per-route region stamp never
     # reaches, so skip the sites inside such a region and go on to the next
-    # one. The pour islands this run must not cut (#1260) likewise.
+    # one. The pour islands this run must not cut (#1260) likewise, by a filter
+    # of their own: it takes all the sites of the search at once (#2346).
     # tap_pad_with_escalation still audits the result, which also covers
     # the via -> pad trace and the edge clamp's move.
     from net_keepouts import via_site_filter
     from pour_guard import barrier_via_site_filter
     _site_oks = [f for f in (via_site_filter(pcb_data, net_id, via_size, grid_step=coord.grid_step, via_drill=via_drill),
-                             barrier_via_site_filter(config, pcb_data, via_size),
                              zone_filter) if f is not None]
     if len(_site_oks) == 1:
         zone_filter = _site_oks[0]
@@ -1911,6 +1911,7 @@ def try_tap_pad(
         failed_route_positions=failed_positions,
         pending_pads=pending_pads,
         position_filter=zone_filter,
+        barrier_filter=barrier_via_site_filter(config, pcb_data, via_size),
         position_preference=ghost_pref,
     )
     if via_pos is None:

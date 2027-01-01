@@ -463,11 +463,45 @@ def _via_enters(row, x, y, size) -> bool:
 def barrier_via_site_filter(config, pcb_data, via_size: float):
     """An (x, y) -> bool predicate: may a through via sit at (x, y) outside
     every pour barrier's keep-out? None when the run has no barrier. For the
-    pad taps' via search, which `add_pour_barrier_obstacles` never reaches."""
+    pad taps' via search, which `add_pour_barrier_obstacles` never reaches.
+    Its `at_once(xs, ys)` gives the same answer for many places, as an array:
+    a wide search has a hundred thousand of them (#2346)."""
     rows = _barrier_keepouts(config, pcb_data)
     if not rows:
         return None
-    return lambda x, y: not any(_via_enters(r, x, y, via_size) for r in rows)
+
+    def allowed(x, y):
+        return not any(_via_enters(r, x, y, via_size) for r in rows)
+
+    islands = []        # (box, reach, outline, area or None), made when first asked for
+
+    def at_once(xs, ys):
+        import shapely
+        if not islands:
+            for _net, _layer, polys, _bbox, clear in rows:
+                for p in polys:
+                    # The distance is measured to the outline, as a line: a
+                    # fill's outline may touch itself. Inside is an odd number
+                    # of crossings, which asks nothing of it either.
+                    line = shapely.linestrings(np.asarray([*p, p[0]], dtype=np.float64))
+                    area = shapely.polygons(shapely.get_coordinates(line)) if len(p) >= 3 else None
+                    shapely.prepare([g for g in (line, area) if g is not None])
+                    islands.append((shapely.bounds(line), clear + via_size / 2, line, area))
+        xs, ys = np.asarray(xs, dtype=np.float64), np.asarray(ys, dtype=np.float64)
+        ok = np.ones(xs.shape, dtype=bool)
+        for (x0, y0, x1, y1), reach, line, area in islands:
+            at = np.flatnonzero(ok & (xs >= x0 - reach) & (xs <= x1 + reach)
+                                & (ys >= y0 - reach) & (ys <= y1 + reach))
+            if not len(at):
+                continue
+            shut = shapely.dwithin(line, shapely.points(xs[at], ys[at]), reach - 1e-6)
+            if area is not None:
+                shut |= shapely.contains_xy(area, xs[at], ys[at])
+            ok[at[shut]] = False
+        return ok
+
+    allowed.at_once = at_once
+    return allowed
 
 
 #: sample pitch (mm) along a trace when its part on its own pad is set aside

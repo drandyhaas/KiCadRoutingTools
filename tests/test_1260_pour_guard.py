@@ -392,6 +392,57 @@ def test_barrier_geometry():
     check("...and one whose keep-out reaches it (0.7 off, needs 0.8)", not ok(9.3, 15))
     check("...and one clear of it is accepted (0.9 off)", ok(9.1, 15))
 
+    # a wide search asks about all its places at once (#2346): islands with a wavy
+    # outline, with a slit to a hole in them, and one whose outline crosses itself
+    import math
+    import random
+    import numpy as np
+    rnd = random.Random(2346)
+
+    def wavy(cx, cy, r, n):
+        return [(cx + (r + 0.3 * math.sin(7 * a)) * math.cos(a), cy + (r + 0.3 * math.sin(7 * a)) * math.sin(a))
+                for a in (2 * math.pi * k / n for k in range(n))]
+
+    hole = [(4, 5), (6, 5), (6, 7), (4, 7)]
+    slit = [(2, 5), (2, 9), (8, 9), (8, 3), (2, 3), (2, 5)] + hole[:1] + hole[:0:-1] + hole[:1]
+    several = GridRouteConfig(track_width=0.2, clearance=0.2, via_size=0.6, via_drill=0.3, layers=['F.Cu', 'B.Cu'])
+    several.pour_barriers = [
+        {'net': 'ZONE_NET', 'layer': 'F.Cu', 'polygons': [wavy(15, 5, 2.5, 40), slit], 'clearance': 0.5},
+        {'net': 'SIG', 'layer': 'B.Cu', 'polygons': [wavy(5, 15, 2.5, 900), [(12, 12), (18, 18), (18, 12), (12, 18)]],
+         'clearance': None}]
+    may = pour_guard.barrier_via_site_filter(several, pcb, 0.6)
+    xs, ys = (np.round(a.ravel() * 0.1, 10) for a in np.meshgrid(np.arange(200), np.arange(200)))
+    some = np.array(rnd.sample(range(len(xs)), 8000))
+    one = np.array([may(x, y) for x, y in zip(xs[some].tolist(), ys[some].tolist())])
+    many = may.at_once(xs[some], ys[some])
+    check("asked about 8000 sites at once it answers as it does one by one",
+          bool((one == many).all()) and 1000 < one.sum() < 7000, f"{int((one != many).sum())} differ, {int(one.sum())} open")
+    check("...the hole in an island and the way out of the crossing one are open or shut alike",
+          may.at_once([5.0, 3.0, 15.0], [6.0, 6.0, 12.5]).tolist() == [may(5.0, 6.0), may(3.0, 6.0), may(15.0, 12.5)])
+
+    # the search for a via's place, over cells by the ten thousand, finds the place it
+    # finds where each is asked about by itself
+    from kicad_parser import Pad
+    from route_planes import find_via_position
+    from routing_config import GridCoord
+    coord = GridCoord(0.05)
+    cells = sorted(((x, y) for x in range(-110, 111) for y in range(-110, 111)), key=lambda c: (c[0] ** 2 + c[1] ** 2, c))
+    found = []
+    for cx, cy in ((15, 5), (4, 4), (5, 15), (15, 15), (10, 10)):
+        px, py = coord.to_grid(cx, cy)
+        ground = SimpleNamespace(is_via_blocked=lambda gx, gy: False, via_blocked_at=None,
+                                 open_via_cells_within=lambda gx, gy, r: [(gx + a, gy + b) for a, b in cells])
+        pad = Pad(component_ref='U1', pad_number='1', global_x=cx, global_y=cy, local_x=0.0, local_y=0.0, size_x=0.6,
+                  size_y=0.6, shape='rect', layers=['F.Cu'], net_id=2, net_name='SIG')
+        for zone in (None, lambda x, y: math.floor(x * 7) % 3 == 0):
+            both = zone if zone is not None else (lambda x, y: True)
+            got = find_via_position(pad, ground, coord, 5.5, config=several, position_filter=zone, barrier_filter=may)
+            want = find_via_position(pad, ground, coord, 5.5, config=several,
+                                     position_filter=lambda x, y: may(x, y) and both(x, y))
+            found.append((got, want))
+    check("the search for a via's place ends at the same one", all(g == w for g, w in found)
+          and len({g for g, _w in found}) > 5, str(found))
+
     def seg(x1, y1, x2, y2, layer='F.Cu', w=0.2):
         return Segment(start_x=x1, start_y=y1, end_x=x2, end_y=y2, width=w,
                        layer=layer, net_id=2)

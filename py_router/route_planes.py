@@ -110,7 +110,8 @@ def find_via_position(
     pending_pads: Optional[List[Dict]] = None,
     router: Optional[GridRouter] = None,
     position_filter=None,
-    position_preference=None
+    position_preference=None,
+    barrier_filter=None
 ) -> Optional[Tuple[float, float]]:
     """
     Find the closest valid position for a via near a pad.
@@ -145,6 +146,9 @@ def find_via_position(
             Used to prefer via sites on the PREDICTED main zone-fill component,
             so stitching vias stop landing in clearance-carved pockets that the
             plane repair step must strap later.
+        barrier_filter: Optional second predicate like position_filter, whose
+            `at_once(xs, ys)` answers for many positions in one call
+            (pour_guard.barrier_via_site_filter).
 
     Returns:
         (x, y) position for via, or None if no valid position found
@@ -158,12 +162,16 @@ def find_via_position(
     # preferred exists anywhere.
     _inpad_fallback = None
 
+    def _may(_x, _y):
+        return ((position_filter is None or position_filter(_x, _y))
+                and (barrier_filter is None or barrier_filter(_x, _y)))
+
     def _pref_ok(_x, _y):
         return position_preference is None or position_preference(_x, _y)
 
     # Try pad center first - if not blocked, use it (no routing needed)
     if via_place_open(obstacles, pad.global_x, pad.global_y, coord):
-        if position_filter is None or position_filter(pad.global_x, pad.global_y):
+        if _may(pad.global_x, pad.global_y):
             if _pref_ok(pad.global_x, pad.global_y):
                 return (pad.global_x, pad.global_y)
             _inpad_fallback = (pad.global_x, pad.global_y)
@@ -191,7 +199,7 @@ def find_via_position(
                     continue  # outside the (rotated) pad copper
                 # (the map first: it answers at once)
                 if not obstacles.is_via_blocked(gx, gy):
-                    if position_filter is not None and not position_filter(bx, by):
+                    if not _may(bx, by):
                         continue  # e.g. outside the net's Voronoi cell (issue #287)
                     if _pref_ok(bx, by):
                         return (bx, by)
@@ -267,6 +275,9 @@ def find_via_position(
             _keep &= ~((_ogx >= _mnx) & (_ogx <= _mxx)
                        & (_ogy >= _mny) & (_ogy <= _mxy))
         _sel = np.nonzero(_keep)[0]
+        if barrier_filter is not None and _sel.size:
+            _sel = _sel[barrier_filter.at_once(_ogx[_sel] * coord.grid_step,
+                                               _ogy[_sel] * coord.grid_step)]
 
         if position_filter is not None:
             # Arbitrary predicate: per-cell loop over survivors. A bin is
