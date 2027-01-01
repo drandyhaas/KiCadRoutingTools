@@ -21,6 +21,7 @@ for what stands in the net's way to move to: at the narrower sizes, routed where
 5. The best board of both rungs ships: the first rung's where the second closes no net more; no second rung where nothing is
    open after the first; the second runs where the first gave no board. With no layer of supplies alone the first rung has
    both forbidden.
+6. The first pass takes the grid that is given for it (first_grid), no other pass.
 """
 import contextlib
 import io
@@ -152,6 +153,12 @@ def main():
         expect(kept == want, f"...the best board of each start kept for the supplies' step ({kept})")
     got, _ch, _best = run(supply_layers=[])
     expect(got.get('route') == got.get('route_floor') == shut, f'no layer of supplies alone: both forbidden in both ({got})')
+
+    print('6. the grid of the first pass')
+    for first, grid, want in ((0.1, 0.05, (0.1, 0.05)), (None, 0.05, (0.05, 0.05)), (0.1, 0.1, (0.1, 0.1))):
+        _got, ch, _best = run(first_grid=first, grid=grid)
+        at = {tag: float(args[args.index('--grid-step') + 1]) for kind, tag, args in ch.runs if tag.startswith('route')}
+        expect(at.pop('route') == want[0] and set(at.values()) == {want[1]} and len(at) == 3, f'{first} for it on a board of {grid:g} mm: the first on {want[0]:g}, {sorted(at)} on {want[1]:g} ({at})')
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 

@@ -3348,6 +3348,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    Where the tracks lie farther apart on the 0.1 mm grid than on the other, 0.25 mm wide at
    0.2 mm clearance every 0.5 mm instead of 0.45, only the first route pass goes by it, with
    every net to route, and the passes after it by the 0.05 mm grid (`autoroute.later_grid`).
+   So it is on a board of more than 300 nets that routes on 0.05 mm (`autoroute.first_grid`):
+   one row of pins whose pitch is no whole number of 0.1 mm steps is enough for that, and the
+   plan of all nets took five to twenty minutes there. On the coarse grid it takes a third of
+   it. Not where a ball array of more than 16 balls stands closer than 0.8 mm: between its
+   balls the coarse grid has no line.
 
 2. **Planes first**: on 4+ layer boards, the fewest inner layers that put a
    plane next to every signal layer, so each signal layer has a reference:

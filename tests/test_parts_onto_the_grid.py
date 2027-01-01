@@ -186,8 +186,8 @@ def test_array(tmp):
     check('   the via asked with: the bus step\'s of an array it serves, the fan-out\'s of another', fv == {'A': 0.3, 'B': 0.45, 'C': 0.25}, fv)
 
 
-def wired_array():
-    """The text of a 4-layer board with no bus: U1, 7 x 7 balls at 0.8 mm from (X0, Y0), each ball of its inner rings wired to a pad of J1, two rows that nothing fans out"""
+def wired_array(pitch=PITCH):
+    """The text of a 4-layer board with no bus: U1, 7 x 7 balls at PITCH from (X0, Y0), each ball of its inner rings wired to a pad of J1, two rows that nothing fans out"""
     nets, u1, j1, n = ['(net 0 "")'], [], [], 7
     for i in range(n):
         for j in range(n):
@@ -197,7 +197,7 @@ def wired_array():
                 nets.append(f'(net {k} "S{k}")')
                 net = f' (net {k} "S{k}")'
                 j1.append(f'(pad "{k}" smd rect (at {(k - 1) % 2 * 2.0:.4f} {(k - 1) // 2 * 1.0:.4f}) (size 1.2 0.6) (layers "F.Cu" "F.Paste" "F.Mask"){net})')
-            u1.append(f'(pad "{chr(65 + j)}{i + 1}" smd circle (at {i * PITCH:.4f} {j * PITCH:.4f}) (size 0.4 0.4) (layers "F.Cu" "F.Paste" "F.Mask"){net})')
+            u1.append(f'(pad "{chr(65 + j)}{i + 1}" smd circle (at {i * pitch:.4f} {j * pitch:.4f}) (size {pitch / 2:g} {pitch / 2:g}) (layers "F.Cu" "F.Paste" "F.Mask"){net})')
     part = lambda ref, x, y, pads: f'(footprint "t:{ref}" (layer "F.Cu") (at {x} {y})\n    (property "Reference" "{ref}" (at 0 -2 0) (layer "F.SilkS"))\n    ' + '\n    '.join(pads) + ')'   # noqa: E731
     return ('(kicad_pcb (version 20240108) (generator "t") (generator_version "8.0")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper "A4")\n'
             '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (35 "F.Paste" user) (37 "F.SilkS" user) (39 "F.Mask" user) (44 "Edge.Cuts" user))\n'
@@ -235,6 +235,22 @@ def test_analyze(tmp, one, two):
     route = next(r for r in AP.plan_steps(d)['steps'] if r['tag'] == 'route')
     check('   tracks that lie closer on the fine grid: that one from the second pass on', (d['grid'], AP.later_grid(d)) == (AP.GRID_COARSE, AP.GRID_FINE) and 'passes after the first' in route['why']
           and AP.later_grid(a) == AP.GRID_COARSE and 'later_grid' not in a, (d['grid'], d.get('later_grid'), route['why'][:120]))
+    most, balls, AP.COARSE_FIRST_NETS = AP.COARSE_FIRST_NETS, AP.CLOSE_BALLS, 0
+    try:
+        many, close = quiet(AP.analyze, two, keep_placement=True, **rules), None
+        route = next(r for r in AP.plan_steps(many)['steps'] if r['tag'] == 'route')
+        got = many['grid'], many.get('first_grid'), AP.first_grid(many), AP.later_grid(many)
+        array = os.path.join(tmp, 'array.kicad_pcb')
+        with open(array, 'w', encoding='utf-8') as f:
+            f.write(wired_array(0.5))
+        close = [quiet(AP.analyze, array, **rules).get('first_grid')]
+        AP.CLOSE_BALLS = 0.5, 16
+        close.append(quiet(AP.analyze, array, **rules).get('first_grid'))
+    finally:
+        AP.COARSE_FIRST_NETS, AP.CLOSE_BALLS = most, balls
+    check('   many nets on the fine grid: the first pass takes the coarse one', got == (AP.GRID_FINE, AP.GRID_COARSE, AP.GRID_COARSE, AP.GRID_FINE) and 'in the first pass' in route['why'], (got, route['why'][:200]))
+    check('   ...not with fewer', 'first_grid' not in k and AP.first_grid(k) == AP.GRID_FINE, k.get('first_grid'))
+    check('   ...nor with an array of balls closer than that', close == [None, AP.GRID_COARSE], close)
 
 
 def test_on_grid():

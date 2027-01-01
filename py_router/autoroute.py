@@ -285,6 +285,8 @@ GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
 GRID_COARSE = 0.1            # the grid a board routes on
 GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot end on GRID_COARSE
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
+COARSE_FIRST_NETS = 300      # a board of more nets takes its first route pass on GRID_COARSE, whatever its pins ask (first_grid)
+CLOSE_BALLS = 0.8, 16        # ...but for one with an array of more balls than this, nearer to one another than this (mm)
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
 # a later pass's price on a solid plane, and the route step's on an inner layer whose pours are supplies' alone
@@ -1979,6 +1981,9 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     lattice_parts = [ref for ref, _t in fine_parts] if moves is not None else []
     n_nets = sum(1 for n in pcb.nets.values() if n.name and len(n.pads) >= 2)
     congested = n_nets > CONGESTED_NETS or any(t == 'bga' and p <= 0.8 for _, t, p in parts)
+    if not finish and n_nets > COARSE_FIRST_NETS and not any(
+            t == 'bga' and p < CLOSE_BALLS[0] - 1e-6 and len(pcb.footprints[ref].pads) > CLOSE_BALLS[1] for ref, t, p in parts):
+        extra['first_grid'] = GRID_COARSE
 
     # Every net the chain names by pattern, with the pattern that selects it
     # alone on this board. A net no pattern isolates is left out of the
@@ -3111,6 +3116,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
            if a.get('lattice_parts') and not finish else '')
         + (f" ({a['fine_why']})" if a.get('fine_why') and not finish else '')
         + (f", {later_grid(a):g} in the passes after the first: its tracks lie closer there" if later_grid(a) < a['grid'] - 1e-9 else '')
+        + (f", {first_grid(a):g} in the first pass: {a['n_nets']} nets are planned there in a third of the time" if not finish and first_grid(a) != a['grid'] else '')
         + (', power nets ' + ', '.join(
             f"{n} at {rail_width(a, n):g} mm" for n in a['power_nets'][:6])
            + (' ...' if len(a['power_nets']) > 6 else '')
@@ -4585,6 +4591,14 @@ def finest_sizes(a):
                 **({'own_rules': True} if a.get('board_rules') else {}))
 
 
+def first_grid(a):
+    """The grid of the first route pass: the coarse one on a board of many nets, whatever its pins ask. A single row of pins whose pitch is no whole number of its steps put every net of the
+    board on the fine one, where the plan of 300 to 800 nets together took five to twenty minutes of the hour; on the coarse one it takes a third, for two tracks lie as close on both at most
+    widths, and what it leaves open has the fine grid in the passes after it. Not with a ball array of fine pitch (CLOSE_BALLS): between its balls the coarse grid has no line, and with half
+    of its nets left open the passes after it took longer than the first had saved."""
+    return a.get('first_grid') or a['grid']
+
+
 def later_grid(a):
     """The grid of the passes after a first one: the fine one where the tracks lie farther apart on the coarse (analyze)"""
     return min(a['grid'], a.get('later_grid') or a['grid'])
@@ -5205,6 +5219,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"first pass's {first}")
                     break
             args = later(r) if i else base_for(r) + ['--layers', *L, '--layer-costs', *rung_costs(a, r, L, costs)]
+            if not (i or k or finish):
+                args[args.index('--grid-step') + 1] = str(first_grid(a))
             fewer = min((b[0]['open'] for b in (best, rung_best) if b and b[0]), default=None)
             # (a pass that goes on from a board with nets open: with the ground round their pads cleared, where that gives one its way)
             on = rung_best if i else best if finish and not k else None
