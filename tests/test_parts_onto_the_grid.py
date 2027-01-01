@@ -21,6 +21,8 @@ ball array leave a track some hundredths of a millimetre, so an array that far o
    another part stands so near that its shift is refused, it goes to the line on its other side. A ball array the same.
 7. What stands beneath a shifted array, in whole or in part, goes along with it, and so does a small part beside it that it would touch; a locked one does not,
    and the array goes to the line on its other side.
+8. THE BUS STEP reads the grids of the chain's route passes off the board it is given (awx/route_bus.py: chain_grids, _route_grid), as autoroute decides them: the fine one where a part
+   stands off the coarse one, else that; on a board of many nets the coarse one for the first pass alone. Its plan of all nets is asked on the first pass's, a pad's way out on the later ones'.
 """
 import contextlib
 import io
@@ -346,6 +348,41 @@ def test_run(src, tmp):
     check('   a ball array, fanned out and routed: shifted too, every net joined', moved(src, out) == {'U1': (0.035715, 0.042)} and (end.get('open'), end.get('drc')) == (0, 0), (moved(src, out), end.get('open'), end.get('drc')))
 
 
+def test_bus_step(tmp, off):
+    sys.path.insert(0, os.path.join(ROOT, 'awx'))
+    import awx_settings
+    import route_bus as rb
+    on = board(os.path.join(tmp, 'on.kicad_pcb'), [('20.2', '20.2')])
+    got = [quiet(rb.chain_grids, b) for b in (off, on)]
+    most, AP.COARSE_FIRST_NETS = AP.COARSE_FIRST_NETS, 0
+    try:
+        got.append(quiet(rb.chain_grids, off))
+    finally:
+        AP.COARSE_FIRST_NETS = most
+    check('8. the grids as the board stands: a part off the coarse one, the same part on it, and off it on a board of many nets', got == ['0.05 0.05', '0.1 0.1', '0.1 0.05'], got)
+    pcb, given = parsed(on), {**os.environ, rb.GRIDS_SETTING: '0.1 0.05'}
+    with awx_settings.given(given):
+        told = rb._route_grid(pcb, first=True), rb._route_grid(pcb)
+    with awx_settings.given({k: v for k, v in given.items() if k != rb.GRIDS_SETTING}):
+        alone = rb._route_grid(pcb, first=True), rb._route_grid(pcb)
+    check('   the plan is asked on the first one, a pad\'s way out on the later; a stage that is told nothing goes by the pitch', (told, alone) == ((0.1, 0.05), (0.05, 0.05)), (told, alone))
+    import startup_checks
+    saved, said = (rb.route_buses, startup_checks.check_bus_dependencies, sys.argv, os.environ.pop(rb.GRIDS_SETTING, None)), []
+    rb.route_buses, startup_checks.check_bus_dependencies = lambda *_a, **_k: (said.append(os.environ.get(rb.GRIDS_SETTING)), (0, []))[1], lambda: None
+    sys.argv = ['route_bus.py', on, os.path.join(tmp, 'bus.kicad_pcb')]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            rb.main()
+    except SystemExit:
+        pass
+    finally:
+        rb.route_buses, startup_checks.check_bus_dependencies, sys.argv, was = saved
+        os.environ.pop(rb.GRIDS_SETTING, None)
+        if was is not None:
+            os.environ[rb.GRIDS_SETTING] = was
+    check('   the step reads them once, for every process of it', said == ['0.1 0.1'], said)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         one, two = board(os.path.join(tmp, 'one.kicad_pcb'), [('20.2145', '20.207')]), board(os.path.join(tmp, 'two.kicad_pcb'), [('20.2145', '20.207'), ('50.23', '20.22')], wide=70)
@@ -355,6 +392,7 @@ def main():
         test_analyze(tmp, one, two)
         test_on_grid()
         test_along(tmp)
+        test_bus_step(tmp, one)
         test_run(one, tmp)
     print(f'{len(FAILS)} failed' if FAILS else 'All checks passed')
     return 1 if FAILS else 0

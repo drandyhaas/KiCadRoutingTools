@@ -1041,7 +1041,9 @@ Here the lanes are the step's own still (`let_out`), and their locks are off
 while the question is asked (`lanes_free`: each bus hands its lanes on locked):
 `route.py` joins such a net as the board stands, and where it cannot, asks for
 it together with the routes in its way (`pour_cut_exchange`, told by
-KICAD_LAID_SINCE that the lanes are this run's copper). Two or three lanes go a
+KICAD_LAID_SINCE that the lanes are this run's copper). That plan is asked on the grid
+of the chain's first route pass, and a pad's way out on the grid of its later ones, both as
+`autoroute.py` decides them for the board as it stands (`chain_grids`, read once a step). Two or three lanes go a
 track aside, in half a minute. The net itself then lies as the plan of all nets
 has it. A pair's legs stay, and so does a lane that came back with four vias
 where it had fewer (`over_vias`): the question is asked once more without it.

@@ -254,7 +254,7 @@ else:
     pcb6 = make_pcb(nets=NETS, footprints={})
     pcb6.zones = []
     pcb6.board_info = types.SimpleNamespace(copper_layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'])
-    subprocess.run, rb.parse_kicad_pcb_quiet, rb._route_grid = fake_run, (lambda path: pcb6), (lambda pcb: 0.05)
+    subprocess.run, rb.parse_kicad_pcb_quiet, rb._route_grid = fake_run, (lambda path: pcb6), (lambda pcb, first=False: 0.05)
     rules6.active = lambda: types.SimpleNamespace(track=0.15, via_size=0.45, via_drill=0.2, clearance=0.1)
     try:
         with tempfile.TemporaryDirectory() as td:

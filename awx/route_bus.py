@@ -120,6 +120,8 @@ SIZE_ARGS = ('clearance', 'clearance_ceiling', 'track_width', 'fanout_track_widt
 # the step's --escalation and its --clearance-ceiling, settings every bus's process reads (route_buses runs a group's
 # buses each in its own)
 ESCALATION_SETTING, CEILING_SETTING = 'BUS_ESCALATION', 'BUS_CLEARANCE_CEILING'
+# ...and the grids the chain's route step will route the board on, 'FIRST LATER' (chain_grids), which the step reads off the board itself
+GRIDS_SETTING = 'BUS_ROUTE_GRIDS'
 
 
 def keeps_board_rules(policy=None):
@@ -2593,7 +2595,7 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False, join
     rep = os.path.join(tmp, 'plan.json')
     argv = [sys.executable, '-X', 'utf8', os.path.join(field_ties.PYR, 'route.py'), path, '--output',
             os.path.join(tmp, 'out.kicad_pcb'), '--nets', '*', '--no-bga-zones', '--layers', *layers,
-            '--layer-costs', *(f'{c:g}' for c in costs), '--grid-step', f'{_route_grid(pcb):g}',
+            '--layer-costs', *(f'{c:g}' for c in costs), '--grid-step', f'{_route_grid(pcb, first=True):g}',
             '--clearance' if keeps_board_rules() else '--clearance-ceiling', f'{clear:g}', '--track-width', f'{track:g}',
             '--via-size', f'{via:g}', '--via-drill', f'{drill:g}', *step_escalation()]
     env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ONLY=rep, **({} if joint else {'KICAD_PLAN_ROUNDS': '1'}))
@@ -2609,7 +2611,7 @@ def plan_boxed_start(path, pads=False, verdict=False, lay=(), parted=False, join
         env.update(KICAD_PLAN_COPPER=json.dumps(sorted(lay)), KICAD_PLAN_LEAVES='1')
 
     found, no_via, copper, apart, left = {}, set(), {}, set(), set()
-    g_, box = _route_grid(pcb), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4
+    g_, box = _route_grid(pcb, first=True), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4
     # (what the plan's process comes to hold: half a gigabyte, and some twenty-four bytes a cell of its grid on every layer -- on a large board gigabytes)
     holds = (1 << 29) + 24 * len(layers) * (box[2] - box[0]) * (box[3] - box[1]) / g_ ** 2
 
@@ -6956,11 +6958,23 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
     return out
 
 
-def _route_grid(pcb):
-    """the grid the chain's route step routes `pcb` on, as autoroute decides it before its fanouts: its fine grid where
-    a part it fans out has a pitch of GRID_FINE_PITCH or less (the escapes may end off the coarse grid), else its
-    coarse grid -- the bus step's own route.py calls and its cage question alike"""
+def chain_grids(board):
+    """'FIRST LATER', GRIDS_SETTING's value for BOARD: the grids of the route passes that the chain runs on it after this step, as autoroute decides them (autoroute.chain_grids)"""
     import autoroute as ar
+    with contextlib.redirect_stdout(io.StringIO()):
+        return ' '.join(f'{g:g}' for g in ar.chain_grids(board, board_rules=keeps_board_rules()))
+
+
+def _route_grid(pcb, first=False):
+    """the grid the chain's route step routes `pcb` on, as autoroute decides it: with `first` that of its first pass, which plans all its nets together (plan_boxed_start), else that of the
+    passes after it, which a pad has to be reached on (the cage question, the step's own route.py calls). A stage that runs by itself has no word of the chain's (GRIDS_SETTING): the fine grid
+    where a part that is fanned out has a pitch of GRID_FINE_PITCH or less, else the coarse one. So the whole step read it once, of every board: since the chain moves such parts onto the
+    coarse grid, two boards of three were planned here on a grid four times as fine as the route step's own, and a net that only the fine one lets through was no finding"""
+    import awx_settings
+    import autoroute as ar
+    said = awx_settings.get(GRIDS_SETTING)
+    if said:
+        return float(said.split()[0 if first else -1])
     fine = any(t and p is not None and p <= ar.GRID_FINE_PITCH for t, p, _w in ar.fanout_census(pcb).values())
     return ar.GRID_FINE if fine else ar.GRID_COARSE
 
@@ -10080,6 +10094,7 @@ def main():
         sys.exit(2)
     if not own:
         buses = buses if a.src is None else [(a.src, a.dest)]
+        os.environ[GRIDS_SETTING] = chain_grids(a.board)
         sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.inproc, json_out=a.json_out,
                                       pack=a.pack, keep_work=a.keep_work, **sizes)[0], a.out))
     sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.inproc, json_out=a.json_out,

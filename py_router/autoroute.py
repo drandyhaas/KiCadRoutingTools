@@ -4600,6 +4600,12 @@ def first_grid(a):
     return a.get('first_grid') or a['grid']
 
 
+def chain_grids(board, board_rules=False):
+    """(the grid of the chain's first route pass, that of its later ones) on BOARD as it stands, every part where it is: what the bus step plans on, and what it asks a pad's way out on"""
+    a = analyze(board, board_rules=board_rules, keep_placement=True, bus_step=False, lengths=False)
+    return first_grid(a), later_grid(a)
+
+
 def later_grid(a):
     """The grid of the passes after a first one: the fine one where the tracks lie farther apart on the coarse (analyze)"""
     return min(a['grid'], a.get('later_grid') or a['grid'])
