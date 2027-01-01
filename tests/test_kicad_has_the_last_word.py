@@ -4,13 +4,19 @@
 Its grade reads a pour off a model of the pour's fill, and on a designer's own
 pour a net can be whole there and open in KiCad (a thermal pad's ring cuts the
 pour in two). So the finished board goes to KiCad's own check, and the nets it
-finds unconnected that the grade calls whole are routed once more, alone
-(autoroute.join_by_kicad).
+finds unconnected are routed once more, alone (autoroute.join_by_kicad): those
+the route passes left open as well, for the steps after them move tracks, and a
+ground pin that two pairs had shut in had room for its via on the finished board.
 
   1. on a scripted chain: no such net, or only such as no track can join as the
      board is drawn: no step, and the row says why; one, and
      route.py is run for it with nothing ripped; the board ships where KiCad
      then finds fewer and the grade is no worse, and else the one before it
+  1b. before the supplies are drawn wide, right after the last step that moves a
+     track, what is still open is asked for by itself (autoroute.ask_again): only
+     where one has a way as the tracks lie now, at the finest sizes of the route
+     step, and what stands in its way may be laid again; kept with fewer open and
+     no violation more. Not where no route pass finished
   2. kicad_oracle.links_on_the_board counts the links by net and leaves out
      those that end off the board, those between two boards of a panel and pins
      the design leaves unconnected (two parts may name theirs alike); for
@@ -67,19 +73,54 @@ class Scripted(autoroute.ChainEvents):
     def grade(self, board, before=None):
         return self.graded
 
+    way = ()
+
+    def ways_from(self, board, nets, pairs, sizes, *_more):
+        self.asked = board, nets, sizes
+        return {'way': [n for n in nets if n in self.way], 'without': [], 'ground': {}}
+
+
+def asked_again():
+    a = dict(clearance=.1, track=.15, via=.45, drill=.2, grid=.1, later_grid=.05, layers=['F.Cu', 'In1.Cu'], layer_costs=['1.0', '-1'], power_nets=['GND', 'VCC'], globs={},
+             power_widths={'GND': .3, 'VCC': .5}, size_rungs=[dict(name='standard', clearance=.1, track=.15), dict(name='floor', clearance=.09, track=.09, via=.3, drill=.15)])
+    two = dict(open=2, open_nets=['GND', 'SIG'], drc=2, joins=2)
+    one, none, worse = dict(two, open=1, open_nets=['GND']), dict(two, open=0, open_nets=[]), dict(two, open=0, open_nets=[], drc=3)
+    drawn = dict(one, as_drawn={'nets': {'GND': {'why': 'overlap', 'at': ['NT1.1 x NT2']}}, 'said': []})
+    for what, chain, way, grade, ships, ran, says in (
+            ('nothing open: no pass', Scripted(None, None, none), (), none, 'b', 0, 'no open net left'),
+            ('open, and no way as the tracks lie: no pass', Scripted(None, None, none), (), two, 'b', 0, 'no net left open has a way'),
+            ('open, for good as the board is drawn: no pass', Scripted(None, None, none), ('GND',), drawn, 'b', 0, 'no open net left'),
+            ('one of two has a way: both asked for, and one fewer open', Scripted(None, None, one), ('GND',), two, 'o', 1, None),
+            ('as many open after it: the board before it', Scripted(None, None, two), ('GND',), two, 'b', 1, None),
+            ('a violation more: the board before it', Scripted(None, None, worse), ('GND',), two, 'b', 1, None),
+            ('the pass failed: the board before it', Scripted(None, None, 'failed'), ('GND',), two, 'b', 1, None)):
+        chain.way, said = way, io.StringIO()
+        with contextlib.redirect_stdout(said):
+            board, _g = autoroute.ask_again(chain, a, 'b', grade)
+        check('1b. ' + what, (board, len(chain.ran)) == (ships, ran) and (says is None or says in said.getvalue()), (board, chain.ran, said.getvalue()))
+        if ran:
+            kind, tag, args = chain.ran[0]
+            at = {k: args[args.index(k) + 1] for k in ('--track-width', '--via-size', '--grid-step', '--rip-existing-nets', '--power-nets-widths', '--layer-costs')}
+            check('   by themselves, at the finest sizes, on the later grid, what is in the way laid again, no supply narrower for it', (kind, tag) == ('route', 'route_again')
+                  and args[args.index('--nets') + 1:args.index('--nets') + 3] == [autoroute._glob('GND'), autoroute._glob('SIG')] and at == {
+                      '--track-width': '0.09', '--via-size': '0.3', '--grid-step': '0.05', '--rip-existing-nets': '*', '--power-nets-widths': '0.3', '--layer-costs': '1.0'}, (kind, tag, args))
+
 
 def scripted():
     a = dict(clearance=.1, track=.15, via=.45, drill=.2, grid=.05, layers=['F.Cu', 'B.Cu'], layer_costs=['1.0', '-1'],
              power_nets=['GND'], globs={}, fine_via=.25, fine_drill=.15)
     whole = dict(open=0, open_nets=[], drc=2, joins=0)
     worse = dict(whole, drc=3)
-    sig = dict(open=1, open_nets=['SIG'], drc=2, joins=1)
+    left = dict(open=1, open_nets=['GND'], drc=2, joins=1)
     drawn = dict(whole, as_drawn={'nets': {'TIE': {'why': 'overlap', 'at': ['NT1.1 x NT2']}}, 'said': []})
     for what, chain, grade, want, ran, says in (
             ('no KiCad: no step', Scripted(None), whole, ('b', None), 0, 'KiCad gave no answer'),
             ('nothing unconnected: no step', Scripted({}), whole, ('b', {}), 0, 'KiCad finds nothing unconnected'),
-            ('only what the grade names: no step', Scripted({'SIG': 1}), sig, ('b', {'SIG': 1}), 0, 'what the grade names'),
-            ('only what no track can join as the board is drawn: no step', Scripted({'TIE': 1}), drawn, ('b', {'TIE': 1}), 0, 'what the grade names'),
+            ('what the route passes left open: asked once more, and joined', Scripted({'GND': 1}, {}, whole), left, ('o', {}), 1, None),
+            ('...and not joined: the board before it', Scripted({'GND': 1}, {'GND': 1}, left), left, ('b', {'GND': 1}), 1, None),
+            ('...with no KiCad: by our own grade', Scripted(None, None, whole), left, ('o', None), 1, None),
+            ('...and not joined by that', Scripted(None, None, left), left, ('b', None), 1, None),
+            ('only what no track can join as the board is drawn: no step', Scripted({'TIE': 1}), drawn, ('b', {'TIE': 1}), 0, 'as the board is drawn'),
             ('and one more beside it: a step for that one', Scripted({'TIE': 1, 'GND': 2}, {'TIE': 1}, drawn), drawn, ('o', {'TIE': 1}), 1, None),
             ('one more, and joined: it ships', Scripted({'GND': 2}, {}, whole), whole, ('o', {}), 1, None),
             ('no fewer after the step: the board before it', Scripted({'GND': 2}, {'GND': 2}, whole), whole, ('b', {'GND': 2}), 1, None),
@@ -170,6 +211,7 @@ def finished(tmp):
 def main():
     print('1. what the last step does')
     scripted()
+    asked_again()
     with tempfile.TemporaryDirectory() as tmp:
         counted(tmp)
         finished(tmp)

@@ -1330,6 +1330,38 @@ def match_lengths(ch, a, board, grade):
     return (out, got) if kept else (board, grade)
 
 
+AGAIN = 'route_again'                          # the pass for what is still open once the tracks are straight and the lengths matched (ask_again)
+
+
+def ask_again(ch, a, board, grade):
+    """THE NETS STILL OPEN ON BOARD, the board to ship, ASKED ONCE MORE, now that the steps after the route passes have pulled tracks straight and drawn lines out: a ground pin between
+    two pairs had no place for its via till their lengths were matched, and that via stood in the way of one line on another layer. By themselves, at the finest sizes of the route step, and
+    what stands in their way may be laid again as in a route pass; before the supplies are drawn wide and the ground is poured. Only where one of them has a way on the board as it lies
+    (Chain.ways_from), which takes seconds to ask. (the board to ship, its grade): what the pass laid with fewer nets open and no more violations, else BOARD as it was"""
+    nets = sorted(set(grade['open_nets'] if grade else ()) - set(_as_drawn(grade).get('nets', ())))
+    why = '' if nets else 'no open net left'
+    if nets:
+        way = ch.ways_from(board, nets, [], finest_sizes(a))['way']
+        why = '' if way else 'no net left open has a way on the board as it lies now'
+    if why:
+        _not_run(ch, AGAIN, why)
+        return board, grade
+    r = route_rungs(a)[-1]
+    ch.cur = board
+    out, _, _ = ch.run('route', [
+        '{IN}', '{OUT}', '--nets', *[_glob(n) for n in nets], '--no-bga-zones', *_rules_args(a, r['clearance']), '--track-width', str(r['track']),
+        '--via-size', str(r.get('via', a['via'])), '--via-drill', str(r.get('drill', a['drill'])), '--grid-step', str(later_grid(a)),
+        *(['--class-track-widths'] if a.get('board_rules') else []),
+        *(['--power-nets', *[_glob(n) for n in a['power_nets']], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in a['power_nets']]] if a.get('power_nets') else []),
+        '--rip-existing-nets', '*', '--layers', *a['layers'],
+        '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]], AGAIN, hold=True)
+    got = ch.grade(out, before=grade) if out else None
+    kept = bool(got) and got['open'] < grade['open'] and got['drc'] <= grade['drc']
+    ch.end_step(**({'result': (f"{grade['open']} -> {got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it') + (': kept' if kept else ': not kept'),
+                    'grade': got, 'kept': kept} if out else {}))
+    return (out, got) if kept else (board, grade)
+
+
 def _on_top(ch, tool, args, tag, board, grade, nothing=lambda did: None, parent=None):
     """A last step that moves no track or via of BOARD, the board to ship: TOOL with ARGS, as the step TAG (PARENT: of that row of the plan). (whether it was kept, what it said, the board
     to ship, its grade): BOARD as it was where the step failed, laid NOTHING (why, of what it said) or its board grades worse"""
@@ -1380,26 +1412,31 @@ def _as_drawn(grade):
 
 def _no_links(ch, links):
     """says why there is nothing for `join_by_kicad` to route, of the LINKS that KiCad misses"""
+    _not_run(ch, 'kicad_links', 'KiCad gave no answer: none here, or its check failed' if links is None else
+             'no track can join what KiCad finds unconnected, as the board is drawn' if links else 'KiCad finds nothing unconnected')
+
+
+def _not_run(ch, tag, why):
+    """says why the route pass TAG, one of the last steps, does not run"""
     ch.end_step()
-    ch.started.add('kicad_links')
-    emit('AUTOROUTE_STEP', under(ch, {
-        'tag': 'kicad_links', 'tool': 'route', 'parent': None, 'state': 'skipped', 't': round(time.time(), 3),
-        'reason': 'KiCad gave no answer: none here, or its check failed' if links is None else
-                  'KiCad finds unconnected what the grade names and nothing else' if links else
-                  'KiCad finds nothing unconnected'}))
+    ch.started.add(tag)
+    emit('AUTOROUTE_STEP', under(ch, {'tag': tag, 'tool': 'route', 'parent': None, 'state': 'skipped', 't': round(time.time(), 3), 'reason': why}))
 
 
 def join_by_kicad(ch, a, board, grade):
     """KICAD HAS THE LAST WORD on what is joined on BOARD, the board to ship. Our grade reads a pour off a model of its fill,
     and a net can be whole there and open in KiCad: a thermal pad's ring cuts the pour in two, two pours of one rank lie over
-    one another, a neck is a hair too thin. The nets KiCad's own check finds unconnected that the grade calls whole go through
-    route.py once more, alone and with nothing ripped; it asks KiCad for their links and lays them. Not those that no track can
-    join as the board is drawn (`_as_drawn`): a pad on another net's, beside the board, on another board. (the board to ship, its
-    grade, what KiCad finds unconnected on it {net: links}, None where there is no KiCad): with them joined, or BOARD as it
-    was where the step failed, KiCad finds no fewer or the board grades worse"""
+    one another, a neck is a hair too thin. The nets KiCad's own check finds unconnected go through route.py once more, alone and
+    with nothing ripped; it asks KiCad for their links and lays them.
+    THOSE THE ROUTE PASSES LEFT OPEN AS WELL: the steps after them pull tracks straight and draw lines out, and a pin they had
+    no way to has one then. (A ground pin between two pairs had no place for its via till their lengths were matched, and nobody asked again.)
+    Not those that no track can join as the board is drawn (`_as_drawn`): a pad on another net's, beside the board, on another board.
+    With no KiCad the nets the grade names, by the grade. (the board to ship, its grade, what KiCad finds unconnected on it
+    {net: links}, None where there is no KiCad): with them joined, or BOARD as it was where the step failed, KiCad finds no fewer or
+    the board grades worse"""
     ch.end_step()
     links = ch.kicad_links(board)
-    nets = sorted(set(links or ()) - set(grade['open_nets'] if grade else ()) - set(_as_drawn(grade).get('nets', ())))
+    nets = sorted(set(links if links is not None else grade['open_nets'] if grade else ()) - set(_as_drawn(grade).get('nets', ())))
     if not nets:
         _no_links(ch, links)
         return board, grade, links
@@ -1407,19 +1444,22 @@ def join_by_kicad(ch, a, board, grade):
     names, wide = [_glob(n) for n in nets], [n for n in nets if n in (a.get('power_nets') or ())]
     out, _, _ = ch.run('route', [
         '{IN}', '{OUT}', '--nets', *names, '--no-bga-zones', *_rules_args(a), '--track-width', str(a['track']),
-        '--via-size', str(a['via']), '--via-drill', str(a['drill']), '--grid-step', str(a['grid']),
+        '--via-size', str(a['via']), '--via-drill', str(a['drill']), '--grid-step', str(later_grid(a)),
         *(['--class-track-widths'] if a.get('board_rules') else []),
         *(['--power-nets', *[_glob(n) for n in wide], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in wide]] if wide else []),
         '--max-ripup', '0', '--layers', *a['layers'],
         '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]], 'kicad_links', hold=True)
     got = ch.grade(out, before=grade) if out else None
-    after = ch.kicad_links(out) if got else None
+    after = ch.kicad_links(out) if got and links is not None else None
     if not out:
         ch.end_step()
         return board, grade, links
-    was, now = sum(links.values()), sum(after.values()) if after is not None else None
+    if links is None:
+        was, now = grade['open'], got and got['open']
+    else:
+        was, now = sum(links.values()), sum(after.values()) if after is not None else None
     kept = bool(got) and now is not None and now < was and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
-    ch.end_step(result=(f"KiCad finds {was} link(s) open on {', '.join(nets)}, then {now}; {got['open']} open, {got['drc']} DRC"
+    ch.end_step(result=((f"KiCad finds {was} link(s) open on {', '.join(nets)}, then {now}; " if links is not None else '') + f"{got['open']} open, {got['drc']} DRC"
                         if got else 'a checker could not grade it') + (': kept' if kept else ': not kept'), grade=got, kept=kept)
     return (out, got, after) if kept else (board, grade, links)
 
@@ -3101,6 +3141,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
             [f"draw the nets of {len(its)} group(s) equally long: {'; '.join(g['name'] for g in its[:6])}" + ('; ...' if len(its) > 6 else '')] * bool(its)
             + [f'draw the two lines of {len(twos)} pair(s) equally long ({links})'] * bool(twos)),
             ', and '.join(why) + '; by meanders in the ground left beside their tracks, now that every net is laid')
+    row(AGAIN, 'route', 'route the nets still open once more, by themselves, on the board as its tracks lie now',
+        'only while a net is open that has a way there: the steps above have moved tracks, and a pin with no way then may have one now', optional=True)
     if a.get('switch_nodes'):
         row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, on the coil's "
             "other side and at the converter's input", 'the whole current of a converter runs there; as short and as wide as '
@@ -3120,7 +3162,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
             'tracks lie to one another every millimetre is a place for a short when the board is etched, and a pin that sits solid in the ground of every layer cannot be soldered by '
             'hand; last, for only now all copper is laid')
     row('kicad_links', 'route', 'route the nets KiCad itself finds unconnected on the finished board, alone, nothing ripped',
-        'only where it finds one that our own check calls whole: that check reads a pour off a model of its fill', optional=True)
+        'only where it finds one: our own check reads a pour off a model of its fill, and the steps after the route passes have moved tracks, '
+        'so that a pin with no way then may have one now', optional=True)
     rules = {k: a[k] for k in ('clearance', 'track', 'via', 'drill', 'fine_via',
                                'fine_drill', 'grid', 'pair_gap', 'pair_width')}
     rules['size_rungs'] = rungs
@@ -5344,6 +5387,7 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
     ch.end_step()
     r = Routed(ch, a, plan, work)
     r.died = '; '.join(f'{tag}: {why}' for tag, why in route_deaths(ch).items())
+    routed = bool(final)
     if not final and not ch.over and (args.finish or ch.cur != src):
         # No route pass finished: ship the best board the chain has -- the
         # input itself for --finish, else the last step that succeeded.
@@ -5354,7 +5398,7 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
     # Every planned step that never started, with why.
     for p in plan['steps']:
         # (the last steps come below, on the board to ship; what became of the second chain, WithTheBuses says)
-        if p['tag'] not in ch.started and p['tag'] != WITH_BUS and not (p['tag'] in ('supplies', 'route_supplies', 'vias', 'straight', 'lengths', 'switch_nodes',
+        if p['tag'] not in ch.started and p['tag'] != WITH_BUS and not (p['tag'] in ('supplies', 'route_supplies', 'vias', 'straight', 'lengths', AGAIN, 'switch_nodes',
                                                                                     'rails', 'rings', 'ground', 'ground_finish', 'kicad_links')
                                                                        and final and not ch.over):
             emit('AUTOROUTE_STEP', under(ch, {'tag': p['tag'], 'tool': p['tool'], 'parent': None,
@@ -5366,7 +5410,7 @@ def whole_chain(args, a, plan, src, out, work, row=None, stands=None, buses=None
         return r
     ch.ships_from = final
     # (before the plan and the summary are written: they name the board that ships)
-    for last, called_for in ((ship_by_supplies, len(a['layers']) > 2), (grow_small_vias, True), (pull_straight, True), (match_lengths, a.get('lengths') or a.get('equal_pairs')),
+    for last, called_for in ((ship_by_supplies, len(a['layers']) > 2), (grow_small_vias, True), (pull_straight, True), (match_lengths, a.get('lengths') or a.get('equal_pairs')), (ask_again, routed),
                              (finish_with_patches, a['power_nets'] or a['switch_nodes']), (grow_rings, True), (pour_ground, a.get('grounds'))):
         if final and called_for:
             final, grade = last(ch, a, final, grade)

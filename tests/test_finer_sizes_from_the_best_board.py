@@ -130,7 +130,7 @@ with contextlib.redirect_stdout(io.StringIO()):
 for what, pairs, finish, last in (('a board without pairs', [], False, ['route_on', 'route_last']), ('one with', ['A_P', 'A_N'], False, ['route_on', 'route_last', 'route_unpaired']), ('--finish, whose pairs are the user\'s own', ['A_P', 'A_N'], True, []),
                                   ('--finish with --given, whose pairs are the chain\'s', None, True, ['route_on', 'route_last', 'route_unpaired'])):
     rows = [r for r in AP.plan_steps(dict(read, pair_nets=pairs or ['A_P', 'A_N'] * (pairs is None), globs={**read['globs'], 'A_P': 'A_P', 'A_N': 'A_N'}, **({'pairs_routed': [('A_P', 'A_N')]} if pairs is None else {})),
-                                     finish=finish)['steps'] if r['tool'] == 'route' and r['tag'] not in ('route_supplies', 'rails', 'kicad_links')]
+                                     finish=finish)['steps'] if r['tool'] == 'route' and r['tag'] not in ('route_supplies', 'route_again', 'rails', 'kicad_links')]
     check(f'6. {what}: the plan has them in the order they run, each only if it is called for', [r['tag'] for r in rows] == ['route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', *last]
           and all(r['optional'] for r in rows[1:]), [(r['tag'], r['optional']) for r in rows])
 

@@ -718,9 +718,9 @@ def test_run():
         plan = ev[0][1]
         # the board declares no class: the standard tier, then the floor (#2021)
         expect([s['tag'] for s in plan['steps']]
-               == ['planes', 'route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', 'route_on', 'route_last', 'vias', 'straight', 'rails', 'rings', 'ground', 'ground_finish',
+               == ['planes', 'route', 'route_p2', 'route_floor_on', 'route_floor', 'route_floor_p2', 'route_on', 'route_last', 'vias', 'straight', 'route_again', 'rails', 'rings', 'ground', 'ground_finish',
                    'kicad_links'],
-               f"the plan lists planes, route, the optional passes, the small vias' holes, the straight tracks, the finishing step, their rings, the last ground, the ground as it ships, KiCad's last word and the floor "
+               f"the plan lists planes, route, the optional passes, the small vias' holes, the straight tracks, what is still open once more, the finishing step, their rings, the last ground, the ground as it ships, KiCad's last word and the floor "
                f"rung's ({plan['steps']})")
         expect(plan['rules']['clearance'] > 0 and plan['rules_why'],
                "the plan carries the design rules and where they came from")

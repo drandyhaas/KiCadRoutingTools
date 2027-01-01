@@ -3718,6 +3718,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    lines that hardly run side by side). A board with no rule, no DDR and no fast pair has no such step,
    nor has a run with `--no-match-lengths`.
    More: [Matched Lengths](matched-lengths.md).
+
+   **What is still open then is asked for once more** (`autoroute.ask_again`,
+   `route_again`), by itself, at the finest sizes of 6. and with every net in its way
+   free to be laid again as there. The steps since have moved tracks: a ground pin
+   between two fast pairs had no place for its via until their lengths were matched,
+   and the board shipped with it open. Only where such a net has a way as the tracks lie
+   now, which takes seconds to ask, and kept only with fewer nets open and no violation
+   more. Before 10. and 11., which take what room is left.
 10. **The switch nodes** (`autoroute.patch_switch_nodes`, `switch_patches.py`): the
    net between a converter and its coil carries the converter's whole current
    and no supply's name. The board has to prove a net to be one
@@ -3823,14 +3831,17 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    at most, and its soldered pins are joined by spokes
    ([The Ground on the Board to Ship](route-plane.md#the-ground-on-the-board-to-ship)). No
    track and no other pour changes, and a pour the board came with stays as it is.
-14. **KiCad has the last word** (`autoroute.join_by_kicad`), where a KiCad is
-   installed and has not just found every net joined in the step before. The grades above
+14. **KiCad has the last word** (`autoroute.join_by_kicad`), unless it
+   has just found every net joined in the step before. (With no KiCad installed our own
+   check names the nets.) The grades above
    read a pour off a model of its fill. On a pour of
    your own a net can be whole there and open in KiCad: the ring round a pad with
    thermal spokes cuts the pour in two, or two pours of one priority lie over one
    another. So KiCad's own check is asked about the finished board, and the nets it
-   finds unconnected that ours calls whole go through `route.py` once more, alone,
-   with nothing ripped; it lays the links KiCad names. The board with them ships
+   finds unconnected go through `route.py` once more, alone,
+   with nothing ripped; it lays the links KiCad names. Those the route passes left open
+   are asked for as well: the steps after them have moved tracks, and a pin that was shut
+   in may have a way now. The board with them ships
    where KiCad then finds fewer and nothing else grades worse. What is left is said:
    `kicad_links` in the summary, `{net: links}`, or null where no KiCad was there to
    ask or its check gave no answer.

@@ -195,7 +195,7 @@ with tempfile.TemporaryDirectory() as TMP:
         check(f'4. {what}', ch.given == want, ch.given)
     ch = Passes([])
     ch.end_step = lambda *_a, **_k: None
-    names = ('run_plan', 'route_deaths', 'ship_by_supplies', 'grow_small_vias', 'pull_straight', 'match_lengths', 'finish_with_patches', 'grow_rings', 'pour_ground', 'finish_ground', 'join_by_kicad')
+    names = ('run_plan', 'route_deaths', 'ship_by_supplies', 'grow_small_vias', 'pull_straight', 'match_lengths', 'ask_again', 'finish_with_patches', 'grow_rings', 'pour_ground', 'finish_ground', 'join_by_kicad')
     was, last = {n: getattr(AP, n) for n in names}, names[2:-2]
 
     def ended(links, joins, before=1):
