@@ -303,6 +303,8 @@ class Fills:
                 for layer, _loose, p in fields:
                     kept.setdefault((net, layer), []).append(p)
             for u, (net, fields, sure) in got[0].items():
+                if u not in its:                        # (a zone that the file gives no uuid has another at each reading: an old board's teardrop in the mask)
+                    continue
                 if not sure:                            # (one under a loose field of another ground stands beside that)
                     its[u] = fields
                 loose = [(layer, p) for layer, alone, p in fields or () if alone and big(p)] if sure else ()

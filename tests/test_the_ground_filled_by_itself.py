@@ -10,12 +10,14 @@ nothing in a ring of tracks: a via ties it.
 1. the board as it is, one face farther off than the other, and with two vias on it: the fill by parts is the one of the whole board to 0.02 mm2 on each face, and as many links are missing;
 2. of the second of those the supply's pour, which has not changed, is not filled again, and what has been filled is not filled for the same text;
 3. of two pours with one uuid neither is lost: the fill is that of the whole board, once more too;
-4. the step makes the same board as with a KiCad that fills the whole board for each question, as those without such a pcbnew do, says the same of it, and lets KiCad fill it whole less often.
+4. the step makes the same board as with a KiCad that fills the whole board for each question, as those without such a pcbnew do, says the same of it, and lets KiCad fill it whole less often;
+5. a zone that the file gives no uuid (an old board's teardrop in the solder mask) has another at each reading: the step is done all the same.
 """
 import contextlib
 import io
 import os
 import re
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -119,6 +121,14 @@ def main():
                         got[way] = *GF.finish(text, read(path), nets, path, '', 0.5, 0.3), asked[0]
                 finally:
                     kicad_oracle.refilled_drc = drc
+            nameless = '  (zone (net 0) (net_name "") (layer "F.Mask") (hatch none 0.1) (connect_pads (clearance 0.1)) (min_thickness 0.1)\n    (fill yes) (polygon (pts (xy 20 14) (xy 22 14) (xy 22 16) (xy 20 16))))\n'
+            masked = os.path.join(td, 'm.kicad_pcb')
+            shutil.copy(path[:-len('kicad_pcb')] + 'kicad_pro', masked[:-len('kicad_pcb')] + 'kicad_pro')
+            with open(masked, 'w', encoding='utf-8') as f:
+                f.write(text[:text.rstrip().rindex(')')] + nameless + ')\n')
+            KF.refill_changed = real
+            with open(masked, encoding='utf-8') as f, contextlib.redirect_stdout(io.StringIO()):
+                _new, old = GF.finish(f.read(), read(masked), nets, masked, '', 0.5, 0.3)
         finally:
             KF.refill_changed = real
         (one, did, few), (two, said, many) = got['by parts'], got['whole']
@@ -127,6 +137,7 @@ def main():
         check('4. the step makes the same board both ways', bare(one) == bare(two) != bare(text) and did['ties'] and did['spokes'], did)
         check('4. ...says the same of it', {k: did[k] for k in same} == {k: said[k] for k in same} and all(abs(a - b) <= 1 for l in said['mm2'] for a, b in zip(did['mm2'][l], said['mm2'][l])), (did, said))
         check('4. ...and has it filled whole less often', few < many, (few, many))
+        check('5. a zone without a uuid: done all the same', old['ties'] == did['ties'] and old['spokes'] == did['spokes'], old)
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
