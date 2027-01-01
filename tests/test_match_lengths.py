@@ -42,7 +42,7 @@ A BOARD THAT DECLARES NO RULE, a controller and a memory with a byte lane, its s
     lines of the strobe stay as they are.
 
 24. a link of pairs that a clock pair of its own reads (a camera's CSI0_D0, CSI0_D1, CSI0_CLK) is matched to that clock, told by the nets' names: each lane from one meander, its two lines
-    beside each other. Not a bus whose clock is one line, nor where the lanes are on record: then as that says. Where the pairs are laid, what one takes too much counts for all others.
+    beside each other, and an HDMI port's to within 50 ps only. Not a bus whose clock is one line, nor where the lanes are on record: then as that says. Where the pairs are laid, what one takes too much counts for all others.
 
 THE CHAIN: 14. autoroute.match_lengths ships the board with the meanders where no net more is open and no kind of violation has one
 more, else the board before it; the step stands in the plan after the straightening and before the power tracks, there and where another
@@ -675,6 +675,15 @@ def a_link(td):
     check('24. ...no violation, nothing open', not kinds and not broken and not slanted(pcb), f'{kinds} {broken}')
     timed = ML.timed_pairs(read(src), src)
     check('24. what a lane takes too much counts for the four other lines of the link, where the pairs are laid', set(timed.values()) == {(4, 30.0)} and len(timed) == 6 and ML.timed_pairs(read(src), src, links=False) == {}, str(timed))
+    hdmi = pairs({'HDMI_CK': (0, 0), 'HDMI_D0': (4, 4), 'HDMI_D1': (8, 10)})
+    port, drawn = memory(td, 'hdmi', hdmi), os.path.join(td, 'hdmi_out.kicad_pcb')
+    step(port, drawn)
+    was, now = far(port), far(drawn)
+    lane = lambda its, n: from_lead(its, [f'{n}_P', f'{n}_N'], 'HDMI_CK')                                     # noqa: E731
+    check('24. an HDMI lane may be 50 ps from its clock: the one that is farther off is brought nearer, the other stays as it is',
+          lane(was, 'HDMI_D1') > 50 >= lane(now, 'HDMI_D1') and 10 < lane(was, 'HDMI_D0') < 50 and all(abs(was[n] - now[n]) < 1 for n in hdmi if 'D1' not in n and 'CK' not in n),
+          f'{was} {now}')
+    check('24. ...and a --tolerance that is given counts for it as well', [g.high for w in ML.groups_on(read(port), port, 7.0) for g in w] == [7.0])
     alone = {n: v for n, v in link.items() if 'CLK' not in n}
     check('24. none without a clock pair; none on a bus whose clock is one line', whose(memory(td, 'link1', alone)) == whose(memory(td, 'link2', {'SD_CLK': (0, 0), 'SD_CMD': (1, 0), **{f'SD_D{k}': (2 + k, k) for k in range(4)}})) == [])
     told = memory(td, 'link3', link)
