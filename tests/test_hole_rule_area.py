@@ -48,7 +48,9 @@ Checks:
   3. the route step's walk (`RoutedHoleRules`) holds a hole inside the area
      at the rule, a hole outside it within reach of the area tighten-safe,
      and a hole far from every area not at all (negative control: an area
-     drawn away from all the copper binds nothing);
+     drawn away from all the copper binds nothing). Two vias of one net and
+     one size are of one kind to it (`via_kind`: what a stamp works out once
+     for both) only where no rule reads their place or their groups;
   4. a routed board: splitflap_driver with a rule area over five connectors
      and the rule `A.insideArea('ROOM') || B.insideArea('ROOM')` 0.5 mm,
      routed by the parity gate's first route step: every net routes and
@@ -287,6 +289,13 @@ def walk(boards):
     got = (cfg.hole_rules.via_value(vias['V_IN'], 'F.Cu'),
            cfg.hole_rules.via_value(vias['V_OUT'], 'F.Cu'))
     ok(got == (0.1, 0.4), f"a later rule relaxing inside the area: in {got[0]}, out {got[1]}")
+    from dataclasses import replace
+    here = vias['V_IN']
+    for name, one in (('A_inside', False), ('by_group', False), ('by_class', True)):
+        hr = _load(boards[name])[1].hole_rules
+        got = hr.via_kind(here) == hr.via_kind(replace(here, x=14, y=3, uuid='another'))
+        ok(got == one, f"{name}: a via inside and one of its net outside are {'of one kind' if got else 'two kinds'}")
+        ok(hr.via_kind(here) != hr.via_kind(replace(here, drill=0.3)), f"{name}: one with another drill is of another")
 
 
 def routed(td):
@@ -355,6 +364,8 @@ def main():
         boards = {name: stage(td, name, spec[0], **spec[1]) for name, spec in KICAD.items()}
         grader(boards)
         gate(boards)
+        for name, cond in (('by_group', "A.memberOfGroup('G')"), ('by_class', "A.NetClass == 'Default'")):
+            boards[name] = stage(td, name, rule('room', cond, 0.4))
         walk(boards)
         routed(td)
         with contextlib.redirect_stdout(io.StringIO()):

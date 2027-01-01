@@ -377,6 +377,15 @@ class RoutedHoleRules:
             hit = self._memo[('via', id(via))] = (via, it, {})
         return hit
 
+    def via_kind(self, via):
+        """Two vias of one kind read alike to the rules (`via_value`,
+        `via_copper_value`): what a stamp keeps once for all of them. Under a
+        rule that reads where a via stands, or its groups, each is its own."""
+        if self._index is not None or 'groups' not in self._blind:
+            return id(via)
+        return (getattr(via, 'net_id', 0), getattr(via, 'drill', 0.0),
+                getattr(via, 'via_type', None), tuple(getattr(via, 'layers', None) or ()))
+
     def via_value(self, via, layer: str, kind: str = 'track') -> Optional[float]:
         _via, it, vals = self._via_entry(via)
         if (layer, kind) not in vals:

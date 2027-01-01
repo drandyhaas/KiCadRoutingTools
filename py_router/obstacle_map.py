@@ -1003,14 +1003,14 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
     # Add vias as obstacles (excluding nets we'll route)
     _n_vias = len(_vias)
-    _via_reach = {}       # (a via's net and size -> its keep-outs' reaches; a rule on holes reads the via itself)
+    _via_reach = {}       # (a via's net and size, and what the rules on holes read of it -> its keep-outs' reaches)
     for _via_i, via in enumerate(_vias):
         if (_via_i & 255) == 0:
             _report("vias", _via_i, _n_vias)
         if _skip(via.net_id):
             continue
         via_size = via.size if hasattr(via, 'size') and via.size > 0 else config.via_size
-        _kind = (via.net_id, via_size) if getattr(config, 'hole_rules', None) is None else id(via)
+        _kind = (via.net_id, via_size, getattr(config, 'hole_rules', None) and config.hole_rules.via_kind(via))
         if _kind not in _via_reach:
             # Cross-class: price this obstacle via's keepout at max(routing-side clearance, this via's
             # own net-class clearance). A pre-placed POWER_HI via (0.25) that a Default net (0.15) is
