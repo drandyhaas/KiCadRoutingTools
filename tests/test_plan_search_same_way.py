@@ -19,7 +19,9 @@ written, one heap and nothing left out, on random grids of up to five layers:
    of via -- against the same prices written into the tables beforehand;
 6. from one end of a box to the other, some shut in at one of them: the searches that are asked from both ends first (the others are mostly
    found before that); and with one end deep in ground that costs millions a step, where the least of rounding is more than a millimetre;
-7. what a keep-out closes to the net handed over beside the tables, and the ground it pays for besides, against the same written into them.
+7. what a keep-out closes to the net handed over beside the tables, and the ground it pays for besides, against the same written into them;
+8. open ground with blocks of walls and of dear ground in it, and vias nearly everywhere: where steps are left out for another bend beside
+   them, and where vias wait their turn.
 """
 import heapq
 import math
@@ -173,10 +175,10 @@ def beside(rnd, c):
             (c, dict(shut=shut, besides=(steps, by, places, via))))
 
 
-def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=False):
+def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=False, blocks=False):
     """a random call; `wide`: a box of several tiles; `below`: some prices under one; `odd`: what the fast search does not take on;
     `dear`: with the tables of what is dear to the net, and of two sizes of via; `far`: from one end of the box to the other, some shut in;
-    `deep`: the ground round one end others' and fought over long"""
+    `deep`: the ground round one end others' and fought over long; `blocks`: walls and prices in blocks, the rest open"""
     w, hh, nl = (rnd.randint(70, 110), rnd.randint(40, 80), rnd.randint(1, 3)) if wide else (rnd.randint(8, 40), rnd.randint(8, 34), rnd.randint(1, 5))
     n, r = w * hh, np.random.default_rng(rnd.randrange(1 << 30))
     own = np.zeros(n * nl, np.int32)
@@ -191,6 +193,11 @@ def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=Fal
     if below:
         hist[r.random(n * nl) < 0.1] = -0.9
         vhist[r.random(n) < 0.1] = -0.9
+    if blocks:
+        own[:], used[:], hist[:], vown[:], vused[:] = 0, 0, 0.0, np.where(r.random(n) < 0.05, -1, 0), 0
+        for a, its in [(own, (-1, 9))] * rnd.randint(2, 20) + [(hist, (0.1, 1.0, 4.0)), (used, (1, 2))] * rnd.randint(0, 10):
+            j, i = rnd.randrange(hh), rnd.randrange(w)
+            a.reshape(nl, hh, w)[rnd.randrange(nl), j:j + rnd.randint(1, 25), i:i + rnd.randint(1, 12)] = rnd.choice(its)
     inz = np.zeros((hh, w), np.uint8)
     inz[1:-1, 1:-1] = 1
     lc = [rnd.choice((1.0, 1.0, 1.5, 3.0)) for _ in range(nl)]
@@ -271,7 +278,8 @@ for what, many, kw in (('1. random grids', 700, {}), ('2. boxes of several tiles
                        ('6. one end where every step costs millions', 60, dict(wide=True, far=True, deep=True)),
                        ('7. keep-outs and dearer ground beside the tables', 300, dict(dear=True, by=True)),
                        ('7. the same in boxes of several tiles', 40, dict(wide=True, by=True)),
-                       ('7. the same on a board open to its rim', 40, dict(odd='rim', by=True))):
+                       ('7. the same on a board open to its rim', 40, dict(odd='rim', by=True)),
+                       ('8. open ground with blocks in it', 100, dict(wide=True, far=True, blocks=True))):
     ways, long, wrong = 0, 0, []
     for k in range(many):
         c = tap(rnd) if kw is None else case(rnd, **{a: b for a, b in kw.items() if a != 'by'})
@@ -281,7 +289,15 @@ for what, many, kw in (('1. random grids', 700, {}), ('2. boxes of several tiles
         if got != want:
             wrong.append((k, want and len(want), got and len(got)))
     check(f'{what}: the same way in all {many} ({ways} have one, {long} are not found soon)',
-          not wrong and ways > many / 6 and (long > many / 2 or what[0] != '6'), wrong[:5] or (ways, long))
+          not wrong and ways > many / 6 and (long > many / 2 or what[0] not in '68'), wrong[:5] or (ways, long))
+
+# a cost so small that a 32-bit number holds it badly, and one via to cross by: what it costs to leave there is not rounded down
+inz = np.zeros((18, 19), np.uint8)
+inz[1:-1, 1:-1] = 1
+none, shut = np.zeros(2 * 342, np.int32), np.full(342, -1, np.int32)
+shut[21] = 0
+c = (none, shut, none, none[:342], np.zeros(2 * 342), np.zeros(342), inz.reshape(-1), [1.0, 1.0], 19, 5, 1e-40, 1.0, 1e-38, 0.0, [20], [663], [(17, 16)], [], None)
+check('8. the only via, at a cost of next to nothing', fast(*c) == plain(*c) is not None and ASKED[0] > 256, ASKED[0])
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

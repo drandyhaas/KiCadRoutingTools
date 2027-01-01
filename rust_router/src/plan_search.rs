@@ -34,7 +34,9 @@
 //! own. The prices stand apart, for the tiles that have any, and so do the costs of each side, for the tiles that side has come to:
 //! on a large board nine in ten are one side's alone. The two sides' queues stand in bands of the estimate, a band's cells taken as
 //! they come: no order within it is needed for what a way costs. Not asked is what cannot gain: the neighbours the cell before has
-//! reached at no more cost, and a via at a place already left by one from another layer at no more.
+//! reached at no more cost, on free ground those besides that the cell before makes for by another bend at no more, and a via at a
+//! place already left by one from another layer at no more. A via waits in the queue as one entry, at the least it may come to from
+//! any layer it leads to, and the layers are asked when its turn comes: most are never, or a cheaper one has left the place by then.
 //!
 //! What `quick` does not take on -- a pad outside the search's box, a board open to its very rim, prices of nothing or
 //! less, via offsets -- `plain` does.
@@ -608,6 +610,8 @@ const TARGET: u8 = 4;
 const SOURCE: u8 = 8;
 const PRICED: u8 = 16;
 const NARROW: u8 = 32;
+/// an entry that is a via waiting to leave its cell, not a cell (`pack` leaves the bit free)
+const VIA: u64 = 1 << 63;
 // the way into a cell: 0 to 7 the step, 8 and up the layer a via came from, or none (a source)
 const NONE: u8 = 0xff;
 
@@ -642,6 +646,28 @@ const ON: [[usize; 5]; 8] = [
     [0, 3, 4, 6, 7],
     [1, 3, 5, 6, 7],
 ];
+/// ...and where the ground about is free and costs what an empty board's does, by the step a cell was reached by: (a cell beside it, one that
+/// has to be open to the net besides, the steps the cell before it makes for no more by the former), on either side
+const SPARED: [[(isize, isize, u32); 2]; 8] = {
+    const fn two(w: usize, a: (usize, usize), b: (usize, usize)) -> [(isize, isize, u32); 2] {
+        // (an axis: the diagonal is as well made first; a diagonal: two steps along an axis are shorter than two across)
+        if w < 4 {
+            [(IN_TILE[a.0], IN_TILE[a.0] - IN_TILE[w], 1 << a.0 | 1 << a.1), (IN_TILE[b.0], IN_TILE[b.0] - IN_TILE[w], 1 << b.0 | 1 << b.1)]
+        } else {
+            [(IN_TILE[a.0], IN_TILE[a.0], 1 << a.1), (IN_TILE[b.0], IN_TILE[b.0], 1 << b.1)]
+        }
+    }
+    [
+        two(0, (2, 4), (3, 6)),
+        two(1, (2, 5), (3, 7)),
+        two(2, (0, 4), (1, 5)),
+        two(3, (0, 6), (1, 7)),
+        two(4, (1, 5), (3, 6)),
+        two(5, (0, 4), (3, 7)),
+        two(6, (2, 4), (1, 7)),
+        two(7, (2, 5), (0, 6)),
+    ]
+};
 const ALL: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /// the sources are taken together in boxes so many cells wide
@@ -778,6 +804,8 @@ struct Search<'a> {
     odd: bool,
     /// WHAT AN EMPTY BOARD ASKS from a layer to the targets' layers, the least of three: (vias, times the estimate)
     lines: Vec<[(f64, f64); 3]>,
+    /// ...and from the layer of those beside it that asks the least
+    beside: Vec<[(f64, f64); 3]>,
     /// how far from the points of the estimate a target lies at most
     slack: f64,
     /// each side's cells of a lesser estimate than this have their cost for good
@@ -1025,6 +1053,10 @@ impl Search<'_> {
         let on = level - std::mem::replace(&mut self.level[ME], level) + 1.0 / queue.per;
         while let Some(e) = queue.take() {
             asked += 1.0;
+            if e.u & VIA != 0 {
+                self.leave::<ME>(queue, its_all, e);
+                continue;
+            }
             let (li, j, i) = unpack(e.u);
             let (t, k, r) = (self.tile(li, j, i), inside(j, i), self.place(j, i));
             let spot = self.room.spots[t];
@@ -1055,7 +1087,19 @@ impl Search<'_> {
                 let (its, others) = (whole_mut(its, spot.cost[ME]), whole(others, spot.cost[1 - ME]));
                 let ways = whole_mut(&mut room.way[ME], spot.cost[ME]);
                 let by = |d: isize| k.wrapping_add_signed(d) & (TILE - 1);
+                let free = ENTER | OURS;
+                let mut spared = 0;
+                if let Some(two) = SPARED.get(way as usize).filter(|_| byte == free && least >= 1.0) {
+                    if ME == SOURCES || ground[by(-IN_TILE[way as usize & 7])] == free {
+                        for &(side, open, steps) in two {
+                            spared |= if (ground[by(side)] == free) & (ground[by(open)] & OURS != 0) { steps } else { 0 };
+                        }
+                    }
+                }
                 for &q in round {
+                    if spared >> q & 1 != 0 {
+                        continue;
+                    }
                     let kv = by(IN_TILE[q]);
                     if ground[kv] & into == 0
                         || q >= 4 && ground[by(STEPS[q].1 as isize)] & ground[by((STEPS[q].0 * WIDE) as isize)] & OURS == 0
@@ -1108,21 +1152,37 @@ impl Search<'_> {
             }
             // (a place is left by a via once: from another layer of it, at no less cost, a via leads nowhere cheaper)
             if p.via < f64::INFINITY && c < p.left[ME] as f64 && (ME == SOURCES || byte & OURS != 0) {
-                let (near, up) = (c as f32, (c * (1.0 + 1.0e-7)) as f32);
-                self.room.places[r].left[ME] = if near as f64 >= c { near } else { up };
-                for o in (0..self.ask.lc.len() as i64).filter(|&o| o != li) {
-                    if self.ask.lc[o as usize] > 0.0 {
-                        let tv = self.see(o, j, i);
-                        if self.byte(tv, k) & (if ME == TARGETS { ENTER | OURS | SOURCE } else { OURS }) != 0 {
-                            self.reach::<ME>(queue, its_all, c + p.via, (o, j, i), tv, k, r, 8 + li as u8);
-                        }
-                    }
+                // (rounded up, never down: the via that waits must not be found dearer than itself)
+                let near = c as f32;
+                self.room.places[r].left[ME] = if near as f64 >= c { near } else { near.next_up() };
+                let f = c + p.via + guess::<ME>(&p, &self.beside[li as usize], self.slack, self.least);
+                if f <= self.cut {
+                    queue.push(f, Late { c, u: e.u | VIA });
                 }
             }
         }
         let old = (-on / PACE).exp();
         self.pace[ME] = self.pace[ME] * old + asked / on * (1.0 - old);
         true
+    }
+
+    /// a via that has waited its turn: to the other layers, unless one has left its place for less since
+    #[inline(always)]
+    fn leave<const ME: usize>(&mut self, queue: &mut Bands, its_all: bool, e: Late) {
+        let (li, j, i) = unpack(e.u & !VIA);
+        let (k, r) = (inside(j, i), self.place(j, i));
+        let p = self.room.places[r];
+        if e.c > p.left[ME] as f64 {
+            return;
+        }
+        for o in (0..self.ask.lc.len() as i64).filter(|&o| o != li) {
+            if self.ask.lc[o as usize] > 0.0 {
+                let t = self.see(o, j, i);
+                if self.byte(t, k) & (if ME == TARGETS { ENTER | OURS | SOURCE } else { OURS }) != 0 {
+                    self.reach::<ME>(queue, its_all, e.c + p.via, (o, j, i), t, k, r, 8 + li as u8);
+                }
+            }
+        }
     }
 
     /// a way of the cost `c` to the cell `at` (its tile `t`, `k` in it, its place `r`): kept where it is cheaper than the one known, and the
@@ -1163,6 +1223,8 @@ impl Search<'_> {
             a
         };
         self.lines = (0..to.len()).map(line).collect();
+        let least_of = |l: usize, n: usize| (0..to.len()).filter(|&o| o != l && ask.lc[o] > 0.0).map(|o| self.lines[o][n]).fold((f64::INFINITY, least), |a, b| if b < a { b } else { a });
+        self.beside = (0..to.len()).map(|l| [least_of(l, 0), least_of(l, 1), least_of(l, 2)]).collect();
         self.slack = self.ends.iter().fold(0.0, |a, e| a.max(e.0));
         (self.most, self.cut, self.floor) = (f64::INFINITY, f64::INFINITY, floor);
         for spot in 0..self.layer() {
@@ -1377,6 +1439,7 @@ fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
             least: 1.0 + ask.least,
             odd: false,
             lines: vec![],
+            beside: vec![],
             slack: 0.0,
             level: [0.0; 2],
             pace: [0.0; 2],
