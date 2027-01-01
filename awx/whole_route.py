@@ -2536,7 +2536,7 @@ def place_held(board, out, held):
     return out
 
 
-def lay_rounds(loopd, d, env, res, lay_, say, plan=None):
+def lay_rounds(loopd, d, env, res, lay_, say, plan=None, legs=None):
     """a loop that did not pass chooses its round by the LAY, not by its findings. The held round laid with nets open
     (`res`, lay_'s result), the loop's other rounds' smooth plans, fewest findings first, each snapped as the held one
     is (held_plan) and laid (lay_(plan, tag) -> a result, or None), stopping at the first with no net open -- every
@@ -2545,8 +2545,14 @@ def lay_rounds(loopd, d, env, res, lay_, say, plan=None):
     laid 6, 0, 2 and 2 -- the findings count a static clearance the snap goes round and a detour not at all. And one
     other round is not enough: on a bus of ten pairs the lay refused a pair of the held round's plan, the round of
     fewest findings held nine lanes (a pair its snap could not lay) and left two nets open as well, and the third
-    round's plan laid all ten clean. (`plan`: the held round's plan, held{i}_plan.json)"""
+    round's plan laid all ten clean. (`plan`: the held round's plan, held{i}_plan.json)
+    NOT FOR SINGLE LANES (router_left; `legs`, its {lane: nets}): the mini re-route plans those by themselves, and what that leaves the step asks for
+    with the lanes in its way once every bus has laid. Of 30 buses whose other rounds were laid, up to five of them, one came to no lane open, by the third"""
     if res is not None and not res['open']:
+        return res
+    few = router_left(res, legs or {})
+    if few:
+        say(f"  the held round laid all but {', '.join(few)}, single lanes, no violation -- the loop's other rounds are not laid for them")
         return res
     try:
         held_i = int(json.load(open(os.path.join(loopd, 'best.json')))['i'])
@@ -3291,8 +3297,7 @@ def router_left(res, legs):
     route.py narrows that net alone where it must. The loop again on the other buses' copper is a whole re-solve of
     the bus for those few lanes: on a four-bus group it ran six rounds and five lays of its held rounds, 1100 s, and
     left three lanes of four open; route.py joined those three on the group's board in 27 s. A pair's lane open is
-    the loop's, as before: route.py lays a net, not a coupled pair -- and so is a held round's lay whose every open
-    lane the round names itself (the caller's own0_). [lanes], or None"""
+    the loop's, as before: route.py lays a net, not a coupled pair. [lanes], or None"""
     if res is None or not res.get('open') or res.get('drc'):
         return None
     opened = set(res.get('open_nets') or ())
@@ -4110,8 +4115,10 @@ def _chain(K, o, base, dest, settings=None):
                             named0_ = set()
                         opened0_ = set(h0_.get('open_nets') or ())
                         lanes0_ = [(ln, lg) for ln, lg in lane_legs().items() if any(n in opened0_ for n in lg)]
-                        own0_ = bool(lanes0_) and all(ln in named0_ or any(n in named0_ for n in lg)
-                                                      for ln, lg in lanes0_)
+                        # (...WHERE A PAIR'S IS AMONG THEM: of 21 buses whose loop ran again for lanes it had named itself, up to six rounds of it, three laid them. The step asks for what single
+                        # lanes are left with the lanes of every bus in their way once all have laid (route_bus.let_out), in seconds a lane; a pair no router lays as one)
+                        own0_ = bool(lanes0_) and any(len(lg) > 1 for _ln, lg in lanes0_) and all(ln in named0_ or any(n in named0_ for n in lg)
+                                                                                                 for ln, lg in lanes0_)
                         if own0_:
                             say(f"  the plan the loop held, laid on the copper of {', '.join(again_)}: "
                                 f"{h0_['open']} open, every one a lane the held round names itself "
@@ -4138,9 +4145,7 @@ def _chain(K, o, base, dest, settings=None):
                         held0_ = h0_ if mini0_ is None else None
                         again_ = []
                     elif not own0_ and router_left(m0_ or h0_, lane_legs()) is not None:
-                        # (...only single lanes open and no violation: the group's router's -- router_left. Not
-                        # where every such lane is one the held round names itself: the loop, every lane free, could
-                        # not lay it, and the loop again is what laid such a lane)
+                        # (...only single lanes open and no violation: the group's router's -- router_left)
                         stood_ = m0_ or h0_
                         say(f"  the plan the loop held, laid on the copper of {', '.join(again_)}: {stood_['open']} "
                             f"open, each a single lane ({', '.join(router_left(stood_, lane_legs()))}), no violation "
@@ -4227,7 +4232,7 @@ def _chain(K, o, base, dest, settings=None):
                 if try_:
                     res = lay_rounds(loopd, d, env, res,
                                      lambda hp, tag: lay(r, d, hp, plan_bench(loopd, hp, bench), sub, tag=tag,
-                                                         quiet=True), say, plan=plan)
+                                                         quiet=True), say, plan=plan, legs=lane_legs())
                     if res is not None:
                         say(res['grade'])
                         # (the lay KEPT published, as an unquiet lay publishes itself: every lay here was quiet, and

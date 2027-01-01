@@ -10,7 +10,8 @@ lays every lane. This drives lay_rounds with the snap, the gate and the lay stoo
 
 1. the rounds are tried in the order of their findings until one lays with no net open, and that one is kept -- its
    board and logs copied over the held one's names -- with no round tried after it;
-2. a held plan with no net open: nothing else laid.
+2. a held plan with no net open: nothing else laid;
+3. one that leaves only single lanes open, no violation: nothing else laid either; with a pair's among them, or a violation made, the other rounds are.
 """
 import json
 import os
@@ -27,7 +28,7 @@ FINDINGS = {1: 5, 2: 12, 4: 9}          # (round 3 is the held one)
 OPEN = {1: 2, 2: 0, 4: 0}               # each round's lay: nets left open
 
 
-def drive(held_open=2):
+def drive(held_open=2, open_nets=(), drc=0, legs=None):
     """(the result kept, the rounds laid in order, the lines said) of lay_rounds on a loop of four rounds, round 3 held"""
     with tempfile.TemporaryDirectory() as d:
         loopd = os.path.join(d, 'loop')
@@ -54,10 +55,10 @@ def drive(held_open=2):
         wr.run = fake_run
         wr.held_plan = lambda loopd_, env, i=None: os.path.join(loopd_, f'held{i}_plan.json')
         try:
-            res = {'open': held_open, 'drc': 0, 'key': (held_open, 0, 26, 838), 'tag': '',
+            res = {'open': held_open, 'drc': drc, 'open_nets': list(open_nets), 'key': (held_open, drc, 26, 838), 'tag': '',
                    'board': os.path.join(d, 'seq.kicad_pcb')}
             open(res['board'], 'w').write('held')
-            out = wr.lay_rounds(loopd, d, {}, res, fake_lay, said.append)
+            out = wr.lay_rounds(loopd, d, {}, res, fake_lay, said.append, legs=legs)
             board = open(os.path.join(d, 'seq.kicad_pcb')).read()
         finally:
             wr.run, wr.held_plan = run0, held0
@@ -78,7 +79,14 @@ def main():
     check(any('until one lays with no net open' in ln for ln in said), 'its line says the rounds go on until none is open')
     out, laid, said, board = drive(held_open=0)
     check(laid == [] and board == 'held', f'a held plan with no net open: nothing else laid -- laid {laid}')
-    print(f'\n{3 - len(fails)}/3 checks passed')
+    lanes = {'A0': ('A0',), 'A1': ('A1',), 'CLK': ('CLK_P', 'CLK_N')}
+    out, laid, said, board = drive(2, ('A0', 'A1'), legs=lanes)
+    check(laid == [] and board == 'held' and out['open'] == 2 and any('all but A0, A1' in ln for ln in said), f'two single lanes open: the other rounds are not laid, and it says so -- laid {laid}, said {said}')
+    out, laid, said, board = drive(2, ('CLK_P', 'CLK_N'), legs=lanes)
+    check(laid == [1, 4] and board == 'round 4', f'a pair open: they are -- laid {laid}')
+    out, laid, said, board = drive(1, ('A0',), drc=1, legs=lanes)
+    check(laid == [1, 4] and board == 'round 4', f'...and a single lane with a violation -- laid {laid}')
+    print(f'\n{6 - len(fails)}/6 checks passed')
     sys.exit(1 if fails else 0)
 
 

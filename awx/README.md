@@ -1257,10 +1257,11 @@ alone on its array a group of one:
    leftovers, below). A memory bus's loop again on that copper ran six
    rounds and five lays of its held rounds, 1100 s, and left three lanes of
    four open; route.py joined the three in 27 s. A pair's lane open is the
-   loop's, as before, and so is a held round's lay whose every open lane is
-   one that round names itself: the loop, every lane free, could not lay it,
-   and the loop again is what laid such a lane
-   (`tests/test_622_router_left.py` 1-4). Where it does not, THE BETTER OF THE
+   loop's, as before (`tests/test_622_router_left.py` 1-4). Single lanes the
+   held round named itself had a loop again too, until the step could move
+   the lanes of every bus in the way of a net left open (`let_out`): of 21
+   buses it ran again for, three laid them. Nor are the loop's other rounds
+   laid for single lanes (`lay_rounds`). Where it runs, THE BETTER OF THE
    TWO LAYS STANDS, by the lay's own key (nets open, violations, vias,
    copper): the held plan's lay and the loop again's
    (`tests/test_622_held_lay_stands.py`). The first set aside for good, a

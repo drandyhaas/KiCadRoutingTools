@@ -4,14 +4,15 @@ the better of the two lays is the round's (awx/whole_route.py: the_round).
 
   python3 tests/test_622_held_lay_stands.py
 
-The held plan's lay left one lane open, one its round had named itself, and the loop ran again on that copper. It ended with
+The held plan's lay left one lane open, a pair its round had named itself, and the loop ran again on that copper. It ended with
 two lanes open, and that lay was the round's: the first was compared with nothing. The chain is driven with its stages, its
 loop and the other bus stood in for, and what the lays leave open pinned:
 
 1. the loop again leaves more lanes open: the held plan's lay is the round's -- its count, its board, and the log says so;
 2. the loop again lays nothing at all: the same;
 3. the loop again leaves fewer open: its own lay, as before;
-4. the two alike by the lay's own key: the loop again's, as before.
+4. the two alike by the lay's own key: the loop again's, as before;
+5. only single lanes open, named by the round or not: the loop does not run again, they are the step's once every bus has laid.
 """
 import contextlib
 import io
@@ -26,7 +27,7 @@ sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router')]
 import route_bus  # noqa: E402
 import whole_route as wr  # noqa: E402
 
-LANES = ['A0', 'A1', 'A2', 'A3']
+LANES = ['A0', 'A1', 'A2', 'CK_P', 'CK_N']             # (the last two one lane, a pair)
 BOARD = ('(kicad_pcb (version 20241229) (generator "test") (general (thickness 1.6)) (title_block (title "%s"))\n'
          '  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))\n  (net 0 "")\n'
          + ''.join(f'  (net {i} "{n}")\n' for i, n in enumerate(LANES, 1)) + ')\n')
@@ -38,9 +39,9 @@ def write(path, text):
 
 
 def drive(held, again):
-    """(the lanes the round's lay leaves open, whose lay it is, the log) of the chain on a bus of four lanes whose loop does
-    not pass and which another bus has laid beside since: its held plan's lay there leaves the lanes `held` open, each
-    named by the round itself, the loop again's the lanes `again` (None: no board)"""
+    """(how many nets the round's lay leaves open, whose lay it is, the log) of the chain on a bus of four lanes whose loop does
+    not pass and which another bus has laid beside since: its held plan's lay there leaves the nets `held` open, each
+    named by the round itself, the loop again's the nets `again` (None: no board)"""
     with tempfile.TemporaryDirectory() as td:
         base, out = os.path.join(td, 'base.kicad_pcb'), os.path.join(td, 'out')
         write(base, BOARD % 'base')
@@ -99,7 +100,6 @@ def drive(held, again):
                 setattr(wr, k, v)
         best = os.path.join(out, 'best.kicad_pcb')
         whose = re.search(r'title "([^"]*)"', open(best).read()).group(1) if os.path.isfile(best) else 'no board'
-        assert 'the loop again on the other buses\' laid copper: exit 3' in log.getvalue(), 'the loop did not run again'
         return int(re.search(r'open=(\d+)', grade).group(1)), whose, log.getvalue()
 
 
@@ -113,12 +113,15 @@ def check(what, got, want):
     print(('ok   ' if got == want else 'FAIL ') + what + ('' if got == want else f' -- got {got}, not {want}'))
 
 
-n, whose, log = drive(['A3'], ['A2', 'A3'])
-check('1. the loop again leaves two open, the held plan\'s lay one: that lay is the round\'s', (n, whose), (1, 'held'))
-check('1. ...and the log says so', '(2 open against 1) -- that lay stands' in log, True)
-check('2. the loop again lays nothing: the held plan\'s lay is the round\'s', drive(['A3'], None)[:2], (1, 'held'))
-check('3. the loop again leaves none open: its own lay', drive(['A3'], [])[:2], (0, 'again'))
-check('4. alike by the lay\'s own key: the loop again\'s', drive(['A3'], ['A2'])[:2], (1, 'again'))
+PAIR, RAN = ['CK_P', 'CK_N'], 'the loop again on the other buses\' laid copper: exit 3'
+n, whose, log = drive(PAIR, ['A2', *PAIR])
+check('1. the loop again leaves two lanes open, the held plan\'s lay one: that lay is the round\'s', (n, whose, RAN in log), (2, 'held', True))
+check('1. ...and the log says so', '(3 open against 2) -- that lay stands' in log, True)
+check('2. the loop again lays nothing: the held plan\'s lay is the round\'s', drive(PAIR, None)[:2], (2, 'held'))
+check('3. the loop again leaves none open: its own lay', drive(PAIR, [])[:2], (0, 'again'))
+check('4. alike by the lay\'s own key: the loop again\'s', drive(PAIR, ['A1', 'A2'])[:2], (2, 'again'))
+n, whose, log = drive(['A2'], [])
+check('5. a single lane open, one the round named itself: no loop again', (n, whose, RAN in log, 'each a single lane (A2)' in log), (1, 'held', False, True))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
