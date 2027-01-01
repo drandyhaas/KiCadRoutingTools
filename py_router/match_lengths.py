@@ -94,6 +94,9 @@ TURNS, FAR_OUT = 6, 3.0
 #: (ps) How far beyond its limit a net is still called near enough where two ways to draw a group are compared: one that goes from 9.98 to 10.1 ps
 #: has lost nothing, and to refuse the second way for it would leave others out by far more
 BARELY = 0.5
+#: (ps) How far a lane may arrive from its link's clock, where that is more than TOLERANCE. An HDMI or DVI receiver brings the pairs together by itself: HDMI lets them
+#: leave the transmitter a fifth of a character apart (TI's HDMI Design Guide of 2007: 888 ps at 225 MHz), and that is 333 ps at the 600 MHz of HDMI 2.0
+LINKS = {'HDMI, DVI or DisplayPort': 50}
 #: How often at most the ground is shared out anew, with one group more left as it was
 AGAIN = 3
 #: How many of the things that stand in a net's way are named
@@ -373,7 +376,8 @@ def groups_on(pcb, board, tolerance=None):
         if held.isdisjoint(nets):
             mates = {a: b for k in range(0, len(nets), 2) for a, b in (nets[k:k + 2], nets[k:k + 2][::-1])}
             waves = waves or [[]]
-            waves[0].append(Group(name, 'time', nets, None, tolerance or TOLERANCE, False, ends, 'clock', clock, mates, told=True, link=True))
+            most = next((ps for kind, ps in LINKS.items() if f'({kind})' in name), TOLERANCE)
+            waves[0].append(Group(name, 'time', nets, None, tolerance or most, False, ends, 'clock', clock, mates, told=True, link=True))
     return [rules + (waves[0] if waves else []), *waves[1:]] if rules or waves else []
 
 
