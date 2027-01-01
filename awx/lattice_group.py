@@ -674,10 +674,10 @@ class Forks:
 
     @staticmethod
     def at_once(many):
-        """how many of `many` copies to let work at a time: all of them -- fewer where the machine has no memory left for each to come to hold what this process holds now and half as much
-        again (measured on eight boards: 1.0 to 1.9 times it; the pages of the process are a copy's own as soon as it reads what stands on them). They know nothing of one another: each ends as it would beside the others, only later"""
+        """how many of `many` copies to let work at a time: all of them -- fewer where the machine has no memory left for each to come to hold what this process holds now
+        (measured in 36 steps of 19 boards: 0.35 to 1.0 times it; the pages of the process are a copy's own as soon as it reads what stands on them). They know nothing of one another: each ends as it would beside the others, only later"""
         held.give_back()
-        each = (held.holds() or 0) * 3 // 2 or None
+        each = held.holds() or None
         got = many if each is None else held.side_by_side(many, each)
         if got < many:
             print(f'  {got} at a time, not {many}: the machine has {held.left() / 2**30:.1f} GB of memory left, and each may come to hold {each / 2**30:.1f}', flush=True)
@@ -687,13 +687,13 @@ class Forks:
 
     def one_more(self, its):
         """whether there is room for one start more beside those that run, `its` {pid: (start, since when)}: asked SETTLED after the last was begun, and again every SETTLED, by what each has to
-        itself by then (held.own) and comes to at the most, twice that. How much it will be nobody can say before it runs: from half of what the process holds that it is a copy of to half as
-        much again, which at_once takes for each"""
+        itself by then (held.own) and comes to at the most, twice that and no more than the process holds that it is a copy of (at_once). How much it will be nobody can say before it runs"""
         if not its or time.time() - max(self.looked, *(t for _i, t in its.values())) < self.SETTLED:
             return False
         self.looked = time.time()
-        each, free = [held.own(pid) for pid in its], held.left(its)
-        return free is None or free > sum(each) + 2 * max(each)
+        each, free, whole = [held.own(pid) for pid in its], held.left(its), held.holds() or math.inf
+        most = lambda own: max(own, min(2 * own, whole))            # noqa: E731
+        return free is None or free > sum(most(own) - own for own in each) + most(max(each))
 
     def go(self):
         """the start this copy is to search; None in the process itself, once every copy has ended"""
