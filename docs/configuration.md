@@ -724,7 +724,15 @@ The outlines are read from the board file's courtyard drawings. Courtyard
 regions that read alike -- the same layers and values, and no other clearance
 or `track_width` rule between their rules in the file, as with one "fan-out"
 rule per part -- are composed as ONE region of all their outlines, so each
-keep-out is stamped once for them rather than once per part. A condition
+keep-out is stamped once for them rather than once per part.
+
+A clearance rule may want BOTH items of a pair in the place, as a board writes
+it for the gaps between one part's own pins:
+`(condition "A.intersectsCourtyard('U*') && B.intersectsCourtyard('U*')")`.
+Where it asks less than the run keeps, its value is routed to only so far
+inside the courtyard that what stands outside keeps the run's own clearance
+from it, half a via and that clearance from the edge; where it asks more, the
+whole courtyard is held. A condition
 with any other term, or a negated one, is not routed to and is reported.
 
 #### A track width minimum above the run's width

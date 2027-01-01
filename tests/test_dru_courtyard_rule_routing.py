@@ -22,13 +22,18 @@ here is synthetic.
      the part's pads inside; check_drc is clean; the run names the rule as
      routed to;
   2. a rule BELOW the class (clearance 0.15 under 0.2): a net whose only way
-     is a 0.55 mm gap in the part's courtyard routes through it, clean;
+     is a 0.55 mm gap in the part's courtyard routes through it, clean; the
+     same with a rule that wants both items of a pair in there;
   3. the regions: `(layer outer)` on four copper layers is F.Cu and B.Cu; the
      Front / Back predicates read the part's own-side and other-side
      courtyard; an OR of two parts, or one rule per part with the same value
      and no rule between them, is one region of both outlines, another value
      or a rule between them two; `A.Type != 'Zone'` beside the place takes
      nothing from it, and the same place asked of B too adds nothing; a
+     condition that wants A AND B in it, and asks less than the class, holds
+     its cells so far inside that what is outside keeps the class distance,
+     and binds a pair only where both are in the courtyard (one that asks
+     more holds the whole courtyard, and a width is asked of no pair); a
      condition that is more than courtyard predicates on A is not routed to
      and still reported;
   4. a fan-out's scalars: the escape of the part in the courtyard is floored
@@ -265,6 +270,13 @@ def tight():
 
 def relaxing():
     print("2. a rule below the class")
+    both = "A.intersectsCourtyard('U2') && B.intersectsCourtyard('U2') && A.Type != 'Zone' && B.Type != 'Zone'"
+    for cond, where in (("A.insideCourtyard('U2')", ''), (both, ' for two items inside')):
+        _relaxing(cond, where)
+
+
+def _relaxing(cond, where):
+    print(f"   `{cond}`")
     with tempfile.TemporaryDirectory() as td:
         # the wall's gap is 0.55 mm: a 0.2 mm track passes it at 0.15 mm, not at 0.2
         gap = 0.275
@@ -275,11 +287,11 @@ def relaxing():
                 ('w2', 0, (9.6 + gap) / 2.0, 0.5, 9.6 - gap, None)],
                 crt=(-1.5, -9.8, 1.5, 9.8)),
             _fp('J2', 125, 100, [('1', 0, 0, 0.5, 0.5, 'R')])]),
-            _rule('part', "A.insideCourtyard('U2')", clearance=0.15))
+            _rule('part', cond, clearance=0.15))
         doc, log, out = _route(board, ['R'], td, 'relax')
         ok(doc.get('routed_single') == ['R'] and not doc.get('failed_single'),
            f"the net routes: {doc.get('routed_single')} / {doc.get('failed_single')}")
-        ok("in the courtyard of U2, clearance min 0.15 mm: tracks and vias are routed to it "
+        ok(f"in the courtyard of U2{where}, clearance min 0.15 mm: tracks and vias are routed to it "
            "there" in log, "the run names the rule as routed to")
         pcb = _parse(out)
         through = [s for s in pcb.segments
@@ -378,6 +390,21 @@ def regions():
         ok([r[0] for r in rows] == [['courtyard of U1'], ['courtyard of U2']],
            f"and so are two rules with a clearance rule between them in the file: "
            f"{[r[0] for r in rows]}")
+        pair = "A.insideFrontCourtyard('U1') && B.insideFrontCourtyard('U1')"
+        cfg, _t, _pcb = _config(_write(td, 'pair', _board([u1, u2], inner=True), _rule('part', pair, clearance=0.15)))
+        (r,), back = cfg.area_clearance.regions, cfg.clearance + cfg.via_size / 2.0
+        ok([round(v, 6) for v in r.polygon.bounds] == [round(v, 6) for v in (98 + back, 98 + back, 102 - back, 102 - back)] and r.whole.bounds == own,
+           f"`{pair}` below the class: its cells stand {back:g} mm inside the courtyard: {r.polygon.bounds}")
+        at = {n: cfg.area_clearance.own_index(x, 100, x + 0.5, 100, 'F.Cu') for n, x in (('in', 100.0), ('edge', 101.8), ('out', 103.0))}
+        said = {(a, b): cfg.area_clearance.pair_value(at[a], at[b], 0.2, 'F.Cu') for a in at for b in at}
+        ok(all(v == (0.2 if 'out' in k else 0.15) for k, v in said.items()), f"...and a pair is bound where both are in it: {said}")
+        import numpy as np
+        short = cfg.area_clearance.pair_excess(at['in'], np.array([at['edge'], at['out']]), 0.2, 'F.Cu')
+        ok(round(float(short[0]), 6) == -0.05 and np.isnan(short[1]), f"...the same for many at once: {short}")
+        rows, _rules, _t = one('pair_more', pair)
+        ok([r[2:] for r in rows] == [([own], 0.3)], f"...above the class: the whole courtyard: {rows}")
+        regs, rules, _t, _pcb = _regions(_write(td, 'pair_width', _board([u1, u2], inner=True), _rule('part', pair, width=0.3)))
+        ok(not regs and [n for n, _w in rules.unsupported()] == ['part'], f"...of a track's width: not routed to: {regs}")
         for tag, cond in (('and', "A.insideCourtyard('U1') && A.NetName == 'N'"),
                           ('not', "!A.insideCourtyard('U1')"),
                           ('other', "A.insideCourtyard('U1') || B.insideCourtyard('U2')")):

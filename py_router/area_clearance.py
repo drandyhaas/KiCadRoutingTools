@@ -39,7 +39,10 @@ usual way a board states its fan-out sizes under one part) binds the same
 way -- an item whose copper overlaps the courtyard, whatever its layer
 (`design_rules.CourtyardIndex`) -- so each courtyard such a rule names is a
 region here too (`courtyard_eligible`), on the layers the rule's own clause
-leaves.
+leaves. Where the condition wants BOTH items of a pair inside (the same
+predicates on A and on B) and asks less than the run keeps, the cells held at
+the rule's value stand back from the courtyard's edge, so far that what is
+outside keeps the run's own clearance (`Region.both`).
 
 Every keep-out row goes through the filter once per side, so it reads its
 answer off a table (`_KeptTable`: `_classify` for every grid cell the masks
@@ -121,16 +124,22 @@ class Region:
     rule conditioned on `A.insideCourtyard('REF')`), not a drawn rule area.
     ``rule_min_width``: the minimum behind ``min_width`` as the rules file
     says it, before the fab floor raised it (`part_rule_width_minimum`).
+    ``whole``: the outline an item is in the region by. It is ``polygon``, but
+    where the rule wants BOTH items of a pair in the place and asks less than
+    the run keeps (``both``): a cell is held at the rule's value only so far
+    inside that nothing outside is nearer to it than the run's own clearance,
+    which is what ``polygon`` is then.
     ``least``: the rule's minimum, raised to the fab floor, whatever the run
     draws: what no neck inside goes below (`neck_floor_at`)."""
     __slots__ = ('rule', 'area', 'value', 'polygon', 'layers', 'ring', 'width', 'order',
                  'width_order', 'zone', 'bounds', 'min_width', 'courtyard', 'width_ring',
-                 'names', 'parts', 'rule_min_width', 'least')
+                 'names', 'parts', 'rule_min_width', 'least', 'whole', 'both')
 
     def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0,
                  courtyard=False):
         self.rule, self.area, self.value = rule, area, value
         self.polygon, self.layers, self.ring = polygon, layers, ring
+        self.whole, self.both = polygon, False
         self.width = width
         self.min_width = None
         self.rule_min_width = None
@@ -227,12 +236,17 @@ class _KeptTable:
         return whole, (length > 0) & (kept > 0) & ~whole
 
 
+BOTH = ' (both in it)'          # (ends the name of a region whose rule wants both items of a pair in the place)
+
+
 def _where(names, courtyard: bool) -> str:
     """Regions as a message names them: "rule area 'ROOM'", "the courtyard
     of U1", "the courtyards of U1, U7"."""
     names = list(dict.fromkeys(names))
     if not courtyard:
         return "rule area " + ', '.join(f"'{n}'" for n in names)
+    if all(n.endswith(BOTH) for n in names):
+        return _where([n[:-len(BOTH)] for n in names], True) + ' for two items inside'
     head = 'courtyard of '
     if len(names) > 1 and all(n.startswith(head) for n in names):
         return "the courtyards of " + ', '.join(n[len(head):] for n in names)
@@ -712,7 +726,7 @@ class AreaClearance:
         for i, r in enumerate(self.regions):
             if layer not in r.layers or r.value is None:
                 continue
-            bx0, by0, bx1, by1 = r.bounds
+            bx0, by0, bx1, by1 = r.whole.bounds
             d = reach if r.tight else 0.0
             if hi_x < bx0 - d or lo_x > bx1 + d or hi_y < by0 - d or lo_y > by1 + d:
                 continue
@@ -721,7 +735,7 @@ class AreaClearance:
             if r.tight:
                 if r.polygon.distance(geom) < reach:
                     found = i
-            elif r.polygon.intersects(geom):
+            elif r.whole.intersects(geom):
                 found = i
         return found
 
@@ -762,7 +776,7 @@ class AreaClearance:
         for i, r in enumerate(self.regions):
             if layer not in r.layers or n == 0 or r.value is None:
                 continue
-            x0, y0, x1, y1 = r.bounds
+            x0, y0, x1, y1 = r.whole.bounds
             if kind == 'pad':
                 cand = ((ax + ex >= x0) & (ax - ex <= x1) & (ay + ey >= y0) & (ay - ey <= y1))
             else:
@@ -777,13 +791,13 @@ class AreaClearance:
                                     ax[idx] + ex[idx], ay[idx] + ey[idx])
                     hit = shapely.intersects(r.polygon, g)
                 else:            # its centre is inside (a subset)
-                    hit = shapely.covers(r.polygon, shapely.points(ax[idx], ay[idx]))
+                    hit = shapely.covers(r.whole, shapely.points(ax[idx], ay[idx]))
             else:
                 g = _lines(ax[idx], ay[idx], bx[idx], by[idx])
                 if r.tight:
                     hit = shapely.distance(r.polygon, g) < hw[idx] - 1e-9
                 else:
-                    hit = shapely.intersects(r.polygon, g)
+                    hit = shapely.intersects(r.whole, g)
             out[idx[hit]] = i
         return out
 
@@ -805,13 +819,13 @@ class AreaClearance:
         for i, r in enumerate(self.regions):
             if layer not in r.layers or r.value is None:
                 continue
-            bx0, by0, bx1, by1 = r.bounds
+            bx0, by0, bx1, by1 = r.whole.bounds
             if (max(x1, x2) + hw < bx0 or min(x1, x2) - hw > bx1
                     or max(y1, y2) + hw < by0 or min(y1, y2) - hw > by1):
                 continue
             if geom is None:
                 geom = _line(x1, y1, x2, y2)
-            if (r.polygon.distance(geom) < hw - 1e-9) if r.tight else r.polygon.intersects(geom):
+            if (r.polygon.distance(geom) < hw - 1e-9) if r.tight else r.whole.intersects(geom):
                 found = i
         return found
 
@@ -819,6 +833,10 @@ class AreaClearance:
         """`pair_excess` for one pair, as a clearance: the region's value
         where one binds it, else ``default``."""
         i = max(own, row)
+        if i >= 0 and self.regions[i].both and own != row:       # (one of them is outside it)
+            i = min(own, row)
+            if i >= 0 and self.regions[i].both:
+                i = -1
         if i < 0:
             return default
         r = self.regions[i]
@@ -840,7 +858,7 @@ class AreaClearance:
                 if r.polygon.intersects(box(pad.global_x - hx, pad.global_y - hy,
                                             pad.global_x + hx, pad.global_y + hy)):
                     found = i
-            elif r.polygon.covers(Point(pad.global_x, pad.global_y)):
+            elif r.whole.covers(Point(pad.global_x, pad.global_y)):
                 found = i
         return found
 
@@ -851,6 +869,10 @@ class AreaClearance:
         region's rule replaces it there (NaN: the caller's own value)."""
         rows = np.asarray(rows)
         pair = np.maximum(rows, own)
+        both = np.array([r.both for r in self.regions] + [False])
+        if both.any():                  # (a pair of which one is outside such a region is not bound by it)
+            pair = np.where(both[pair] & (rows != own), np.minimum(rows, own), pair)
+            pair = np.where(both[pair] & (rows != own), -1, pair)
         out = np.full(len(rows), np.nan)
         lo = self.layer_orders.get(layer, -1)
         for i in np.unique(pair[pair >= 0]):
@@ -878,7 +900,7 @@ class AreaClearance:
                 continue
             if kind == 'width' and r.width is None:
                 continue
-            if layer in r.layers and r.polygon.distance(geom) < width / 2.0 + 1e-9:
+            if layer in r.layers and r.whole.distance(geom) < width / 2.0 + 1e-9:
                 # the list is in CLEARANCE-rule order; a width reads its own
                 if (kind != 'width' or found is None
                         or r.width_order >= self.regions[found].width_order):
@@ -926,7 +948,7 @@ class AreaClearance:
         disc = Point(via.x, via.y).buffer(float(getattr(via, 'size', 0.0) or 0.0) / 2.0)
         found = None
         for r in self.regions:
-            if r.value is not None and r.polygon.intersects(disc):
+            if r.value is not None and r.whole.intersects(disc):
                 found = r.value if found is None else max(found, r.value)
         return default if found is None else found
 
@@ -1612,9 +1634,11 @@ def courtyard_eligible(rules, pcb_data, board_path=None):
     the item is on (`design_rules.CourtyardIndex`), so each courtyard a rule
     names is a region on every copper layer, which the rule's own `(layer
     ...)` clause then cuts down. ``name`` is what a message calls the region
-    ("courtyard of U1"); a row's names are the regions its rule reads. ([],
-    []) when no rule binds that way or the outlines cannot be read."""
-    from design_rules import courtyard_scope
+    ("courtyard of U1"); a row's names are the regions its rule reads. An
+    entry's fourth item is True where a clearance rule wants both items of a
+    pair inside (`courtyard_pair_scope`). ([], []) when no rule binds that way
+    or the outlines cannot be read."""
+    from design_rules import courtyard_pair_scope, courtyard_scope
     cands = [(r, k) for r in rules.rules for k in KINDS
              if getattr(r, 'courtyard_condition', None) is not None
              and _rule_value(r, k) is not None and taken_whole(r)]
@@ -1630,20 +1654,22 @@ def courtyard_eligible(rules, pcb_data, board_path=None):
                        or rules.copper_layers or ())
     entries, names_of, out = [], {}, []
     for r, kind in cands:
-        scope = courtyard_scope(r.courtyard_condition)
+        scope, both = courtyard_scope(r.courtyard_condition), False
+        if scope is None and kind == 'clearance':       # (a track's width is asked of it alone: no B is in the place)
+            scope, both = courtyard_pair_scope(r.courtyard_condition), True
         if scope is None:
             out.append((r, kind, None,
                         'its condition is more than courtyard predicates on A'))
             continue
         names = []
         for pattern, side in scope:
-            key = (pattern, side)
+            key = (pattern, side, both)
             if key not in names_of:
                 found = []
                 for ref, s, g in index.outlines(pattern, side):
-                    name = f"courtyard of {ref}" + (' (the other side)' if s == 'back' else '')
+                    name = f"courtyard of {ref}" + (' (the other side)' if s == 'back' else '') + BOTH * both
                     if not any(e[0] == name for e in entries):
-                        entries.append((name, copper, g))
+                        entries.append((name, copper, g, both))
                     found.append(name)
                 names_of[key] = found
             names += [n for n in names_of[key] if n not in names]
@@ -1807,6 +1833,14 @@ def _laid_copper_extensions(regions, pcb_data, copper, hold, inner):
     return out
 
 
+def _most_kept(config) -> float:
+    """The most any two nets keep from each other away from every region: the run's clearance, a net class's, a layer's, or a rule's
+    between nets"""
+    rules = getattr(getattr(config, 'scoped_clearance', None), 'sc', None)
+    return max([config.clearance, *(getattr(config, 'net_clearances', None) or {}).values(), *(config.layer_clearances or {}).values(),
+                *(float(x.constraints['clearance'].get('min') or 0.0) for x in getattr(rules, 'rules', ()) if 'clearance' in x.constraints)])
+
+
 def _run_min_width(config) -> float:
     """The narrowest width the run draws a track at when nothing necks it:
     the call's and every per-layer / per-net width it carries."""
@@ -1838,7 +1872,7 @@ def _merge_courtyards(regions, rules):
         if not r.courtyard:
             out.append([r])
             continue
-        key = (r.layers, r.value, r.width, r.min_width, round(r.ring, 9), r.width_ring)
+        key = (r.layers, r.value, r.width, r.min_width, round(r.ring, 9), r.width_ring, r.both)
         run = groups.get(key)
         if run is not None:
             mine = set().union(*(own_orders(m) for m in run + [r]))
@@ -1863,6 +1897,7 @@ def _merge_courtyards(regions, rules):
         m.rule_min_width = max((r.rule_min_width for r in run if r.rule_min_width is not None),
                                default=None)
         m.least = max((r.least for r in run if r.least is not None), default=None)
+        m.whole, m.both = unary_union([r.whole for r in run]), first.both
         m.names = tuple(n for r in run for n in r.names)
         m.parts = tuple(p for r in run for p in r.parts)
         merged.append(m)
@@ -1894,7 +1929,9 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
     # reaches past it: a track piece's far edge, split_reach plus its half
     # width (no via of the run straddles the edge: `via_band_cells`)
     inner = split_reach + tw_max / 2.0
-    found, skipped = {}, []
+    # (a pair that such a rule does not bind, since one of them is outside its place: what it keeps at the most, and the half of what the maps' stamps are made for)
+    kept, half = _most_kept(config), max(vs_max, config.track_width, *(getattr(config, 'layer_widths', None) or {}).values()) / 2.0
+    found, skipped, small = {}, [], {}
     # (rows, [(name, layers, polygon)], the regions are courtyards)
     sources = ((picked, list(index.areas) if index is not None else [], False),
                (cy_picked, cy_entries, True))
@@ -1914,10 +1951,16 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
                 layers = frozenset(alayers if on is None else set(alayers) & set(on))
                 if not layers:
                     continue
+                both = is_courtyard and len(entry) > 3 and entry[3] and value < kept - 1e-9        # (one that asks more is held against all that is near)
+                core = poly.buffer(-(kept + half)) if both else poly
+                if core.is_empty:                   # (none of it is as far inside: the run's own distance holds there)
+                    small[r.name] = kind
+                    continue
                 reg = found.get((is_courtyard, k, layers))
                 if reg is None:
                     reg = found[(is_courtyard, k, layers)] = Region(
-                        r.name, aname, None, poly, layers, 0.0, courtyard=is_courtyard)
+                        r.name, aname, None, core, layers, 0.0, courtyard=is_courtyard)
+                    reg.whole, reg.both = poly, both
                 if kind == 'clearance':
                     reg.value, reg.order = value, r.order
                 else:
@@ -1936,6 +1979,8 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
                                             f"'{later}' after it asks for a narrower track"))
                             else:
                                 reg.min_width, reg.rule_min_width = lo, asked
+    skipped += [(name, f"courtyard {kind}: no place in them is {kept + half:g} mm inside, where what stands outside keeps its distance")
+                for name, kind in small.items() if name not in {reg.rule for reg in found.values()}]
     if not found and not skipped:
         return None
     for reg in found.values():
@@ -1980,7 +2025,10 @@ def _derive_key(rules, pcb_data, config):
     """What `derive` reads: the rules and board objects, and the config
     fields that size the regions."""
     tw, vs = _run_sizes(config)
-    return (id(rules), id(pcb_data), round(float(config.clearance), 9),
+    if getattr(rules, 'pairs_in_place', None) is None:
+        from design_rules import courtyard_pair_scope
+        rules.pairs_in_place = any(courtyard_pair_scope(r.courtyard_condition) for r in getattr(rules, 'rules', None) or ())
+    return (id(rules), id(pcb_data), round(float(config.clearance), 9), rules.pairs_in_place and round(_most_kept(config), 9),
             tuple(sorted((config.layer_clearances or {}).items())),
             round(tw, 9), round(vs, 9), round(_run_min_width(config), 9),
             round(float(config.grid_step), 9),

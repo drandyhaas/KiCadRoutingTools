@@ -4749,6 +4749,32 @@ def courtyard_scope(node) -> Optional[List[Tuple[str, Optional[str]]]]:
     return out if out and all(term in out for _item, term in terms) else None
 
 
+def courtyard_pair_scope(node) -> Optional[List[Tuple[str, Optional[str]]]]:
+    """`courtyard_scope` of a condition that wants BOTH items of a pair in a
+    place: one or more courtyard predicates on A, and the same on B
+    (`A.intersectsCourtyard('U1') && B.intersectsCourtyard('U1')`, which a board
+    writes for the gaps between one part's own pins). None for any other."""
+    node = of_laid_copper(node)
+    if not (isinstance(node, tuple) and len(node) == 3 and node[0] == 'and'):
+        return None
+    asked = {}
+    for side in node[1:]:
+        todo, terms = [side], []
+        while todo:
+            n = todo.pop(0)
+            if isinstance(n, tuple) and n and n[0] == 'or':
+                todo[:0] = n[1:]
+            elif isinstance(n, tuple) and n and n[0] == 'courtyard':
+                terms.append((n[1], (n[3], n[2])))
+            else:
+                return None
+        items = {item for item, _term in terms}
+        if len(items) != 1:
+            return None
+        asked[items.pop()] = list(dict.fromkeys(term for _item, term in terms))
+    return asked['A'] if set(asked) == {'A', 'B'} and set(asked['A']) == set(asked['B']) else None
+
+
 def _courtyard_negated(node, odd: bool = False) -> bool:
     """A courtyard term of an AST stands under an odd number of negations: it
     holds for an item OUTSIDE the part it names."""

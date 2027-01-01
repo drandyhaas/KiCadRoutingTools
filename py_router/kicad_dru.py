@@ -2640,9 +2640,9 @@ def min_rule_clearance(board_path: str) -> Optional[float]:
                      if r.area_scoped_condition is not None
                      and "min" in r.constraints.get("clearance", {})]
             # and a rule scoped by a part's courtyard, routed to the same way
-            from design_rules import courtyard_scope
+            from design_rules import courtyard_pair_scope, courtyard_scope
             vals += [r.constraints["clearance"]["min"] for r in rules
-                     if courtyard_scope(r.courtyard_condition) is not None
+                     if (courtyard_scope(r.courtyard_condition) or courtyard_pair_scope(r.courtyard_condition)) is not None
                      and "min" in r.constraints.get("clearance", {})]
         except Exception:                                       # noqa: BLE001
             pass

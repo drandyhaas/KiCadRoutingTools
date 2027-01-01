@@ -415,8 +415,9 @@ Validate routed boards against the *real* spec, with the right checker — most
   same chokepoint (`net_keepouts.derive_part_clearance_keepouts`, the resolver
   deciding nets and layers) and check_drc grades it pair by pair.
   **A clearance or `track_width` rule conditioned on a part's courtyard**
-  (`A.insideCourtyard('U1')`, `intersects...`, the Front / Back forms, or an
-  OR of them) is a REGION of the rule-area reader (#1843,
+  (`A.insideCourtyard('U1')`, `intersects...`, the Front / Back forms, an
+  OR of them, or for a clearance the same asked of A AND of B) is a REGION of
+  the rule-area reader (#1843,
   `area_clearance.courtyard_eligible`): the courtyard outline on the rule's
   layers, the rule's clearance replacing the class values inside it, as
   check_drc and KiCad grade it by position. A region's `track_width` rule is a
