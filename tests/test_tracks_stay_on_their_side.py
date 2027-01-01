@@ -13,6 +13,8 @@ way between those the parts of GND2, behind an optocoupler, its rows 5.4 mm apar
   5. what the other side has laid closes its own layer alone; a net that was led through that ground is closed out of what lies nearer still; the plan of a run is made one side after the
      other, but a run asked for its plan's verdict alone answers for the nets of both;
   6. where a track comes nearer than the distance, the line that names the side says how near, and where;
+  6b. asked again, for the same board read anew, nothing is worked out a second time; with one track more on a layer that layer alone is, and the answer is the one
+     of a run that has kept nothing;
   7. a rule of the board that keeps the other side's nets 5 mm from all others' holes closes nothing to the nets of one side beside their own side's holes; where the
      rows of the part between the two are 1.5 mm apart there is no barrier, and the rule holds for every net.
 
@@ -173,6 +175,26 @@ def main():
         ok('how near, on which layer and where', near.closest(0, 1)[:2] == (0.75, 'F.Cu') and 20 <= near.closest(0, 1)[2] <= 44 and near.closest(0, 1)[3] in (30.12, 30.13, 30.87, 30.88), near.closest(0, 1))
         ok('in the line that names the side', len(near.said('GND')) == 1 and 'LOOK' in near.said('GND')[0] and '0.75 mm, on F.Cu at (' in near.said('GND')[0], near.said('GND'))
         ok('nothing where they keep the distance', clear.closest(0, 1)[0] > 5.4 and 'LOOK' not in clear.said('GND')[0], (clear.closest(0, 1), clear.said('GND')))
+        print('6b. kept from one time to the next')
+        import domains as DM
+        made, united, text = [], DM._united, lambda its: repr([(k['name'], k['polygon'], sorted(k['layers']), sorted(k['nets']), k['dearer']) for k in its])
+
+        def asked(board_, fresh=False):
+            """(what is asked for, how many shapes were united for it)"""
+            if fresh:
+                DM._KEPT.clear()
+            made.clear()
+            DM._united = lambda shapes: (made.append(1), united(shapes))[1]
+            try:
+                return text(NK.derive_other_sides(board_)), len(made)
+            finally:
+                DM._united = united
+        with contextlib.redirect_stdout(io.StringIO()):
+            first, again, more = asked(pcb, True), asked(copy.deepcopy(pcb)), copy.deepcopy(pcb)
+            more.segments.append(Segment(20, 25, 44, 25, 0.25, 'B.Cu', ids['T1']))
+            after, new = asked(more), asked(copy.deepcopy(more), True)
+        ok('the same again, and nothing worked out', again == (first[0], 0) and first[1] > 8, (first[1], again[1], again[0] == first[0]))
+        ok('one track more: its layer alone, the answer of a run that kept nothing', after[0] == new[0] != first[0] and 0 < after[1] < new[1] / 2, (after[1], new[1], after[0] == new[0]))
         print('7. a rule on the holes of the barrier\'s nets')
         from check_drc import board_design_rules
         from hole_rule_routing import RoutedHoleRules
