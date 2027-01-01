@@ -1325,6 +1325,17 @@ def plan_lines(plan):
             + [f"not taken {b['src']} -> {b['dest']}, {b['nets']} nets -- {b['why']}" for b in plan['left']])
 
 
+#: The most a group's lay may leave -- nets open, violations and pads walled in, together -- for the step's remedies to be asked (the lanes in the way moved, the router before the rungs, the
+#: next start of the ends, the group laid again with its lesson or from another start). Of some 610 lays of 45 boards one left more and came out whole, by a finer size. Nor is a group that leaves
+#: more at its last size handed on: its lanes stand locked, and every pad they wall in ships open (_lay_group). The boards that left 17 to 71 so were at their hour's end with the remedies
+HOPELESS = 8
+
+
+def hopeless(sj):
+    """whether the lay of summary SJ, one with a grade, leaves more than the step's remedies mend"""
+    return HOPELESS < sum(_group_key(sj)) < math.inf
+
+
 def _lay_once(cur, step_out, step_json, s, grp, sizes, router, k, inproc, log, after=None):
     """ONE LAY OF THE GROUP `s`'s BUSES `grp` on the board `cur`, into STEP_OUT, and the cheap repairs of what it leaves: its ends and lanes (route_grouped), the router and the supply cuts
     first. `after`: the board of a lay before it of the same: this one is laid from the best start of the ends' search that that one did not lay. Returns (the board, its summary's path, the
@@ -1355,7 +1366,7 @@ def _lay_once(cur, step_out, step_json, s, grp, sizes, router, k, inproc, log, a
     # rounds going on, left the board clean in 15 s
     rb_ = [r_ for r_ in router if r_['group'] == s]
     pre_ = cut_ = None
-    first_ = cheap_first(step_out, sj_, s) if os.path.isfile(step_out) else None
+    first_ = cheap_first(step_out, sj_, s) if os.path.isfile(step_out) and not hopeless(sj_) else None
     # (...NOT WHERE ITS LANES LEFT A POCKET THAT SHUTS A PAD IN, which none of the repairs answers: the escalation at once)
     shut_ = pocket_shut(cur, step_out, sj_, sizes) if first_ else []
     if shut_:
@@ -1416,7 +1427,7 @@ def _next_start(cur, step_out, step_json, code, sj, s, grp, sizes, router, k, in
     import lattice_group
     import negotiated_buses
     key = _group_key(sj)
-    if key == (0, 0, 0) or key[0] == math.inf or not lattice_group.starts_left(negotiated_buses.ends_of(step_out)):
+    if key == (0, 0, 0) or key[0] == math.inf or hopeless(sj) or not lattice_group.starts_left(negotiated_buses.ends_of(step_out)):
         return step_out, step_json, code, sj, False, None
     out, js = step_out[:-len('.kicad_pcb')] + '.next.kicad_pcb', step_json[:-len('.summary.json')] + '.next.summary.json'
     say = lambda k_: 'no result' if k_[0] == math.inf else f'{k_[0]} open, {k_[1]} violation(s), {k_[2]} walled'          # noqa: E731
@@ -1453,7 +1464,7 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     bus_events.emit('group', 'start', group=s, buses=[f'{s_}:{d_}' for s_, d_ in grp],
                     work=bus_events.work_dir(step_out))
     step_out, step_json, code, sj_, mended, rec_ = _lay_once(cur, step_out, step_json, s, grp, sizes, router, k, inproc, log, after=after)
-    again_ = not mended and bool(first) and shut_in_alone(step_out, sj_, first)
+    again_ = not mended and bool(first) and not hopeless(sj_) and shut_in_alone(step_out, sj_, first)
     if again_:
         log(f'route_bus: {_group_key(sj_)[2]} pad(s) walled in and nothing else, all of nets with a ball let out on its own layer that the lanes shut in: a via of its own in a second lay '
             f'comes before a finer size')
@@ -1485,6 +1496,14 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     bus_events.emit('group', 'end', group=s, exit=code, open=len(neg_g['open']) if neg_g else None,
                     drc=neg_g['drc']['n'] if neg_g else None,
                     walled=len(neg_g['walled']['walled']) if neg_g else None, summary=step_json)
+    # A GROUP THAT LEAVES MORE THAN ANY REMEDY MENDS IS GIVEN UP (HOPELESS): the board goes on as it came to it, its buses with every other net's
+    if os.path.isfile(step_out) and hopeless(sj_):
+        sj_['given_up'] = list(_group_key(sj_))
+        log(f'route_bus: {sum(_group_key(sj_))} left at the last size the step may use, more than its remedies mend ({HOPELESS}): the group is GIVEN UP, its buses are routed with the other nets')
+        os.replace(step_out, step_out[:-len('.kicad_pcb')] + '.given_up.kicad_pcb')
+        with open(step_json, 'w', encoding='utf-8') as f:
+            json.dump(sj_, f, indent=1)
+        return step_out, step_json, 1, sj_, None, recs
     # THE GROUP'S ROUTER BUSES (router_buses; none unless asked for, _router_on): their nets routed by route.py
     # on the board the group hands on, from the escapes its field gave them, a net left open reserved first
     # in a round after (_router_step) -- routed already where the router went first. On no graded board -- the
@@ -4017,7 +4036,7 @@ def _lanes_aside(board, step_out, step_json, sj, log, sizes):
     (pads_let_out); and only for what that leaves a net of many is laid whole: for two balls of a rail of 57 pads that took the ground of so many others that four nets shipped open, where by themselves
     they were free with one lane a track aside. The summary, and whether the board grades clean now"""
     key = _group_key(sj)
-    if key == (0, 0, 0) or key[1] != 0 or key[0] == math.inf:
+    if key == (0, 0, 0) or key[1] != 0 or key[0] == math.inf or hopeless(sj):
         return sj, False
     from coherent_nets import net_keys
     from copy_board import copy_board

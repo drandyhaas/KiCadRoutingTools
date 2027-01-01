@@ -15,6 +15,7 @@ starts, is test_622_group_one_queue.py 13. Here the lays are stand-ins that leav
 7. the summary of the board that stands says what both lays left, and the console which one stands;
 8. a group whose lanes leave a net or a pad no way, with every bus whole and nothing walled in (route_bus._other_starts): laid again, whole, from the best start that none was laid from, no finer size tried
    for it, three times at the most; the lay that leaves the least stands, a lay that leaves a net open or a pad walled in never for one that does not. Where nothing is left, or no start, it is not.
+9. a lay that leaves more than any of these ever mended (route_bus.HOPELESS): the finer sizes at once, and where they leave as much no board is handed on, and the summary says what was left.
 """
 import contextlib
 import json
@@ -29,7 +30,7 @@ sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router')]
 import bus_events  # noqa: E402
 import route_bus as rb  # noqa: E402
 
-BAD, NCHK = [], [0]
+BAD, NCHK, EXISTS = [], [0], []           # (EXISTS: whether the last group handed a board on)
 GRP = [('U1', 'U2'), ('U1', 'J1')]
 SIZES = dict(clearance=0.1, track_width=0.1, via_size=0.45, via_drill=0.2)
 
@@ -85,7 +86,7 @@ def lay(lays, starts=(0, 2), alone=False, room=True, after=None):
                 out, js, _code, sj, _got, recs = rb._lay_group(td, 'g', 'U1', GRP, 'cur', SIZES, [], 'board', {'U1': GRP}, None, False, lambda *a: said.append(' '.join(map(str, a))), ('U1',) if alone else (), after=after)
             finally:
                 rb._installed = was
-            kept = json.load(open(js)).get('next_start')
+            kept, EXISTS[:] = json.load(open(js)).get('next_start'), [os.path.isfile(out)]
         finally:
             for n, v in keep.items():
                 setattr(rb, n, v)
@@ -126,6 +127,12 @@ check('5. ...and no grade', done == [ONE, ('finer sizes from', 'g.kicad_pcb')] a
 
 done, out, sj, kept, said, *_r = lay([((0, 0, 1), 1, False)], alone=True)
 check('6. a pad shut in that a second lay of its own answers: neither', done == [ONE] and 'a via of its own in a second lay' in said, (done, said))
+
+done, out, sj, kept, said, *_r = lay([((3, 1, 5), 2, False)])
+check('9. nine things left: no start after it and no remedy, the finer sizes at once; and where they leave as much the group is given up, its board put aside', done == [ONE, ('finer sizes from', 'g.kicad_pcb')]
+      and sj.get('given_up') == [3, 1, 5] and 'GIVEN UP' in said and EXISTS == [False], (done, sj.get('given_up'), said, EXISTS))
+done, out, sj, kept, said, *_r = lay([((3, 1, 4), 2, False), ((3, 1, 4), 2, False)])
+check('9. ...eight: as ever, and handed on', done == [ONE, TWO, ('finer sizes from', 'g.kicad_pcb')] and 'given_up' not in sj and EXISTS == [True], (done, sj.get('given_up'), EXISTS))
 
 done, out, sj, kept, said, *_r = lay([((1, 0, 0), 1, False)], after='before.kicad_pcb')
 check('8. a lay from another start: no start after it and no finer size', done == [('lay', 'g.kicad_pcb', 'before.kicad_pcb')], done)

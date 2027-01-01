@@ -2290,6 +2290,11 @@ python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
   `--clearance-ceiling 0.09 --track-width 0.1` on more. Beside those vias wider lanes
   find no room, and the step routes the group again, up to twice. `autoroute.py`
   sizes it so too.
+  **On the user's own rules** (Step 4, "Whose rules") pass `--clearance <the class's>
+  --escalation board`, and as `--track-width`, `--via-size` and `--via-drill` the LEAST that
+  the Board Setup allows (its minimum track, via and hole), not the class's: designers draw
+  their arrays at those, whatever the class says, and at a class's 0.6 or 0.8 mm via the
+  step lays the group again and again. `autoroute.py --board-rules` does so.
 - `--bus SRC:DEST` (repeatable) names buses instead -- to route fewer than the
   step finds, never to add a mode or layers (there are none to add). Two chips on
   the same lines are three: `--bus U1:U2 --bus U1:U3 --bus U2:U3`. Without the third

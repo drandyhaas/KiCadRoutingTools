@@ -944,7 +944,13 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
     clearance and track that a fab which drills it holds as well (FLOOR, the
     last rung's {'clearance', 'track'}). At the chain's wider ones its lanes
     found no room beside those vias, and it routed the group again a rung
-    down, up to twice. With BOARD_RULES no size goes below the board's own.
+    down, up to twice. WITH BOARD_RULES it takes the least track and via the
+    board allows from the start (FLOOR, the chain's last rung by the board's
+    own rules), at the clearance of its class. So do designers in an array,
+    whatever the class says: of 46 boards with buses 40 kept the rules they
+    declare, and nearly all of those drew their arrays at the least sizes, or
+    within a hundredth or two of them. At the class's, often a 0.6 or 0.8 mm
+    via, a group was laid up to four times, and its hour was over.
     Read-only, in this process: route_bus.bus_plan, as `route_bus.py --find`
     prints it."""
     def pitch(ref):
@@ -971,6 +977,8 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
         if not arrays:
             return None
         bc, bc_why = bus_clearance(board, pcb, clearance, board_rules, arrays)
+        if board_rules and floor:
+            track, via, drill = floor['track'], floor.get('via', via), floor.get('drill', drill)
         plan, served, fine = found(bc, track)
         if fine and floor and not board_rules:
             bc, track = floor['clearance'], floor['track']
@@ -984,7 +992,7 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
         print(f"AUTOROUTE: {why}; the chain runs without the bus step", flush=True)
         return {'buses': [], 'not_taken': [], 'arrays': [], 'via': via, 'drill': drill,
                 'missing': None, 'error': why}
-    v, d = (fine_via, fine_drill) if fine else (via, drill)
+    v, d = (fine_via, fine_drill) if fine and not board_rules else (via, drill)
     missing = bus_missing() if plan['buses'] else None
     if plan['buses'] and not missing and keep_placement:
         missing = BUS_KEEP_PLACEMENT

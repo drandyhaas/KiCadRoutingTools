@@ -24,7 +24,8 @@ small via (8 to 10 need KiCad, which fills the pour, and are skipped without it)
 8. the ground's ball is joined to the main body by that via, nothing moved for it; the other rail's ball, which that shuts in, is joined with it, the lane in its way laid again and both lanes locked as they
    were. (Whoever was joined first had the one way out, and the other net shipped open.) No clearance is less than the group's;
 9. where the board grades worse for it, it stays as it was, and the record says so;
-10. where no ball is cut off its pour the plan is asked for the nets alone, and which of them lie in pieces with no way between.
+10. where the grade names no ball cut off its pour the plan is asked for the nets alone, then which of them lie in pieces with no way between, and last, on a board without inner layers, for every pad
+    of a poured net, whosever part it is: the ball with no place for a via is joined then as in 8. (The nets let out before had taken that place, and the ground shipped open.)
 
 And X with a second pad between the lanes, 2.5 mm from the first:
 
@@ -326,7 +327,9 @@ def two_rails(td, kf):
     rec = new.get('cut_off') or {}
     ok('9. a board that grades worse for it is not kept, and it says so', out == laid and rec.get('joined') == [] and 'grades worse' in rec['left']['U1.4'] and new['grade'] is g, (rec, said))
     laid, out, g, new, said, asked = strip(td, 'strip_none', cut=False)
-    ok('10. with no ball cut off the plan is asked for the nets alone, then for those in pieces', out == laid and asked == [['verdict'], ['parted', 'verdict']] and 'cut_off' not in new, (asked, said))
+    rec = new.get('islands') or {}
+    ok('10. with no ball cut off the plan is asked for the nets alone, then for those in pieces, then for every pad of a poured net: the ball is joined as in 8', asked == [['verdict'], ['parted', 'verdict'], ['pads'], ['pads']]
+       and 'cut_off' not in new and (rec.get('asked'), rec.get('joined'), rec.get('shut'), rec.get('left')) == (['U1.4'], ['U1.4'], ['U1.5'], {}) and all(joined(out, n) for n in 'ABV') and RB._group_key(new) == (0, 0, 0), (asked, rec, said))
 
 
 if __name__ == '__main__':

@@ -1061,7 +1061,9 @@ walled in: it has nothing left to reach.)
 The balls and pins of the group's own parts on a poured net are asked too
 (`pads_let_out`), where the grade has a ball cut off its pour, by KiCad's fill:
 those the route step's plan has no place for a via of, and had one before the
-lanes. The lanes ring the piece of pour a ball was led to; what way it has left
+lanes. On a board without inner layers they are asked for once more at the end,
+and with them those of every other part (`islands`): there the ground is one pour
+on the lanes' own layer, and no later step joins a capacitor the lanes cut off it. The lanes ring the piece of pour a ball was led to; what way it has left
 is narrow, stands in no plan, and is often the only one of another rail's ball
 beside it too. The route step gave it to whichever came first, and the other
 shipped open. `pour_cut_exchange` joins these pieces alone (its `pads`), by the
@@ -1355,7 +1357,13 @@ alone on its array a group of one:
    in with -- the bus just made clean came back with a net open, and the
    board shipped it. A rung that leaves the board clean ends the ladder,
    and a group with no result at all is not escalated -- that is the
-   step's own result. The board handed on ships as route.py ships its own
+   step's own result. A LAY THAT LEAVES MORE THAN EIGHT nets open, violations and pads walled in
+   (`HOPELESS`) is offered no remedy but a finer size, and a group that leaves more
+   at the last one is GIVEN UP: the board goes on as it came to the group, `given_up`
+   in its summary. Of some 610 lays of 45 boards one left more and came out whole, by a
+   finer size; four boards with 17 to 71 left spent the rest of an hour on them, and
+   their lanes stood locked in the way of every net after them.
+   The board handed on ships as route.py ships its own
    (`shipped_rules`), where a net was routed: its project's floor lowered
    to the copper it carries, and every track and via the step laid below
    the sizes asked for, on whatever net -- a bus's, a ball's fanned out
