@@ -3333,9 +3333,15 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
      lies as far off the grid as the balls do, so an array a few hundredths of a millimetre
      off it closes its whole field. One with no spare at all is left as it is.
 
+   **What stands beneath a shifted array goes along with it** (`autoroute.beneath`), and a
+   small part beside one that it would touch does too (`autoroute.shift_parts`). A designer
+   sets an array's capacitors between its vias, a few hundredths of a millimetre from them;
+   shifted alone, an array with 48 parts beneath it had no room left for a bus at sizes it
+   had had room at.
+
    On a board that routes on 0.05 mm they go onto that grid, by 0.025 mm at most. A part
-   another one stands too near to goes to the line on its other side, and where that is
-   refused too it stays. `--keep-placement`, a locked part and one with copper on its pads
+   another one stands too near to, one that may not move, goes to the line on its other side,
+   and where that is refused too it stays. `--keep-placement`, a locked part and one with copper on its pads
    stay as well; where that is a fine-pitch part or an array off the 0.1 mm grid, the board
    routes on 0.05 mm.
 

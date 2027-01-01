@@ -19,6 +19,8 @@ ball array leave a track some hundredths of a millimetre, so an array that far o
 5. On the grid: pins a nanometre below their line, or a micrometre or two off their pitch, are on it; five more are not.
 6. End to end: every net of the shipped board joined, the part shifted and no other; with --keep-placement some stay open. And where
    another part stands so near that its shift is refused, it goes to the line on its other side. A ball array the same.
+7. What stands beneath a shifted array, in whole or in part, goes along with it, and so does a small part beside it that it would touch; a locked one does not,
+   and the array goes to the line on its other side.
 """
 import contextlib
 import io
@@ -259,6 +261,46 @@ def moved(src, out):
     return {k: v for k, v in d.items() if any(v)}
 
 
+def small(ref, x, y, side, n=1, more=''):
+    """a capacitor REF of two pads, 1 mm apart, with its courtyard"""
+    cu, yard = ('F', 'F.CrtYd') if side == 'F' else ('B', 'B.CrtYd')
+    return (f'  (footprint "t:C" {more} (layer "{cu}.Cu") (at {x} {y})\n    (property "Reference" "{ref}" (at 0 -2 0) (layer "{cu}.SilkS"))\n'
+            f'    (fp_rect (start -0.9 -0.4) (end 0.9 0.4) (stroke (width 0.05) (type solid)) (fill none) (layer "{yard}"))\n'
+            + ''.join(f'    (pad "{i}" smd rect (at {dx} 0) (size 0.4 0.4) (layers "{cu}.Cu" "{cu}.Mask"))\n' for i, dx in ((1, -0.5), (2, 0.5))) + '  )\n')
+
+
+def test_along(tmp):
+    """what goes along with a shifted part"""
+    def given(name, *parts):
+        # (U1's courtyard half a millimetre round its balls; the project holds two that overlap for an error, as KiCad's own do)
+        p, s = os.path.join(tmp, name + '.kicad_pcb'), wired_array().replace('(39 "F.Mask" user)', '(39 "F.Mask" user) (46 "B.CrtYd" user) (47 "F.CrtYd" user)').replace(
+            '(property "Reference" "U1" (at 0 -2 0) (layer "F.SilkS"))', '(property "Reference" "U1" (at 0 -2 0) (layer "F.SilkS"))\n'
+            '    (fp_rect (start -0.5 -0.5) (end 5.3 5.3) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd"))', 1)
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write(s.replace('  (gr_rect ', ''.join(parts) + '  (gr_rect ', 1))
+        with open(p[:-3] + 'pro', 'w', encoding='utf-8') as f:
+            json.dump({'board': {'design_settings': {'rule_severities': {'courtyards_overlap': 'error'}}}}, f)
+        return p
+
+    def shifted(path):
+        """(the plan, {part: its shift} once the parts are, the steps that took)"""
+        a, work = quiet(AP.analyze, path), os.path.join(tmp, 'w_' + os.path.basename(path)[:-10])
+        os.makedirs(work)
+        ch = AP.Chain(path, work, clearance=a['clearance'], baseline=path)
+        plan = AP.plan_steps(a)['steps'][0]['what']
+        quiet(AP.shift_parts, ch, a)
+        return a, plan, moved(path, ch.cur), [s['tag'] for s in ch.steps]
+    one, far = (0.035715, 0.042), (30.0, 20.0)
+    a, plan, got, steps = shifted(given('under', small('C1', 12.0, 12.0, 'B'), small('C2', 9.8, 12.0, 'B'), small('C3', 7.0, 12.0, 'B'), small('C4', *far, 'F'), small('C5', 12.0, 14.0, 'B', more='(locked yes)')))
+    check('7. what stands beneath a shifted array goes along with it, in whole or in part, and nothing else; a locked part stays', got == {'U1': one, 'C1': one, 'C2': one} and steps == ['align'], (got, steps))
+    check('   the plan says with how many', 'U1 by (0.035715, 0.042) mm and with it the 2 part(s)' in plan and a['along'] == {'C1': 'U1', 'C2': 'U1'}, (plan, a['along']))
+    # (U1's courtyard ends at y = 15.358; C6's begins 0.02 mm further down)
+    a, plan, got, steps = shifted(given('beside', small('C6', 12.0, 15.778, 'F'), small('C7', *far, 'F')))
+    check('   a small part beside one that it would touch goes along too, in one call more', got == {'U1': one, 'C6': one} and steps == ['align', 'align_2'], (got, steps))
+    a, plan, got, steps = shifted(given('held_beside', small('C6', 12.0, 15.778, 'F', more='(locked yes)')))
+    check('   ...a locked one does not: the array goes to the line on its other side', got == {'U1': (0.035715, -0.058)} and steps[0] == 'align' and 'align_2' not in steps, (got, steps))
+
+
 def test_run(src, tmp):
     out = os.path.join(tmp, 'routed.kicad_pcb')
     r, end = run(src, out, '--board-rules')
@@ -296,6 +338,7 @@ def main():
         test_array(tmp)
         test_analyze(tmp, one, two)
         test_on_grid()
+        test_along(tmp)
         test_run(one, tmp)
     print(f'{len(FAILS)} failed' if FAILS else 'All checks passed')
     return 1 if FAILS else 0

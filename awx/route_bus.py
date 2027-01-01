@@ -1640,7 +1640,7 @@ def _lay_taught(lay, work, name, env, log, refs=()):
 
 def left_out(sj):
     """What the last look at a group's copper named and could not join (_shut_out): the nets and the supply pads that have no way in the route step's plan, each once"""
-    return sorted({n for q in ('shut_out', 'cut_off', 'parted') for n in (sj.get(q) or {}).get('left') or ()})
+    return sorted({n for q in ('shut_out', 'cut_off', 'parted', 'islands') for n in (sj.get(q) or {}).get('left') or ()})
 
 
 #: So often a group is laid again from another start of its ends where its lanes leave a net or a pad no way (_other_starts)
@@ -4071,10 +4071,21 @@ def _shut_out(board, step_out, step_json, sj, grp, log, sizes):
             ask_ = plan_boxed_start(path, verdict=True, parted=True)
             ask_()
             return ask_.parted()
-        its_ = of(step_out) if len(parse_kicad_pcb_quiet(step_out).board_info.copper_layers or ()) <= 2 else set()
+        its_ = of(step_out) if two else set()
         return its_ - of(board) if its_ else its_
+
+    def islands():
+        """...and last, where there is no inner layer to pour it on, the pads of ANY part on a poured net that the plan has no place for a via of now, nor a way: what the lanes cut off of the ground, and what the nets let out took"""
+        def of(path):
+            ask_ = plan_boxed_start(path, pads=True)
+            ask_()
+            return ask_.pads()
+        its_ = of(step_out) if two else set()
+        return its_ - of(board) if its_ else its_
+    two = len(parse_kicad_pcb_quiet(step_out).board_info.copper_layers or ()) <= 2
     for its, key, fn, what in ((lost, 'shut_out', let_out, 'net(s) that the group\'s copper left no way'), (pads, 'cut_off', pads_let_out, 'supply pad(s) that the group\'s copper left no place for a via'),
-                               (split, 'parted', functools.partial(let_out, whole=True), 'net(s) that the group\'s copper left in pieces with no way between them')):
+                               (split, 'parted', functools.partial(let_out, whole=True), 'net(s) that the group\'s copper left in pieces with no way between them'),
+                               (islands, 'islands', pads_let_out, 'pad(s) of poured nets that the group\'s copper, as it lies now, left no place for a via')):
         its = its() if callable(its) else its
         if not its:
             continue

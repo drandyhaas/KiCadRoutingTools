@@ -681,7 +681,32 @@ def stays(pcb, fp, may_move=True):
         return '--keep-placement holds it'
     if getattr(fp, 'locked', False):
         return 'it is locked'
+    if getattr(fp, 'owns_board_outline', False):
+        return "it carries the board's outline"
     return 'copper already ends on its pads' if _pads_carry_copper(pcb, fp) else None
+
+
+def beneath(pcb, shifts, arrays):
+    """{part: the array} THE PARTS THAT STAND BENEATH one of the ball ARRAYS that SHIFTS moves, on the other side of the board, in whole or in part: they go along with it. A designer
+    sets an array's capacitors between its vias, a few hundredths of a millimetre from them, and a shift of the array alone takes that room: on a board with 48 parts beneath one array the
+    bus step then found no room at sizes it had room at before, and a net stayed open"""
+    out = {}
+    for ref in sorted(set(shifts) & set(arrays)):
+        balls = [p for p in pcb.footprints[ref].pads if p.pad_type != 'np_thru_hole']
+        (x0, x1), (y0, y1) = ((min(v), max(v)) for v in ([p.global_x for p in balls], [p.global_y for p in balls]))
+        for q, fp in pcb.footprints.items():
+            if q not in shifts and q not in out and fp.layer != pcb.footprints[ref].layer and any(x0 <= p.global_x <= x1 and y0 <= p.global_y <= y1 for p in fp.pads) \
+                    and not stays(pcb, fp):
+                out[q] = ref
+    return out
+
+
+def moved_in_words(moves, along=None):
+    """MOVES {part: [dx, dy, ..]} in words, each part with how many of those ALONG {part: the one it goes with} go with it"""
+    along = along or {}
+    n = collections.Counter(along[q] for q in moves if q in along)
+    return [f'{ref} by ({dx:g}, {dy:g}) mm' + (f" and with it the {n[ref]} part(s) beneath it or beside it" if n[ref] else '')
+            for ref, (dx, dy, *_r) in sorted(moves.items()) if ref not in along]
 
 
 def lattice_plan(pcb, fine_parts, grid, may_move=True, ways=()):
@@ -1913,6 +1938,8 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     if moves is not None and held:
         moves, fine_why = None, '; '.join(f"the channels of {ref} are off the {GRID_COARSE:g} mm grid and {why}" for ref, why in held.items())
     shifts = {**more, **moves} if moves is not None else room_moves(pcb, arrays, ways, GRID_FINE, may)[0]
+    along = beneath(pcb, shifts, {ref for ref, t, _p in parts if t == 'bga'})
+    shifts = {**shifts, **{q: list(shifts[ref]) for q, ref in along.items()}}
 
     def posed(mv):
         """MV ({ref: [dx, dy]}) with each part's pose: {ref: [dx, dy, x, y, rot]}"""
@@ -2043,7 +2070,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 # their pins on it ({ref: [dx, dy, x, y, rot]}), and why a
                 # board routes on the fine grid from the start
                 lattice_parts=lattice_parts,
-                moves=posed(shifts),
+                moves=posed(shifts), along=along,
                 fine_why=fine_why,
                 congested=congested, n_nets=n_nets, pair_nets=pairs, lines=lines,
                 globs=globs,
@@ -2989,8 +3016,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
                      'optional': optional})
     pours = ', '.join(f'{n} on {l}' for n, l in a['planes'])
     if a.get('moves') and not finish:
-        row('align', 'pose', 'nudge ' + ', '.join(
-                f'{ref} by ({dx:g}, {dy:g}) mm' for ref, (dx, dy, *_r) in sorted(a['moves'].items())),
+        row('align', 'pose', 'nudge ' + ', '.join(moved_in_words(a['moves'], a.get('along'))),
             f"its pins, or the channels between the vias of its balls, then have a line of the {a['grid']:g} mm grid the board routes on")
     if finish:
         row('input', 'grade', 'grade the input board',
@@ -3781,6 +3807,69 @@ def pairs_routed(board):
     return [pr for pr in find_differential_pairs(pcb) if held >= set(pr)]
 
 
+ALONG_LAPS = 3      # how often the small parts that a shifted one would touch are added to those that go along with it (shift_parts)
+
+
+def shift_parts(ch, a):
+    """THE PARTS OF A['moves'] SHIFTED onto their lines of the grid, before anything is laid, all at once, each with what goes along with it: what stands beneath it
+    (A['along'], `beneath`), and the small parts beside it whose courtyards it would touch there, which stand as near as the board has them. Where that is refused all the same
+    (a locked neighbour, the edge, a pad too near), the others at once and each that is in the way of something by itself, to the line on its other side where it has to. A['moves']
+    and A['along'] are then those that went, and the board routes on the fine grid where a part that needs the coarse one's lines stayed"""
+    from kicad_parser import parse_kicad_pcb
+    g, along, stay = a['grid'], a.get('along') or {}, []
+    shift = {ref: tuple(m[:2]) for ref, m in a['moves'].items() if ref not in along}
+    goes = {ref: {q: list(a['moves'][q][2:]) for q in a['moves'] if along.get(q, q) == ref} for ref in shift}          # {part: {who goes: its pose}}
+
+    def align(by, tag, parent=None):
+        """(the board with the parts of BY {part: its shift} moved, None where that is refused, the pairs of parts that would touch then and do not now)"""
+        ops = []
+        for q, (dx, dy, x, y) in sorted((q, (*by[ref], *pose[:2])) for ref in by for q, pose in goes[ref].items()):
+            ops += ['set', q, f'{x + dx:.6f}', f'{y + dy:.6f}']
+        out, did, _ = ch.run('pose', ['{IN}', '{OUT}', *ops, '--allow-routed'], tag, parent=parent)
+        if out:
+            ch.accept(out)
+        was, now = ({tuple(p) for p in (did or {}).get(f'courtyard_error_pairs_{k}') or ()} for k in ('before', 'after'))
+        return out, now - was
+    out, touch = align(shift, 'align')
+    for lap in range(ALONG_LAPS):
+        if out or not touch:
+            break
+        with contextlib.redirect_stdout(io.StringIO()):
+            parts = parse_kicad_pcb(ch.cur)
+        of = {q: ref for ref in goes for q in goes[ref]}
+        more = {q: of[p] for pair in sorted(touch) for p, q in (pair, pair[::-1]) if p in of and q not in of and q in parts.footprints and not stays(parts, parts.footprints[q])}
+        if not more:
+            break
+        for q, ref in more.items():
+            goes[ref][q] = [parts.footprints[q].x, parts.footprints[q].y, parts.footprints[q].rotation]
+        out, touch = align(shift, f'align_{lap + 2}', 'align')
+    went = dict(shift) if out else {}
+    if not out:
+        of = {q: ref for ref in goes for q in goes[ref]}
+        bad = {of[q] for pair in touch for q in pair if q in of} or set(shift)
+        rest = {ref: d for ref, d in shift.items() if ref not in bad}
+        if rest and align(rest, 'align_rest', 'align')[0]:
+            went = rest
+        for ref in sorted(set(shift) - set(went)):
+            dx, dy = shift[ref]
+            sides = sorted(((x, y) for x in {dx, dx - math.copysign(g, dx) if dx else 0.0}
+                            for y in {dy, dy - math.copysign(g, dy) if dy else 0.0}), key=lambda d: math.hypot(*d))
+            d = next((d for d in sides if align({ref: d}, f'align_{ref}', 'align')[0]), None)
+            if d is None:
+                stay.append(ref)
+            else:
+                went[ref] = (round(d[0], 6), round(d[1], 6))
+    a['moves'] = {q: [*went[ref], *pose] for ref in went for q, pose in goes[ref].items()}
+    a['along'] = {q: ref for ref in went for q in goes[ref] if q != ref}
+    fine = [ref for ref in stay if ref in a['lattice_parts'] or ref in {r for r, t, _p in a['parts'] or () if t == 'bga'}]
+    if fine and a['grid'] == GRID_COARSE:
+        a['grid'], a['lattice_parts'] = GRID_FINE, []
+    ch.decide('align', bool(went), '; '.join([f'moved {q}' for q in moved_in_words(a['moves'], a['along'])]
+                                             + [f'{ref} stays: no line of the {g:g} mm grid beside it clears its neighbours' for ref in stay])
+              + (f": their pins, or the channels between the vias of their balls, have a line of the {g:g} mm grid" if went else '')
+              + (f"; the board fans out and routes on {GRID_FINE:g} mm" if fine and g == GRID_COARSE else ''), board=ch.cur)
+
+
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False, given=None, row=None, stands=None, buses=None):
     """The chain on BOARD. GIVEN, with FINISH: the board the chain before this one started from. ROW: it is a second chain, for the bus step's sake
     (WithTheBuses), and its steps stand under that row; without a kept bus step it would be the first one over again, and ends there. STANDS: what is at the
@@ -3797,35 +3886,8 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
 
     # 1b. the parts that want one onto a line of the grid, each by itself
     # (analyze's moves), before anything is laid
-    def align(moves, tag, parent=None):
-        ops = []
-        for ref, (dx, dy, x, y, _rot) in sorted(moves.items()):
-            ops += ['set', ref, f'{x + dx:.6f}', f'{y + dy:.6f}']
-        out, _, _ = ch.run('pose', ['{IN}', '{OUT}', *ops, '--allow-routed'], tag, parent=parent)
-        if out:
-            ch.accept(out)
-        return out
     if a.get('moves'):
-        g, went, stay = a['grid'], dict(a['moves']), []
-        if not align(went, 'align'):
-            # (one of them is refused, too near a neighbour there: each by itself, and that one to the line on its other side)
-            for ref, (dx, dy, *pose) in sorted(a['moves'].items()):
-                sides = sorted(((x, y) for x in {dx, dx - math.copysign(g, dx) if dx else 0.0}
-                                for y in {dy, dy - math.copysign(g, dy) if dy else 0.0}), key=lambda d: math.hypot(*d))
-                d = next((d for d in sides if align({ref: [*d, *pose]}, f'align_{ref}', parent='align')), None)
-                if d is None:
-                    stay.append(ref)
-                    del went[ref]
-                else:
-                    went[ref] = [round(d[0], 6), round(d[1], 6), *pose]
-            a['moves'] = went
-        fine = [ref for ref in stay if ref in a['lattice_parts'] or a['parts'] and ref in {r for r, t, _p in a['parts'] if t == 'bga'}]
-        if fine and a['grid'] == GRID_COARSE:
-            a['grid'], a['lattice_parts'] = GRID_FINE, []
-        ch.decide('align', bool(went), '; '.join([f'moved {ref} by ({dx:g}, {dy:g}) mm' for ref, (dx, dy, *_r) in sorted(went.items())]
-                                                 + [f'{ref} stays: no line of the {g:g} mm grid beside it clears its neighbours' for ref in stay])
-                  + (f": their pins, or the channels between the vias of their balls, have a line of the {g:g} mm grid" if went else '')
-                  + (f"; the board fans out and routes on {GRID_FINE:g} mm" if fine and g == GRID_COARSE else ''), board=ch.cur)
+        shift_parts(ch, a)
 
     # 2. planes, first
     if a['planes']:
