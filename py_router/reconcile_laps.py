@@ -1,11 +1,10 @@
 """The board route.py's final reconciliation hands on: the best of the board
-before its laps and the board after each of them.
+before its laps and the board after each of them: its one lap over the open
+nets, and the lap for a pair's two legs where one was left open.
 
 A lap retries the open nets with the right to pull out nets that were whole,
-and a net it leaves open is the next lap's to retry. So a lap that leaves the
-board worse may lead to a better one and never ends the laps; but the last lap
-need not leave the best board, and what the last lap left used to ship. Every
-board is kept and graded here (`LapBoard`), and the best goes on
+so it may leave the board worse, and what the last lap left used to ship.
+Every board is kept and graded here (`LapBoard`), and the best goes on
 (`hand_on_best`), with the run's records as they stood when it was reached.
 
 Best, in the order the project grades a routed board in: the fewest open nets,

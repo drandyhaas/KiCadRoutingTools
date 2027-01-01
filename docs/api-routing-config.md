@@ -422,7 +422,7 @@ bare-ball escape, whose fanout-rescue rung asks the same; a pad no clear site
 reaches stays open, as the A* would leave it. Islands that hold a routed terminal stay crossable, so
 ordinary routing over a full-board pour is unchanged. Geometry: the exact KiCad
 fill (the GUI's live board, else a refill of the source file, memoised with the
-fragility field), else the zone outlines. Nested sub-runs (reconciliation laps,
+fragility field), else the zone outlines. Nested sub-runs (the reconciliation lap,
 finalize repairs) inherit the outer run's list through the internal
 `pour_barriers` kwarg. `KICAD_POUR_GUARD=0` turns the guard off. The account is
 in `JSON_SUMMARY.pour_guard`:

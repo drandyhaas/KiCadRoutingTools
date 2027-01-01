@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """The final reconciliation hands on its best board, not its last lap's.
 
-A lap retries the open nets with the right to pull out whole ones, and leaves
-some of those open for the next lap. Nothing compared the board after a lap
-with the board before it, so what the last lap left shipped, up to 24 nets
-worse than the board the laps began with.
+The lap retries the open nets with the right to pull out whole ones, and
+leaves some of those open. Nothing compared the board after a lap with the
+board before it, so what the last lap left shipped, up to 24 nets worse than
+the board the laps began with.
 
 Checks:
   1. batch_route on a small board, CLI and GUI: the main pass routes two nets
-     and leaves two boxed-in ones open. The laps are scripted stand-ins: lap 1
-     connects one of the two, lap 2 takes both routed nets out. The board of
-     lap 1 ships, with the run's records as they stood after lap 1: the
-     clearance floor, the project beside the board, the notes for it, and
-     summaries that agree between the log and --json-out. Where the last lap
-     is the best its board ships, and where every lap is worse the board from
-     before them does.
+     and leaves two boxed-in ones open. The one lap is a scripted stand-in.
+     Where it takes both routed nets out, or dies, the board from before it
+     ships, with the run's records as they stood then: the clearance floor,
+     the project beside the board, the notes for it, and summaries that agree
+     between the log and --json-out. Where it connects one of the two, its
+     own board ships.
   2. LapBoard.restore puts back what a lap changed in place on the shared
      model: a via moved, a part moved with its queued move, a result's lists.
   3. hand_on_best: the order of the boards, the latest of equals, a board
@@ -190,28 +189,28 @@ def run(gui, script):
 
 def t_run():
     for front, gui in (('CLI', False), ('GUI', True)):
-        print(f'1. {front}: the best lap ships')
-        r = run(gui, [('T1', ()), (None, ('A', 'B'))])
-        # (vacuity: both laps ran)
-        check('the two scripted laps ran', r.laps == 2
+        print(f'1. {front}: the better board ships')
+        r = run(gui, [(None, ('A', 'B'))])
+        # (vacuity: the lap ran, and there is one)
+        check('the scripted lap ran, once', r.laps == 1
               and 'pass failed' not in r.log, r.log[-1500:])
-        check('the board of lap 1 ships: T2 alone is open', r.open == ['T2'],
-              str(r.open))
-        check('... and the run says so', r.failed == 1
-              and 'hands on the board of lap 1' in r.log, str(r.failed))
-        check('the clearance floor and the notes are lap 1\'s',
-              abs(r.floor - 0.13) < 1e-9 and r.notes == ['lap1'],
+        check('a worse lap: the board from before it ships, T1 and T2 open',
+              r.open == ['T1', 'T2'], str(r.open))
+        check('... and the run says so', r.failed == 2
+              and 'from before its laps' in r.log, str(r.failed))
+        check('the clearance floor and the notes are the run\'s own',
+              (r.floor or 0.15) > 0.131 and r.notes == [],
               f'{r.floor} {r.notes}')
         if not gui:
-            check('... and so is the project beside the board', r.project == 1,
+            check('... and so is the project beside the board', r.project == 0,
                   str(r.project))
         d = r.doc
-        check('the summary names T2 and no net of the lap put back',
-              d['failed_single'] + d['open_single'] == ['T2']
+        check('the summary names T1 and T2 and no net of the lap put back',
+              sorted(d['failed_single'] + d['open_single']) == ['T1', 'T2']
               and not d.get('terminal_restores') and 'put_back' not in d,
               str({k: d.get(k) for k in ('failed_single', 'open_single',
                                          'terminal_restores')}))
-        check('... its work still counted', d['total_iterations'] >= 2000,
+        check('... its work still counted', d['total_iterations'] >= 1000,
               str(d['total_iterations']))
         m = route_summary.merge_route_summaries(r.log)
         keys = ('failed_single', 'open_single', 'failed_multipoint', 'failed',
@@ -221,21 +220,17 @@ def t_run():
               str([(k, m.get(k), d.get(k)) for k in keys
                    if m.get(k) != d.get(k)]))
 
-        r = run(gui, [(None, ('A',))])
-        check('every lap worse: the board from before them ships',
-              r.laps == 1 and r.open == ['T1', 'T2']
-              and 'from before its laps' in r.log and r.notes == []
-              and (r.floor or 0.15) > 0.131, f'{r.open} {r.notes} {r.floor}')
+        r = run(gui, [('dies', ('A',))])
+        check('a lap that dies leaves the board before it',
+              'pass failed' in r.log and r.open == ['T1', 'T2'], str(r.open))
 
-        r = run(gui, [('T1', ()), ('dies', ('A',))])
-        check('a lap that dies leaves the best board before it',
-              'pass failed' in r.log and r.open == ['T2'], str(r.open))
-
-        r = run(gui, [('T1', ('A', 'B')), ('A', ())])
-        check('a worse lap does not end the laps, and the last board ships '
-              'when it is the best', r.laps == 2 and r.open == ['B', 'T2']
-              and '(the last)' in r.log and 'JSON_LAPS_PUT_BACK' not in r.log
-              and r.notes == ['lap1', 'lap2'], f'{r.laps} {r.open}')
+        r = run(gui, [('T1', ())])
+        check('a better lap: its board ships, with the floor, the notes and '
+              'the project it left', r.laps == 1 and r.open == ['T2']
+              and r.failed == 1 and '(the last)' in r.log
+              and 'JSON_LAPS_PUT_BACK' not in r.log and r.notes == ['lap1']
+              and abs(r.floor - 0.13) < 1e-9 and (gui or r.project == 1),
+              f'{r.laps} {r.open} {r.notes} {r.floor} {r.project}')
 
 
 # --------------------------------------------------------- 2. what is put back

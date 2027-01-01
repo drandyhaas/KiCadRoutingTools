@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two messages that named a route of THIS run wrongly.
+"""A message that named a route of THIS run wrongly.
 
   python3 tests/test_blocker_messages_name_run_routes.py
 
@@ -8,11 +8,8 @@
    the step's input copper (rip_up_reroute.mark_input_copper) is pre-existing, and a route of this run is named
    apart, with the reason its in-run ladders may not rip it ("X (planned)"). A run that marked no input copper
    reads as before.
-2. The finer-grid rung (#1763) and the #572 lap authority printed "rip authority over X" for a blocker the run's
-   plan routed, which no lap rips (plan_together.KEPT is dropped from every lap's rippable set). The clause they
-   share (finer_grid_rung.authority_words) names such a blocker apart.
 
-Fails on a tree without the split (1) or the clause (2).
+Fails on a tree without the split.
 """
 import contextlib
 import io
@@ -76,24 +73,8 @@ def static_checks():
           f"tracks {st['tracks']}, run {st.get('run_tracks')}")
 
 
-def authority_checks():
-    try:
-        from finer_grid_rung import authority_words
-    except ImportError as e:
-        check("2. a lap's authority clause names a plan-routed blocker apart", False, str(e))
-        return
-    w = authority_words(['A', 'K', 'B'], {'K'})
-    check("2a. a lap's authority clause grants only what a lap may rip and names a plan-routed blocker apart",
-          w == " with rip authority over A, B (none over K: routed by the run's plan, which no lap rips)", w)
-    w = authority_words(['K'], {'K'})
-    check('2b. no authority is claimed when every blocker was routed by the plan',
-          'with rip authority' not in w and 'none over K' in w, w)
-    check('2c. nothing is printed for no blockers', authority_words([], {'K'}) == '')
-
-
 def main():
     static_checks()
-    authority_checks()
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

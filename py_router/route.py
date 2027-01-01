@@ -1226,7 +1226,6 @@ def _pair_unit_lap(output_file, rk, filter_names):
 
     closed = 0
     saved_tlo = getattr(batch_route, '_targets_left_open', None)
-    saved_vic = getattr(batch_route, '_victims_left_open', None)
     for x, y in pairs:
         # The legs are stripped whole, so they pass the same guard as the
         # crossers: a protected, locked or held net (#521, #1279), a net the
@@ -1313,7 +1312,6 @@ def _pair_unit_lap(output_file, rk, filter_names):
             except OSError:
                 pass
     batch_route._targets_left_open = saved_tlo
-    batch_route._victims_left_open = saved_vic
     return closed
 
 
@@ -4067,13 +4065,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                'oracle_links'):
         _reconcile_kwargs.pop(_k, None)
     _shipped = _Shipped(output_file)
-    # #572 lap-authority channel: cleared at ENTRY so an early return can
-    # never leave a previous invocation's hints for the caller to harvest.
-    batch_route._forced_link_hints = {}
+    # (Both cleared at ENTRY, so that an early return can never leave a previous
+    # invocation's for the caller)
     batch_route._forced_link_landed = []
-    # #1554 lap-victim channel, cleared at ENTRY for the same reason.
-    batch_route._victims_left_open = []
-    # #1763 open-target channel, cleared at ENTRY for the same reason.
     batch_route._targets_left_open = {}
     # Per-run reset of the failure-hint rationale latch: each run reprints the
     # full explanations once, rather than inheriting "already said that" from a
@@ -10445,13 +10439,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # told not to touch it (ottercast: 52 dogbone stubs became a
             # 757-segment GND web). Explicit --rip-existing-nets from the
             # operator is honored as given; only the escalation filters.
-            def _plan_kept103():
-                # A net this run's plan routed is no rip candidate of a lap
-                # (plan_together.KEPT, dropped from existing_rippable): a
-                # grant naming it is never used, so no message claims it.
-                return (sys.modules['plan_together'].KEPT
-                        if 'plan_together' in sys.modules else set())
-
             def _filter_rip_hints103(_names):
                 # GUARD-based, not scope-based (2026-08-06): the old filter
                 # dropped every blocker outside --nets, which killed legit
@@ -10464,8 +10451,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 # cap so the sub-run's first-class reroute of the ripped
                 # blocker is near-certain. Protected/locked names are
                 # dropped later by the sub-run's own filter_rippable_names.
-                # (Shared by the initial #103 escalation and the #572
-                # lap-authority harvest below.)
                 # #1757: the nets this step's --nets NEGATES are read from
                 # the run's hands-off set (#1621, stashed from the RAW
                 # patterns -- `net_names` is already expanded, so a '!'
@@ -10512,57 +10497,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 return _keep103
 
             _hinted = _filter_rip_hints103(_hinted)
-
-            def _harvest_lap_authority572():
-                """#572 lap authority: forced-link failures INSIDE the
-                sub-run hint pre-existing blockers the outer history can
-                never name (custody plane nets never enter the outer SE
-                loop, so the #103 escalation above has no hint source for
-                them -- measured on eis/ddr5: the exact link fails against
-                a pre-existing signal wall with the authority hint printed,
-                and dies unheard). The sub-run exports those hints via the
-                in-process channel; guard-filter them identically and grant
-                --rip-existing-nets for ONE more lap. Returns True when new
-                authority was granted (the lap loop re-laps on it).
-
-                Also prunes links of LANDED nets from the next lap's
-                oracle_links: a welded net must neither re-bypass the
-                model-credit skip nor re-route (duplicate) its strap."""
-                _landed = set(getattr(batch_route, '_forced_link_landed',
-                                      None) or [])
-                if _landed and _rk.get('oracle_links'):
-                    _kept572 = [l for l in _rk['oracle_links']
-                                if l and l[0] not in _landed]
-                    if len(_kept572) != len(_rk['oracle_links']):
-                        _rk['oracle_links'] = _kept572
-                _flh = dict(getattr(batch_route, '_forced_link_hints',
-                                    None) or {})
-                # #651's kill switch has to cover THIS self-grant too (audit
-                # finding): KICAD_RECONCILE_RIP_ESCALATION=0 was honoured for
-                # the #103 hint list but not here, so a run with the
-                # escalation "disabled" could still grant itself rip
-                # authority for one more lap. Given what motivated the
-                # switch -- the RAM-bus massacre, 3 failures in and 13
-                # zero-copper ships out -- a half-open kill switch is worse
-                # than none, because it reads as off.
-                if not _esc_on:
-                    return False
-                if not _flh or '*' in (_rk.get('rip_existing_nets') or []):
-                    return False
-                _have = set(_rk.get('rip_existing_nets') or [])
-                _fresh = [n for names in _flh.values() for n in names
-                          if n not in _have]
-                _fresh = _filter_rip_hints103(
-                    list(dict.fromkeys(_fresh)))[:_RIP_ESCALATION_CAP]
-                if not _fresh:
-                    return False
-                _rk['rip_existing_nets'] = list(dict.fromkeys(
-                    list(_have) + _fresh))
-                from finer_grid_rung import authority_words as _aw572
-                print(f"  Reconciliation lap authority (#572): forced-link "
-                      f"blockers{_aw572(_fresh, _plan_kept103())} -- one "
-                      f"more lap")
-                return True
 
             if not _esc_on and _hinted:
                 print(f"  Reconciliation rip-escalation DISABLED "
@@ -10615,111 +10549,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     _rk['power_nets_widths'] = _pw5
             _preserve_widths5(_rec_ids)
 
-            def _enrol_lap_victims1554():
-                """#1554: a lap rips pre-existing nets with full authority,
-                and a victim it leaves open has no later pass to retry it --
-                the lap IS the reconciliation its outcome line promises. Enrol
-                the lap's open victims as targets of the next lap, which
-                routes them with the same authority on the updated board.
-                Returns True when a victim was enrolled (worth one more
-                lap); the lap cap still bounds the loop."""
-                _new = [n for n in (getattr(batch_route, '_victims_left_open',
-                                            None) or [])
-                        if n not in _rec_names]
-                if not _new:
-                    return False
-                _rec_names.extend(_new)
-                print(f"  Reconciliation lap left {len(_new)} rip victim(s) "
-                      f"open ({', '.join(_new)}) -- enrolling them for one "
-                      f"more lap (#1554)")
-                _preserve_widths5({nid for nid, net in pcb_data.nets.items()
-                                   if net.name in set(_new)})
-                return True
-
-            # #1763 finer-grid rung: after the ordinary laps, the targets
-            # still open on the static box-in verdict get ONE more lap at
-            # half the run's grid, with rip authority over the blockers the
-            # last lap named for them (guard-filtered like #103), under a
-            # whole-board cell budget. One SHARED state for both legs below,
-            # so the CLI and the GUI run the same rung.
-            import finer_grid_rung as _fgr1763
-            _rung1763 = {'active': False, 'laps': 0,
-                         'grid': _rk.get('grid_step', config.grid_step)}
-            _lap_names = _rec_names
-            _outer_boxed1763 = set()
-            for _nid in _rec_ids:
-                for _ev in (state.net_history.get(_nid) or []):
-                    if (_ev.get('event') == 'boxed_in_static'
-                            and (_ev.get('details') or {}).get('verdict')
-                            == 'boxed_in_static'):
-                        _outer_boxed1763.add(pcb_data.nets[_nid].name)
-
-            def _start_rung1763():
-                """Arm the rung for one more lap. Returns the names it
-                routes, or False when it does not run."""
-                if _rung1763['active']:
-                    return False
-                _tlo = dict(getattr(batch_route, '_targets_left_open',
-                                    None) or {})
-                _names, _fine, _cells, _why = _fgr1763.plan(
-                    _tlo, _outer_boxed1763, _rung1763['grid'],
-                    getattr(pcb_data.board_info, 'board_bounds', None),
-                    len(config.layers or []) or 2)
-                if _why:
-                    print(f"  Finer-grid rung (#1763) skipped: {_why}")
-                if not _names:
-                    return False
-                _blk = _fgr1763.rung_blockers(_tlo, _names)
-                if _blk and _esc_on and '*' not in (
-                        _rk.get('rip_existing_nets') or []):
-                    _have = list(_rk.get('rip_existing_nets') or [])
-                    _fresh = [b for b in _filter_rip_hints103(_blk)
-                              if b not in _have][:_RIP_ESCALATION_CAP]
-                    if _fresh:
-                        _rk['rip_existing_nets'] = list(dict.fromkeys(
-                            _have + _fresh))
-                else:
-                    _fresh = []
-                _rk['grid_step'] = _fine
-                _rung1763['active'] = True
-                print(f"  Finer-grid rung (#1763): {len(_names)} net(s) still "
-                      f"boxed in at grid {_rung1763['grid']:g} -- one more "
-                      f"lap at grid {_fine:g} ({_cells / 1e6:.1f}M cells)"
-                      + _fgr1763.authority_words(_fresh, _plan_kept103())
-                      + f": {', '.join(_names)}")
-                return _names
-
-            def _next_lap1763(_lrok, _lrfail, _lap):
-                """The lap loop's continue decision. Returns the names the
-                next lap routes, or None to stop."""
-                _granted = bool(_lrfail) and _harvest_lap_authority572()
-                if _rung1763['active']:
-                    # The rung's own follow-on: one more half-grid lap when
-                    # its rips left victims open (#1554 rule) or a fresh
-                    # forced-link authority opened (#572 rule).
-                    _rung1763['laps'] += 1
-                    if _rung1763['laps'] >= 2:
-                        return None
-                    _vic = _enrol_lap_victims1554()
-                    if not (_vic or (_lrfail and _granted)):
-                        return None
-                    _tlo = dict(getattr(batch_route, '_targets_left_open',
-                                        None) or {})
-                    return list(dict.fromkeys(list(_tlo) + list(
-                        getattr(batch_route, '_victims_left_open', None)
-                        or [])))
-                _vic = _lap < 2 and _enrol_lap_victims1554()
-                _more = bool((_lrfail and (_lrok or _granted)) or _vic)
-                if _more:
-                    print(f"  Reconciliation progress-loop: lap "
-                          f"{_lap + 1} recovered {_lrok} with "
-                          f"{_lrfail} still failed -- one more lap on "
-                          f"the updated board")
-                if _more and _lap < 2:
-                    return _rec_names
-                _rn = _start_rung1763() if _lrfail else False
-                return _rn or None
-
             def _keep_lap():
                 """Keep the board as it stands (reconcile_laps.LapBoard),
                 with what this run says of it: the nets recovered by then, the
@@ -10745,96 +10574,82 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _rok = 0
             _keep_lap()
             if return_results:
-                # Bounded PROGRESS-LOOP -- GUI leg (2026-08-06): SAME laps
-                # as the CLI branch below, entirely in-memory (no temp
-                # board files): each lap re-snaps pcb_data to the nm grid
-                # (the eth_tap parity fix) so a lap sees the bit-identical
-                # board the CLI lap re-parses, then merges its own _rdata
-                # through the standard channels. Identical loop condition
-                # and cap => identical copper on both fronts.
-                _rfail = 0
-                _rt = 0.0
-                for _lap10 in range(5):
-                    # GUI-parity reconciliation (gap-closure): re-invoke against
-                    # the SAME in-memory board (the copper this run just
-                    # committed lives in pcb_data, not in any file) and merge
-                    # the sub-run's results into ours. An inner strip that
-                    # targets copper THIS run emitted must instead drop it from
-                    # our write-lists (the GUI applier REMOVES FIRST and adds
-                    # after -- swig_gui runs the remove channels before the add
-                    # loop -- so a strip of a not-yet-added segment would no-op
-                    # against the live board and the deleted copper would ship).
-                    #
-                    # SNAP FIRST. The CLI branch below reconciles against the
-                    # WRITTEN file, whose coordinates are 100% on KiCad's integer-nm
-                    # grid because the writer quantises on the way out. The router
-                    # works in float mm, so this in-memory board is NOT: ~20% of its
-                    # coordinates sit up to 0.49 nm off-grid (eth_tap step 11:
-                    # 2813/13692). Reconciling against an un-snapped board means the
-                    # two fronts retry against DIFFERENT boards, so `return_results`
-                    # -- which should only decide whether results are RETURNED --
-                    # changed what got ROUTED: 3423 (CLI) vs 3428 (GUI) segments on
-                    # identical input and identical kwargs. Snapping here makes this
-                    # board bit-identical to the file the CLI would have re-parsed.
-                    # Geometrically a no-op (max deviation 0.4878 nm < the 0.5 nm
-                    # rounding threshold, so every value lands on the same integer
-                    # nm the writer emits).
-                    from kicad_parser import snap_pcb_data_to_iu_grid
-                    _snapped = snap_pcb_data_to_iu_grid(pcb_data)
-                    if _snapped:
-                        print(f"  Reconciliation: snapped {_snapped} in-memory "
-                              f"coordinate(s) onto the nm grid (CLI-file parity).")
-                    _rk.update(return_results=True, pcb_data=pcb_data)
-                    _lrok, _lrfail, _lrt, _rdata = batch_route(
-                        input_file, "", _lap_names, **_rk)
-                    _rok += _lrok
-                    _rfail = _lrfail
-                    _rt += _lrt
-                    results_data.setdefault('results', []).extend(
-                        _rdata.get('results', []))
-                    # #484 H2: pad_swaps / single_ended_target_swap_info were
-                    # silently dropped -- a target/polarity swap performed by the
-                    # reconciliation sub-run then never reached the GUI applier,
-                    # and the reconciled net's stub pointed at the OLD net.
-                    for _key in ('all_swap_vias', 'all_swap_segments',
-                                 'all_segment_modifications', 'pad_swaps',
-                                 'single_ended_target_swap_info',
-                                 'exclusion_zone_lines', 'boundary_debug_labels'):
-                        if _rdata.get(_key):
-                            results_data.setdefault(_key, []).extend(_rdata[_key])
-                    # (after both, so that what the lap laid and took off itself goes too; #484 H2: vias as segments)
-                    _given_s, _given_v = _withdraw_own_copper(
-                        results_data, _rdata.get('segments_to_remove') or [],
-                        _rdata.get('vias_to_remove') or [])
-                    results_data.setdefault('segments_to_remove', []).extend(_given_s)
-                    if _given_v:
-                        results_data.setdefault('vias_to_remove', []).extend(_given_v)
-                    # SNAP AGAIN. The sub-run above routed in float mm too, so the
-                    # copper it just merged is back off-grid (8 coordinates on
-                    # eth_tap step 11) even though we snapped before invoking it.
-                    # The CLI's equivalent copper goes through the writer and lands
-                    # grid-exact, so without this the fork reopens on exactly the
-                    # nets the reconcile pass touched. Snap pcb_data AND the
-                    # results the GUI applier will read -- they are usually the
-                    # same Segment objects, but not contractually.
-                    snap_pcb_data_to_iu_grid(pcb_data)
-                    for _r in results_data.get('results', []):
-                        _rsnap = type('_P', (), {})()
-                        _rsnap.segments = _r.get('new_segments') or []
-                        _rsnap.vias = _r.get('new_vias') or []
-                        snap_pcb_data_to_iu_grid(_rsnap)
-                    # #666 sequence point 3: the cap moves this lap's sub-run
-                    # queued on the shared board. The CLI's lap is a file-mode
-                    # sub-run that applies its own at its write, before the
-                    # next lap re-parses; here the next lap routes on this
-                    # model, so apply them now.
-                    _cap_moves_in_run666('reconciliation lap')
-                    _keep_lap()
-                    # #572 lap authority, #1554 lap victims and the #1763
-                    # finer-grid rung: the same decision as the CLI leg.
-                    _lap_names = _next_lap1763(_lrok, _lrfail, _lap10)
-                    if not _lap_names:
-                        break
+                # The SAME lap as the CLI branch below, entirely in-memory (no
+                # temp board files): pcb_data is snapped to the nm grid first
+                # (the eth_tap parity fix), so that it sees the bit-identical
+                # board the CLI's re-parses, and the lap's own _rdata is merged
+                # through the standard channels => identical copper on both
+                # fronts.
+                # GUI-parity reconciliation (gap-closure): re-invoke against
+                # the SAME in-memory board (the copper this run just
+                # committed lives in pcb_data, not in any file) and merge
+                # the sub-run's results into ours. An inner strip that
+                # targets copper THIS run emitted must instead drop it from
+                # our write-lists (the GUI applier REMOVES FIRST and adds
+                # after -- swig_gui runs the remove channels before the add
+                # loop -- so a strip of a not-yet-added segment would no-op
+                # against the live board and the deleted copper would ship).
+                #
+                # SNAP FIRST. The CLI branch below reconciles against the
+                # WRITTEN file, whose coordinates are 100% on KiCad's integer-nm
+                # grid because the writer quantises on the way out. The router
+                # works in float mm, so this in-memory board is NOT: ~20% of its
+                # coordinates sit up to 0.49 nm off-grid (eth_tap step 11:
+                # 2813/13692). Reconciling against an un-snapped board means the
+                # two fronts retry against DIFFERENT boards, so `return_results`
+                # -- which should only decide whether results are RETURNED --
+                # changed what got ROUTED: 3423 (CLI) vs 3428 (GUI) segments on
+                # identical input and identical kwargs. Snapping here makes this
+                # board bit-identical to the file the CLI would have re-parsed.
+                # Geometrically a no-op (max deviation 0.4878 nm < the 0.5 nm
+                # rounding threshold, so every value lands on the same integer
+                # nm the writer emits).
+                from kicad_parser import snap_pcb_data_to_iu_grid
+                _snapped = snap_pcb_data_to_iu_grid(pcb_data)
+                if _snapped:
+                    print(f"  Reconciliation: snapped {_snapped} in-memory "
+                          f"coordinate(s) onto the nm grid (CLI-file parity).")
+                _rk.update(return_results=True, pcb_data=pcb_data)
+                _rok, _rfail, _rt, _rdata = batch_route(
+                    input_file, "", _rec_names, **_rk)
+                results_data.setdefault('results', []).extend(
+                    _rdata.get('results', []))
+                # #484 H2: pad_swaps / single_ended_target_swap_info were
+                # silently dropped -- a target/polarity swap performed by the
+                # reconciliation sub-run then never reached the GUI applier,
+                # and the reconciled net's stub pointed at the OLD net.
+                for _key in ('all_swap_vias', 'all_swap_segments',
+                             'all_segment_modifications', 'pad_swaps',
+                             'single_ended_target_swap_info',
+                             'exclusion_zone_lines', 'boundary_debug_labels'):
+                    if _rdata.get(_key):
+                        results_data.setdefault(_key, []).extend(_rdata[_key])
+                # (after both, so that what the lap laid and took off itself goes too; #484 H2: vias as segments)
+                _given_s, _given_v = _withdraw_own_copper(
+                    results_data, _rdata.get('segments_to_remove') or [],
+                    _rdata.get('vias_to_remove') or [])
+                results_data.setdefault('segments_to_remove', []).extend(_given_s)
+                if _given_v:
+                    results_data.setdefault('vias_to_remove', []).extend(_given_v)
+                # SNAP AGAIN. The sub-run above routed in float mm too, so the
+                # copper it just merged is back off-grid (8 coordinates on
+                # eth_tap step 11) even though we snapped before invoking it.
+                # The CLI's equivalent copper goes through the writer and lands
+                # grid-exact, so without this the fork reopens on exactly the
+                # nets the reconcile pass touched. Snap pcb_data AND the
+                # results the GUI applier will read -- they are usually the
+                # same Segment objects, but not contractually.
+                snap_pcb_data_to_iu_grid(pcb_data)
+                for _r in results_data.get('results', []):
+                    _rsnap = type('_P', (), {})()
+                    _rsnap.segments = _r.get('new_segments') or []
+                    _rsnap.vias = _r.get('new_vias') or []
+                    snap_pcb_data_to_iu_grid(_rsnap)
+                # #666 sequence point 3: the cap moves the lap's sub-run
+                # queued on the shared board, applied now, as the CLI's
+                # file-mode lap applies its own at its write.
+                _cap_moves_in_run666('reconciliation lap')
+                _keep_lap()
                 # The pair-unit lap (CLI leg below) works on a board file; the
                 # GUI leg routes on the shared in-memory model and skips it.
                 if _rfail and os.environ.get('KICAD_PAIR_UNIT_LAP', '1') != '0':
@@ -10848,45 +10663,24 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                               f"(file-mode only)")
             else:
                 _rk.update(return_results=False)
-                # Bounded PROGRESS-LOOP (2026-08-06, Andy's step7-vs-step8
-                # observation): each retry reshuffles the board enough that
-                # the NEXT attempt can win -- the recorded chains' manual
-                # retry steps were lap 2 by hand. Re-lap the SAME sub-run
-                # while the previous lap recovered something and targets
-                # remain failed (cap 3 laps). Cheap by construction: the
-                # sub-run re-parses the updated board and already-closed
-                # targets short-circuit as 'Already fully connected'. A lap
-                # that leaves the board worse does not end them: the best
-                # board goes on (hand_on_best, below).
-                _rfail, _rt = 0, 0.0
-                for _lap10 in range(5):
-                    _lrok, _lrfail, _lrt = batch_route(
-                        output_file, output_file, _lap_names, **_rk)
-                    _rok += _lrok
-                    _rfail = _lrfail
-                    _rt += _lrt
-                    _keep_lap()
-                    # #572: fresh forced-link blocker hints justify a lap
-                    # even without recoveries -- lap N failed against a
-                    # named pre-existing wall this authority now opens.
-                    # #1554: a victim the lap ripped and left open is
-                    # retried by the next lap, before the board ships.
-                    # #1763: the finer-grid rung follows the ordinary laps.
-                    _lap_names = _next_lap1763(_lrok, _lrfail, _lap10)
-                    if not _lap_names:
-                        break
-                # Pair-unit lap (pair_exchange.py): the laps left one leg of
+                # ONE LAP. A second asks for the same nets on the ground the first
+                # left: over 463 reconciliations the first lap left 62 nets fewer
+                # open, the 292 laps after it 8, for a sixth of the passes' time.
+                # A lap that leaves the board worse is not handed on
+                # (hand_on_best, below).
+                _rok, _rfail, _rt = batch_route(
+                    output_file, output_file, _rec_names, **_rk)
+                _keep_lap()
+                # Pair-unit lap (pair_exchange.py): the lap left one leg of
                 # a pair open against its partner -- route the pair as a
                 # unit on a cleared row, kept only when it closes cleanly.
                 if _rfail:
-                    _rk['grid_step'] = _rung1763['grid']
                     _pok = _pair_unit_lap(output_file, _rk,
                                           _filter_rip_hints103)
                     if _pok:
                         _rok += _pok
                         _rfail = max(0, _rfail - _pok)
                         _keep_lap()
-            _rk['grid_step'] = _rung1763['grid']
             print("Note: the JSON_SUMMARY above covers only the "
                   "reconciliation subset (it carries scope="
                   "\"reconciliation-subset\"). The run's tally is the final "
@@ -12277,55 +12071,22 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     from dup_trap import verify as _verify_dup_trap
     _verify_dup_trap(pcb_data)
 
-    # #572 lap-authority channel: export the pre-existing-blocker hints of
-    # forced-link nets THIS run still failed, so the caller's reconcile lap
-    # loop can guard-filter them into --rip-existing-nets and re-lap. An
-    # in-process function attribute (same lifetime discipline as the
-    # finalize depth global); {} whenever this run had no oracle links or
-    # every forced-link net landed.
-    try:
-        _flh_out = {}
-        _fll_out = []
-        if oracle_links and state.oracle_links_by_net:
-            for _fnid in state.oracle_links_by_net:
-                _fnm = (pcb_data.nets[_fnid].name
-                        if _fnid in pcb_data.nets else None)
-                if _fnid in (state.routed_results or {}):
-                    # Landed: the caller prunes this net's links so the
-                    # next lap neither re-bypasses the skip nor re-routes
-                    # (duplicates) the strap.
-                    if _fnm:
-                        _fll_out.append(_fnm)
-                    continue
-                _fnames = []
-                for _ev in (state.net_history.get(_fnid) or []):
-                    if _ev.get('event') == 'preexisting_blockers':
-                        for _bn in (_ev.get('details') or {}).get('blockers') or []:
-                            if _bn not in _fnames:
-                                _fnames.append(_bn)
-                if _fnm and _fnames:
-                    _flh_out[_fnm] = _fnames
-        batch_route._forced_link_hints = _flh_out
-        batch_route._forced_link_landed = _fll_out
-    except Exception:
-        batch_route._forced_link_hints = {}
-        batch_route._forced_link_landed = []
-    # #1554 lap-victim channel: the pre-existing nets this run ripped and left
-    # open. Its outcome line says "reconciliation retries it", and for a main
-    # pass the reconciliation does -- but a reconciliation LAP is the last
-    # pass, so its own victims are handed back for the caller's next lap.
-    batch_route._victims_left_open = list(_victim_retry_names)
-    # #1763 open-target channel: this run's targets still open at its end,
-    # each with the blockers its history named and whether it died on the
-    # static box-in verdict -- what the caller's finer-grid rung reads.
+    # #572: the nets whose forced link THIS run landed, for the caller's
+    # reconciliation (_keep_lap). An in-process function attribute (same
+    # lifetime discipline as the finalize depth global).
+    batch_route._forced_link_landed = [
+        pcb_data.nets[_fnid].name for _fnid in (state.oracle_links_by_net or ())
+        if _fnid in (state.routed_results or {}) and _fnid in pcb_data.nets] if oracle_links else []
+    # Open-target channel: this run's targets still open at its end, each with
+    # the blockers its history named -- what the caller's pair-unit lap reads.
     try:
         _tlo = {}
-        _open1763 = (list(zip(failed_single, failed_single_ids))
+        _still_open = (list(zip(failed_single, failed_single_ids))
                      + list(zip(open_single, open_single_ids))
                      + [(m['net_name'], m.get('net_id', -1))
                         for m in failed_multipoint])
-        for _tn, _tid in _open1763:
-            _tb, _tbox = [], False
+        for _tn, _tid in _still_open:
+            _tb = []
             for _ev in (state.net_history.get(_tid) or []):
                 _e = _ev.get('event')
                 _d = _ev.get('details') or {}
@@ -12333,10 +12094,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     for _bn in _d.get('blockers') or []:
                         if _bn not in _tb:
                             _tb.append(_bn)
-                elif (_e == 'boxed_in_static'
-                      and _d.get('verdict') == 'boxed_in_static'):
-                    _tbox = True
-            _tlo[_tn] = {'boxed_in': _tbox, 'blockers': _tb}
+            _tlo[_tn] = {'blockers': _tb}
         batch_route._targets_left_open = _tlo
     except Exception:
         batch_route._targets_left_open = {}

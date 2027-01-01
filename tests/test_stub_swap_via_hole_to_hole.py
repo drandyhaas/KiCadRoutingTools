@@ -182,8 +182,8 @@ def rescue_board(rip, hole):
     restricted to In1/In2. `hole` adds a NET_C via on the ring 0.66 mm from
     P1 (P1 is 0.5 mm so the via clears the pad); `rip` puts an unlocked
     NET_B under the stub on both inner layers (test_1261_stub_swap_rescue_rip).
-    P1's centre is off the HALF grid too, so the final reconciliation's
-    finer-grid rung (#1763, grid 0.05) cannot reach it either."""
+    P1's centre is off the HALF grid too, so a rescue on the finer grid
+    cannot reach it either."""
     b = RoutingBoard(layers=('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'))
     px, py, ex = P1_X, P1_Y, P1_X + 4
     b.pad('P1', px, py, 'NET_A', sx=0.5, sy=0.5)

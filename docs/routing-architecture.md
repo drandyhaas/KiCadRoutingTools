@@ -51,7 +51,6 @@ KiCadRoutingTools/
 │   ├── length_matching.py         # Trombone meander length matching
 │   ├── net_rescue.py              # Last-chance rescue + terminal geometry escalation
 │   ├── edge_descent.py            # Nearer to the board's edge, for a net with no other way
-│   ├── finer_grid_rung.py         # Reconciliation's half-grid lap for boxed-in nets (#1763)
 │   ├── pour_cut_exchange.py       # An open net asked together with the routes in its way
 │   ├── box_plan.py                # A few nets planned again together in a box
 │   │
@@ -123,7 +122,6 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 | `length_matching.py` | Adds trombone meanders to match route lengths within groups |
 | `history_congestion.py` | PathFinder-style history cost: cells repeatedly contested get dearer (#590) |
 | `net_rescue.py` | Scoped retry of still-failed nets at a finer grid / narrower floor, then a whole-net retry with width and via stepping down to the fab floor |
-| `finer_grid_rung.py` | The final reconciliation's last lap: nets still boxed in at the run's grid re-routed at half of it, with rip authority over their blockers, under a whole-board cell budget (#1763) |
 | `pour_cut_exchange.py` | A piece of a net cut off by this run's routes, joined by laying them again together: a pour's piece in the plane finalize, any net still open at the end of the step |
 | `box_plan.py` | A few nets planned again together inside a box, at half the run's grid |
 | `reconcile_laps.py` | The board the final reconciliation hands on: the best of the one before its laps and those after each, with the run's records as they stood then |
@@ -200,14 +198,9 @@ happens on both fronts.
     where no Python has it, as with KiCad 11). It runs even when the step had
     nothing else to route (#1112). `KICAD_PLANE_FINALIZE=0` is the kill
     switch.
-12. **Final reconciliation.** Up to three laps that re-run `batch_route` on
-    the nets still incomplete, against the finished board. A net a lap rips
-    and leaves open is a target of the next lap (#1554).
-    After the laps, the nets still open on the static box-in verdict get
-    one more lap at HALF the run's grid, with rip authority over the
-    blockers the last lap named for them (guard-filtered as #103's are),
-    unless that whole-board map would exceed
-    `FINER_GRID_RUNG_MAX_CELLS` (`finer_grid_rung.py`, #1763).
+12. **Final reconciliation.** One lap that re-runs `batch_route` on the nets
+    still incomplete, against the finished board; a lap that leaves the board
+    worse is not handed on (`reconcile_laps.py`).
     A net still open then is asked once more together with the routes in its
     way ([the recovery tail](rip-up-reroute.md#after-the-ladder-the-recovery-tail)).
 13. **Late passes on the board it ships:** the audit of every ball a fanout

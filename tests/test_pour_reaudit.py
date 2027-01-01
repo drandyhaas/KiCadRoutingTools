@@ -329,7 +329,7 @@ def t_wiring():
     body = ast.get_source_segment(src, fn)
     pos = {k: body.find(k) for k in (
         "Final reconciliation: retrying", '            _keep_lap()\n',
-        'for _lap10 in range(5)', '_verified_pour_reaudit(',
+        '# ONE LAP.', '_verified_pour_reaudit(',
         '= hand_on_best(', "(_aud678b, 'ship')",
         '_late_soft_joint_bridge984(', '_late_strict_collapse1063(',
         '_final_regrade(')}
@@ -337,10 +337,10 @@ def t_wiring():
           str(pos))
     check('the board is kept before the first lap',
           pos["Final reconciliation: retrying"]
-          < pos['            _keep_lap()\n'] < pos['for _lap10 in range(5)'])
+          < pos['            _keep_lap()\n'] < pos['# ONE LAP.'])
     check('the best board and its re-audit come before every pass that reads '
           'the board the run ships',
-          pos['for _lap10 in range(5)'] < pos['_verified_pour_reaudit(']
+          pos['# ONE LAP.'] < pos['_verified_pour_reaudit(']
           < pos['= hand_on_best('] < pos["(_aud678b, 'ship')"]
           < pos['_late_soft_joint_bridge984(']
           < pos['_late_strict_collapse1063(']
