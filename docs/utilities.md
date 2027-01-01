@@ -3545,9 +3545,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    skill's congestion escalation; a narrower rung ships only when it ranks above the
    best board so far. The supplies' own layer is a plane there too, because a net left
    open may need that ground empty -- unless the plan says otherwise: it is asked both
-   ways, seconds each, and where it leaves fewer nets out with that layer open, both
+   ways, and where it leaves fewer nets out with that layer open, both
    passes have it at 2.5 as the first sizes do. The log names the choice and both
-   numbers. A rung that would route exactly as the one before it
+   numbers. Where the plan leaves out over six nets more than are open even so, the
+   step would end by that plan (`KICAD_PLAN_ANEW`), and is not run. A rung that would route exactly as the one before it
    is not run (`autoroute.rung_repeats`): with the same track, the rungs
    differ only in their ceiling, which route.py reads as min(class, ceiling),
    so when every net class of the step's starting project, the Default class

@@ -4830,18 +4830,27 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     def by_the_plan(k, r):
         """R, the narrower rung K: `priced` as the first is where its plan leaves fewer nets out with the supplies' own layer open to signals. Shut,
         that ground is free for a net the first sizes left open; but where the signals have no room without it, they shut in more than it
-        lets out. The plan of the first pass is asked both ways, and the pass lays the one taken (plan_together._asked_for); of two alike the layer stays shut"""
+        lets out. The plan of the first pass is asked both ways, and the pass lays the one taken (plan_together._asked_for); of two alike the layer stays shut.
+        None WHERE THAT PASS WOULD END BY ITS PLAN: with the layer open it leaves out more than are open on the best board and PLAN_OVER, and PLAN_SHORT of them, which its rounds may still join
+        when they go on. (Of 55 such passes 32 ended so, after both questions and the plan once more: five minutes a board)"""
         its = [l for l, c in zip(L, costs) if float(c) < 0 and l in a.get('supply_layers', ())]
         if not its or runs_as(k) == runs_as(k - 1):
             return r
-        said = []
-        for q in (r, dict(r, priced=True)):
-            said.append(ch.plan_leaves(start, base_for(q) + ['--layers', *L, '--layer-costs', *rung_costs(a, q, L, costs)], short=True))
-            if said[-1] is None:
-                return r
-            if not said[0]['left']:          # (none out with it shut: nothing to ask of the other)
-                break
-        shut, free = len(said[0]['left']), len(said[-1]['left'])
+        asks = lambda q: ch.plan_leaves(start, base_for(q) + ['--layers', *L, '--layer-costs', *rung_costs(a, q, L, costs)], short=True)         # noqa: E731
+        free = asks(dict(r, priced=True))
+        if free is None:
+            return r
+        free, was = len(free['left']), best[0]['open'] if best and best[0] else None
+        if was is not None and free > was + routing_defaults.PLAN_OVER + routing_defaults.PLAN_SHORT:
+            why = f"the plan of every net at the {r['name']} sizes leaves {free} net(s) out, and {was} are open: it would end by that plan"
+            print(f"  {why}", flush=True)
+            for tag in tags[k]:
+                ch.skip(tag, why)
+            return None
+        shut = asks(r)
+        if shut is None:
+            return r
+        shut = len(shut['left'])
         ch.decide(tags[k][0], True, f"{', '.join(its)}, the supplies' own, {f'open to signals at {SUPPLY_LAYER_COST:g}' if free < shut else 'kept for them'} at the {r['name']} sizes: the plan leaves "
                                     + (f"{free} net(s) out with it open and {shut} without" if shut else 'no net out so'), nets_out={'open': free, 'shut': shut} if shut else {'shut': 0})
         print(f"  {ch.decisions[-1]['why']}", flush=True)
@@ -5157,6 +5166,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                   f"open: routing every net again at the {r['name']} sizes ({rung_text(r)})", flush=True)
             ch.cur = start
             r = by_the_plan(k, r)
+            if r is None:
+                continue
         passes = tags[k]
         first = spent = rung_best = None
         for i in range(ROUTE_PASSES):

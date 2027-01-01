@@ -398,6 +398,9 @@ PLAN_ENDED = 4                    # route.py's exit code where a run ended by it
                                   # own plan, no board written (KICAD_PLAN_FEWER)
 PLAN_OVER = 3                     # ...where one lays every net anew: with so many
                                   # more left out than were open, for any reason
+PLAN_SHORT = 3                    # ...and where it is asked beforehand, without the
+                                  # rounds that go on for its last nets: with so
+                                  # many more the pass is not run
 PLAN_ASKED = 8                    # as many nets, or pairs, the autorouter asks the
                                   # plan of one by one: each question is a run of
                                   # route.py up to its plan
