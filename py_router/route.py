@@ -3739,6 +3739,15 @@ def _drop_widening_rip_candidates(config, pcb_data, routed_ids, candidates,
     return [n for n in candidates if n not in wide]
 
 
+LEFT_TO_FINER = 12          # (the nets a pass's plan may leave at the most, on a board however large, for the pass to go on with them itself: leaves_to_finer)
+
+
+def leaves_to_finer(left, nets):
+    """whether a pass that one at finer sizes follows (env_knobs.PLAN_LEAVES, a share of its nets) leaves to that one what its plan of NETS nets found no whole route for, LEFT of them: more than
+    that share, or than LEFT_TO_FINER. On four boards of 270 to 500 nets, 15 to 23 left, the first pass took 800 to 2,300 s with them and 100 to 1,050 without, and the boards came no worse out of the finer sizes"""
+    return left > max(2, min(LEFT_TO_FINER, env_knobs.PLAN_LEAVES * nets))
+
+
 @a_run
 @_art_terminals_scoped
 def batch_route(input_file: str, output_file: str, net_names: List[str],
@@ -6007,7 +6016,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         if env_knobs.PLAN_LEAVES and not quick:
             _whole_pl = getattr(config, '_planned_routes', None) or {}
             _left_to_finer = sum(nid not in _whole_pl for _, nid in single_ended_nets)
-            if _left_to_finer > max(2, env_knobs.PLAN_LEAVES * len(single_ended_nets)):
+            if leaves_to_finer(_left_to_finer, len(single_ended_nets)):
                 quick = config.quick = 1
                 print(f"Plan: {_left_to_finer} of {len(single_ended_nets)} net(s) have no whole route at these sizes: this run lays "
                       f"what the plan has and asks once for the others, which are left to the finer sizes", flush=True)

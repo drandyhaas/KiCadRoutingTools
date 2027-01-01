@@ -3514,8 +3514,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    narrower sizes. While nets stay open, and a board with a bus has been through 14.,
    each narrower size rung has its turn
    (`route_floor`, or `route_least` with `--board-rules`). With `--board-rules` the first
-   pass before it is a light one where its plan leaves more than a tenth of the nets
-   without a route (`KICAD_PLAN_LEAVES`): it lays what the plan has, asks once for the
+   pass before it is a light one where its plan leaves more than a tenth of the nets,
+   or more than twelve, without a route (`KICAD_PLAN_LEAVES`): it lays what the plan has, asks once for the
    others, and the least sizes go on from its board. In a rung the supplies give way too: one
    that only the 0.3 mm makes wider than the other nets is laid as narrow as they are, and a
    board that has no narrower sizes has a pass for that alone, from the best board on

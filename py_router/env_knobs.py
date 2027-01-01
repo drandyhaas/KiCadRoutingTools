@@ -554,8 +554,8 @@ def refresh() -> None:
     # that number and routing_defaults.PLAN_OVER, for whatever reason.
     g['PLAN_ANEW'] = _opt_in('KICAD_PLAN_ANEW')
     # A PASS THAT ONE AT FINER SIZES FOLLOWS (autoroute.py's first where the board's own rules hold and allow a narrower
-    # track or a smaller via than its net class): where its plan leaves more than this share of the run's nets without a
-    # whole route, the run lays what the plan has, asks once for each of the others and is done (batch_route's quick):
+    # track or a smaller via than its net class): where its plan leaves more than this share of the run's nets, or more than twelve, without a
+    # whole route, the run lays what the plan has, asks once for each of the others and is done (batch_route's quick, route.leaves_to_finer):
     # no finer grid, no rescue at the last sizes. 0: every pass does all it can.
     g['PLAN_LEAVES'] = _f('KICAD_PLAN_LEAVES', 0.0)
     # ...and =0, THE NETS ALONE, without the supply pads' vias that are planned with them (plan_together.plan_run,

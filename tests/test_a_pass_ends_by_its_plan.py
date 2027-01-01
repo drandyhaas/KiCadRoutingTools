@@ -112,6 +112,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check('5. ...a share it does not come to: the run as without the setting', 'left_to_finer' not in summary(full) and 'quick' not in summary(full) and ask(free) and ask(full) and copper(full[1]) == copper(free[1]),
           (summary(full).get('left_to_finer'), ask(free), ask(full)))
 
+    import env_knobs
+    import route as R
+    was, env_knobs.PLAN_LEAVES = env_knobs.PLAN_LEAVES, 0.1
+    got = [(left, nets) for nets in (4, 15, 60, 400) for left in range(nets) if not R.leaves_to_finer(left, nets)]
+    env_knobs.PLAN_LEAVES = was
+    most = {nets: max(left for left, n in got if n == nets) for nets in (4, 15, 60, 400)}
+    check('5. ...left to the finer sizes are more than a tenth of the nets, two at the least and twelve at the most', most == {4: 2, 15: 2, 60: 6, 400: 12}, most)
+
     # ---- 2
     said, real = [], AP.emit
     AP.emit = lambda what, ev: said.append((what, dict(ev)))

@@ -783,7 +783,7 @@ manifest routes.
     (`autoroute.py --board-rules` does so by itself, its `route_least_on` and
     `route_least` passes). **Where such finer sizes follow, give the first signal step
     `KICAD_PLAN_LEAVES=0.1`** in its environment, as `autoroute.py` does: where its plan
-    leaves more than a tenth of the nets without a route at the class's sizes (`left_to_finer`
+    leaves more than a tenth of the nets, or more than twelve, without a route at the class's sizes (`left_to_finer`
     in its `JSON_SUMMARY`), it lays what the plan has and asks once for the others, and you
     go on from its board at the least sizes at once, with no second pass at the class's.
     Its rescues took three to ten times as long as its plan there, for nets that were

@@ -4529,7 +4529,7 @@ def route_tags(a):
 
 
 NEARER = 'route_nearer'                        # the pass with the nets alone whose class's distance closes an open net's way no farther off than any other (route_passes)
-PLAN_LEAVES = 0.1            # the first pass on the board's own rules, where they allow finer sizes: with more than this share of the nets left without a route by its plan the rest is the finer
+PLAN_LEAVES = 0.1            # the first pass on the board's own rules, where they allow finer sizes: with more than this share of the nets, or twelve, left without a route by its plan the rest is the finer
 #                              sizes' at once (route.py's KICAD_PLAN_LEAVES; route_passes)
 LAST_PASSES = ('route_on', 'route_last')       # the passes from the best board once every other is done (route_passes; a second of a kind: '.._n2')
 UNPAIRED = 'route_unpaired'                    # ...and the one after them, a pair given up whole
