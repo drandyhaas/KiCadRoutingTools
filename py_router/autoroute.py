@@ -5089,7 +5089,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         """THE LAST OF ALL, from a board without one of the pairs the pair step laid, whole, its two nets routed as single ones. Which, the plan of the pass says
         (plan_leaves): the one without which it leaves the fewest nets open, and fewer than are; of two alike the shorter. The board is the best one or, where
         no pair helps there, another start's with as many nets open: which nets are open differs, and one start's have a pair in their way where the other's
-        have none. A pass that does not keep the plan's word is followed by the next that promises fewer"""
+        have none. One such pass from a board: where it does not keep the plan's word, what stays open does so for a reason the plan does not see, and its word for the next pair is worth no more (44
+        passes after a first in vain, two minutes each, joined nothing)"""
 
         def args(own):
             return later(r, [a['globs'][n] for n in own if n in a['globs']])
@@ -5120,28 +5121,25 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 if n_ == g0['open']:
                     return []
             return may
-        first, blind = best, False
-        while first and first[0] and best is first:
-            n_, p = first[0]['open'], None
-            for g0, board in [first, *(s for s in ch.starts if s[0]['open'] == n_ and s[1] != first[1])]:
-                may = [q for q in map(tuple, ch.pairs_to_give_up(board, whole(board), since) if whole(board) else ()) if (board, q) not in tried]
-                if may and not seen(g0, board):
-                    blind = True
-                    continue
-                for q in few(g0, board, may):
-                    got = left(g0, board, [q])
-                    if got is not None and len(got) < n_:
-                        n_, p = len(got), q
-                if p:
-                    break
-            if not p:
+        first, blind, p = best, False, None
+        n_ = first[0]['open'] if first and first[0] else 0
+        for g0, board in [first, *(s for s in ch.starts if s[0]['open'] == n_ and s[1] != first[1])] if n_ else []:
+            may = list(map(tuple, ch.pairs_to_give_up(board, whole(board), since))) if whole(board) else []
+            if may and not seen(g0, board):
+                blind = True
+                continue
+            for q in few(g0, board, may):
+                got = left(g0, board, [q])
+                if got is not None and len(got) < n_:
+                    n_, p = len(got), q
+            if p:
                 break
+        if p:
             on = g0, board
-            tried[board, p] = False
             tag, parent = row_tag(UNPAIRED)
             ch.cur = take_up_laid(ch, pairs['before'], board, list(p), 'pairs_as_singles', 'diffpairs', said=lambda _nets, _t, _v: (
-                f"{'/'.join(p)}: a net is open after every pass, and without this pair the plan leaves {n_} open for {g0['open']}; the last pass goes on from "  # noqa: B023
-                f"{os.path.basename(board)} without it, its nets routed as singles"))                                                                      # noqa: B023
+                f"{'/'.join(p)}: a net is open after every pass, and without this pair the plan leaves {n_} open for {g0['open']}; the last pass goes on from "
+                f"{os.path.basename(board)} without it, its nets routed as singles"))
             out = route_pass(args(p), tag, g0['open'], parent)
             made[out] = r
             g = graded(out) if out else None

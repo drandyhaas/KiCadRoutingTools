@@ -284,8 +284,8 @@ check('5. what is open the plan takes for joined with every pair in place: no pa
 got = passes(left, {}, plans={**plans, 'route_p2': ['T']})
 check('5. ...one it does see is reason enough to ask', got[1][-1] == ('route_unpaired', 'route_p2 without A_N A_P'), got[1])
 got = passes({**left, 'route_unpaired': [g('S', 'V'), g()]}, {}, plans={'route_p2 without A_N A_P': [], 'route_p2 without B_N B_P': ['S']})
-check('5. a pass that does not keep the plan\'s word: the next that promises fewer follows', got[1][-2:] == [('route_unpaired', 'route_p2 without A_N A_P'), ('route_unpaired', 'route_p2 without B_N B_P')] and got[0] == 'route_unpaired 2'
-      and got[4].given_up == {'route_unpaired 2': [('B_P', 'B_N')]}, (got[1], got[4].given_up))
+check('5. a pass that does not keep the plan\'s word is the last, whatever it promises of another pair', got[1][-1] == ('route_unpaired', 'route_p2 without A_N A_P') and [r[0] for r in got[1]].count('route_unpaired') == 1
+      and got[0] == 'route_p2' and got[4].given_up == {}, (got[1], got[4].given_up))
 got = passes({**left, 'route_floor': g('V', 'W'), 'route_floor_p2': g('V', 'W')}, {}, sizes=2, plans={'route_p2 without A_N A_P': ['S', 'T'], 'route_p2 without B_N B_P': ['S', 'T'], 'route_floor without A_N A_P': ['V', 'W'], 'route_floor without B_N B_P': ['V']})
 check('5. none helps on the best board, one does on the best of another size with as many nets open: from there', got[1][-1] == ('route_unpaired', 'route_floor without B_N B_P') and got[0] == 'route_unpaired', (got[1], got[4].planned))
 got = passes({**left, 'route_floor': g('V', 'W', 'X'), 'route_floor_p2': g('V', 'W', 'X')}, {}, sizes=2, plans={'route_floor without B_N B_P': []})

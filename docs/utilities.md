@@ -3615,7 +3615,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (`autoroute.Chain.plan_leaves`): the one without which it leaves the fewest nets
    open, and fewer than are; without such a pair there is no such pass, nor where it
    takes what is open for joined with every pair in place: it does not see then what
-   keeps it open, and no pair is given up for its word. Of more than two
+   keeps it open, and no pair is given up for its word. A pass that joins fewer than the
+   plan said is the last one for that reason too. Of more than two
    it is first asked without the lot of them: where every net stays open then, no one of
    them helps. Of more than eight it is asked by halves, until so few are left. Where no
    pair helps on the best board, that of another size with as many nets open is asked:
