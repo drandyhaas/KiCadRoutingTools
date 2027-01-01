@@ -5958,6 +5958,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # The run's nets planned together (plan_together): here, once the run's rules stand -- its
     # clearances above, its guarded pours just now -- since the plan is made on a base obstacle map built as the
     # run's own. Top-level runs only: a lap routes what the run left, on the board the plan's routes already stand on.
+    _left_to_finer = 0
     if final_reconcile and env_knobs.PLAN_TOGETHER:
         from plan_together import plan_run
         # (a chip mirrored by one on the other face: one shared via for each net of its bus, laid as the net's own copper for the plan to
@@ -6000,11 +6001,23 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             print(f"Plan: {len(_parts_pt)} route(s) kept as far as they reach laid "
                   f"({sum(len(r['new_segments']) for r in _parts_pt.values())} track(s), "
                   f"{sum(len(r['new_vias']) for r in _parts_pt.values())} via(s))", flush=True)
+        # A pass that one at finer sizes follows, and whose plan leaves many nets without a route: what the plan has is
+        # laid, each of the others asked once, and the rest is the finer sizes' (env_knobs.PLAN_LEAVES). The rescues took
+        # three to ten times as long as the plan there, and every net they left was asked for again at the finer sizes.
+        if env_knobs.PLAN_LEAVES and not quick:
+            _whole_pl = getattr(config, '_planned_routes', None) or {}
+            _left_to_finer = sum(nid not in _whole_pl for _, nid in single_ended_nets)
+            if _left_to_finer > max(2, env_knobs.PLAN_LEAVES * len(single_ended_nets)):
+                quick = config.quick = 1
+                print(f"Plan: {_left_to_finer} of {len(single_ended_nets)} net(s) have no whole route at these sizes: this run lays "
+                      f"what the plan has and asks once for the others, which are left to the finer sizes", flush=True)
+            else:
+                _left_to_finer = 0
         # The nets the plan found no way of their own for at the run's grid: asked at the rescue's finer grid and floor
         # sizes NOW, among the plan's routes, before any route is laid (net_rescue.route_boxed_first); each it joins
         # is laid with the plan's routes.
         _boxed_pt = getattr(config, '_plan_boxed', None) or ()
-        if _boxed_pt:
+        if _boxed_pt and not _left_to_finer:
             from net_rescue import route_boxed_first
             upto(progress_callback, 0.60)
             if progress_callback:
@@ -8361,6 +8374,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     if quick < 2 else
                     'the seed judge: rank placements by what routes, then '
                     'route the chosen one again to ship')}
+        if _left_to_finer:
+            # (the nets the plan left without a route at these sizes, for the pass at finer ones that follows: KICAD_PLAN_LEAVES)
+            summary['left_to_finer'] = _left_to_finer
+            summary['quick']['why'] = 'the plan left these nets without a whole route, and a pass at finer sizes follows'
     if rescue_summary:
         # #331/#371 rescue pass outcome (key absent when nothing was rescued,
         # so pre-rescue JSON_SUMMARY consumers/diffs are unaffected).

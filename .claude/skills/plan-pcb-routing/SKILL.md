@@ -781,7 +781,13 @@ manifest routes.
     `min_track_width`, `--via-size` / `--via-drill` at `min_via_diameter` /
     `min_through_hole_diameter` with a ring of `min_via_annular_width`
     (`autoroute.py --board-rules` does so by itself, its `route_least_on` and
-    `route_least` passes). In the same passes let the supplies give way: one that got
+    `route_least` passes). **Where such finer sizes follow, give the first signal step
+    `KICAD_PLAN_LEAVES=0.1`** in its environment, as `autoroute.py` does: where its plan
+    leaves more than a tenth of the nets without a route at the class's sizes (`left_to_finer`
+    in its `JSON_SUMMARY`), it lays what the plan has and asks once for the others, and you
+    go on from its board at the least sizes at once, with no second pass at the class's.
+    Its rescues took three to ten times as long as its plan there, for nets that were
+    asked for again at the finer sizes anyway. In the same passes let the supplies give way: one that got
     its 0.3 mm only because nothing says more about it goes to the signals' width in
     `--power-nets-widths`, also where the class's sizes are the least already: there
     one more pass from the best board on is enough, with `--layers` and costs as its

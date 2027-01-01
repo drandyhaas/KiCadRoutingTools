@@ -14,6 +14,7 @@ none that has not: so that is asked (ways_on.ways_from), and the number of open 
 3. It ships by the rule of every pass: fewer nets open, then fewer violations, then fewer joins lacking. Where a pair's stretch was taken up for it,
    only with fewer open.
 4. Both ways a board has more than one size: the fab's, and under the board's own rules the least they allow, where the question knows it.
+   There a first pass whose plan left many nets to the finer sizes (Chain.left_to_finer) is the only one at the first: they go on from its board. Not where no finer size follows.
 5. A board that --finish is given is the start itself: nothing goes on from it but the next pass. A size that would route as the one before is not asked.
 6. The plan has a row for it before each finer size, and one for each of the last passes, but where --finish is not told what is the user's own.
 """
@@ -115,6 +116,19 @@ best, runs, args, ch = passes({**std, 'route_least_on': g()}, {'route_p2': way('
 check('4. under the board\'s own rules: the least they allow, from the best board', runs == FIRST + [('route_least_on', 'route_p2')] and its('route_least_on', '--via-size', 1) == ['0.4']
       and its('route_least_on', '--escalation', 1) == ['board'], runs)
 check('4. ...and the question is told that they are kept', ch.asked[1:] == [('route_p2', dict(track=0.15, clearance=0.2, via=0.4, drill=0.2, grid=0.1, own_rules=True), False)], ch.asked)
+
+own = dict(board_rules=True, clearance=0.2, track=0.2, via=0.6, drill=0.3, size_rungs=least)
+run = Scripted.run
+Scripted.run = lambda ch, kind, args, tag, **kw: (setattr(ch, 'left_to_finer', 9 if tag == ch.finer_follows else 0), run(ch, kind, args, tag, **kw))[1]
+best, runs, _args, ch = passes({'route': g(*'STUVWXYZ'), 'route_least_on': g()}, {'route': way('S', 'T')}, **own)
+check('4. ...the plan of the first pass left many nets out: no second at its sizes, the least go on from its board', runs == [('route', 'start'), ('route_least_on', 'route')] and best == 'route_least_on'
+      and 'left 9 nets without a route at these sizes' in ch.skipped['route_p2'], (runs, ch.skipped))
+best, runs, _args, ch = passes({'route': g(), 'route_least_on': g()}, {}, **own)
+check('4. ...not where that pass closed the board', runs == [('route', 'start')] and ch.skipped['route_p2'] == 'no open net left', (runs, ch.skipped))
+for what, more in (('one size alone', dict(own, size_rungs=least[:1])), ('the fab\'s sizes', {})):
+    _best, runs, _args, ch = passes({**std, 'route_floor_on': g()}, {'route_p2': way('S', 'T')}, **more)
+    check(f'4. ...nor at {what}', runs[:2] == FIRST and ch.finer_follows is None, (runs, ch.finer_follows))
+Scripted.run = run
 
 # ---- 5
 given = {'start': g('S', 'T'), 'route': g('S', 'T'), 'route_floor': g('S'), 'route_floor_p2': g('S')}

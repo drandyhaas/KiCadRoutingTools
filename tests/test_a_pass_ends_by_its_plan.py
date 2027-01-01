@@ -19,6 +19,8 @@ lays every net anew (KICAD_PLAN_ANEW): that one ends where the plan leaves out P
    rounds do not go on where a net is left in others' way; such a one is laid too, but where they would have.
 3. route_passes: the number each pass has to come under; the second pass goes on from the board as it stands where the one with the
    ground cleared has ended; a step laid anew at a finer size that has ended has no second pass. It alone is told that it lays every net anew.
+5. A PASS THAT ONE AT FINER SIZES FOLLOWS (KICAD_PLAN_LEAVES) and whose plan leaves more than that share of its nets without a route: what the plan has is laid, the others are asked for
+   once, no rescue follows, and its summary says how many are left to the finer sizes; the chain tells its first pass so on the board's own rules, and reads it.
 4. ...where several nets are shut in and the pass with the ground round all their pads cleared has ended, they are taken one after the
    other: the plan is asked of the ground of each alone, the least first, and the pass runs with the first that leaves fewer nets open.
 """
@@ -101,6 +103,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check('1. ...one that goes on from a board does not', on[0] == free[0] and on[1] and 'it ends here' not in on[2], on[:2])
     check('1. ...nor one that lays every net anew and leaves out no more than three above that', (lambda r: r[1] and 'it ends here' not in r[2])(route('few', KICAD_PLAN_FEWER='2', KICAD_PLAN_ANEW='1')))
 
+    # ---- 5
+    summary = lambda r: [json.loads(t.split(': ', 1)[1]) for t in r[2].splitlines() if t.startswith('JSON_SUMMARY: ')][-1]         # noqa: E731
+    light, full = route('light', KICAD_PLAN_LEAVES='0.1'), route('full', KICAD_PLAN_LEAVES='0.8')
+    ask = lambda r: 'Per-net fine-parameter rescue' in r[2]                                                                         # noqa: E731
+    check('5. three of its four nets left out: what the plan has is laid, the others asked for once, no rescue, and the summary says how many', light[1] and copper(light[1]) and summary(light).get('left_to_finer') == 3
+          and summary(light)['quick']['level'] == 1 and '3 of 4 net(s) have no whole route at these sizes' in light[2] and not ask(light), (light[0], summary(light).get('left_to_finer'), light[2][-600:]))
+    check('5. ...a share it does not come to: the run as without the setting', 'left_to_finer' not in summary(full) and 'quick' not in summary(full) and ask(free) and ask(full) and copper(full[1]) == copper(free[1]),
+          (summary(full).get('left_to_finer'), ask(free), ask(full)))
+
     # ---- 2
     said, real = [], AP.emit
     AP.emit = lambda what, ev: said.append((what, dict(ev)))
@@ -108,6 +119,12 @@ with tempfile.TemporaryDirectory() as tmp:
         with contextlib.redirect_stdout(io.StringIO()):
             ch = AP.Chain(src, tmp, clearance=0.1, baseline=src)
             ended = ch.run('route', ['{IN}', '{OUT}', *ARGS], 'route_on', hold=True, fewer=1), ch.ended, ch.cur, ch.steps[-1]
+            ch.finer_follows, left = 'route', []
+            for tag in ('route', 'route_p2'):
+                ch.run('route', ['{IN}', '{OUT}', *ARGS], tag, hold=True)
+                left.append(ch.left_to_finer)
+                ch.cur = src
+            ch.finer_follows = None
             on = ch.run('route', ['{IN}', '{OUT}', *ARGS], 'route_last', hold=True, fewer=2)[0], ch.ended
             ch.end_step()
             steps, files = len(ch.steps), sorted(os.listdir(tmp))

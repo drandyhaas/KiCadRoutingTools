@@ -2478,6 +2478,7 @@ class ChainEvents:
     buses = None                    # what makes the second chain, with the bus step (--bus-step-too, WithTheBuses), in the first one
     held = None                     # a step whose ending waits on its grade
     ended = False                   # whether the last step was a route pass that ended by its own plan (Chain.run's FEWER)
+    finer_follows, left_to_finer = None, 0      # the route pass that one at finer sizes follows, and how many nets the plan of the last step left to it (PLAN_LEAVES)
 
     @property
     def asked_ways(self):           # {net: why no order of routing closes it, None where one may} (Chain.no_way)
@@ -2832,6 +2833,8 @@ class Chain(ChainEvents):
             # (a stage of this process's run: it ends with it, awx/step_processes)
             env['BUS_STEP_PID'] = str(os.getpid())
             ev['events'] = bus_events_path(out)
+        if kind == 'route' and self.finer_follows == tag:
+            env.setdefault('KICAD_PLAN_LEAVES', str(PLAN_LEAVES))
         if fewer is not None:
             env.setdefault('KICAD_PLAN_FEWER', str(fewer))
             if anew:
@@ -2848,7 +2851,7 @@ class Chain(ChainEvents):
         seconds = round(time.time() - t0, 1)
         text = open(log, errors='replace').read()
         summary = summary_min = None
-        self.last_iterations = None
+        self.last_iterations, self.left_to_finer = None, 0
         for m in re.finditer(r'^JSON_SUMMARY: (\{.*\})$', text, re.M):
             try:
                 summary = json.loads(m.group(1))
@@ -2856,6 +2859,7 @@ class Chain(ChainEvents):
                 continue
             self.last_iterations = ((self.last_iterations or 0)
                                     + int(summary.get('total_iterations') or 0))
+            self.left_to_finer = self.left_to_finer or summary.get('left_to_finer') or 0
             for row in (summary.get('design_rules') or {}).get('held_open') or ():
                 for n in row.get('nets') or ():
                     self.rules_held.setdefault(n, {})[row['rule'], row['kind']] = {k: v for k, v in row.items() if k != 'nets'}
@@ -4525,6 +4529,8 @@ def route_tags(a):
 
 
 NEARER = 'route_nearer'                        # the pass with the nets alone whose class's distance closes an open net's way no farther off than any other (route_passes)
+PLAN_LEAVES = 0.1            # the first pass on the board's own rules, where they allow finer sizes: with more than this share of the nets left without a route by its plan the rest is the finer
+#                              sizes' at once (route.py's KICAD_PLAN_LEAVES; route_passes)
 LAST_PASSES = ('route_on', 'route_last')       # the passes from the best board once every other is done (route_passes; a second of a kind: '.._n2')
 UNPAIRED = 'route_unpaired'                    # ...and the one after them, a pair given up whole
 
@@ -4620,6 +4626,12 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     stands. With every pass done two more go on from the best board so
     (LAST_PASSES), and UNPAIRED after them; and all three once more where they
     have joined half of the open nets or more.
+
+    THE FIRST PASS IS LIGHT WHERE ITS PLAN LEAVES MANY NETS OUT and finer sizes
+    follow, on the board's own rules (A's `board_rules`; PLAN_LEAVES): what its
+    plan has is laid, each other net asked once, and the finer sizes go on from
+    that board at once. Its rescues took three to ten times as long as the plan
+    there, and what they left was asked for again at the finer sizes anyway.
 
     A PASS THAT CANNOT COME TO FEWER OPEN NETS ENDS BY ITS OWN PLAN. Every pass
     but the first counts only with fewer than the best board has, and begins
@@ -5111,6 +5123,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         w = ch.buses
         return bool(w and best and best[0] and best[0]['open'] and w.turn(Routed(ch, w.a, w.plan, w.work, best[1], best[0]), finer=True))
     done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
+    ch.finer_follows = tags[0][0] if a.get('board_rules') and not finish and any(not repeats(k) for k in range(1, len(rungs))) else None
     for k, r in enumerate(rungs):
         if repeats(k):
             why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
@@ -5209,6 +5222,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             if why:
                 skip_from(k, i + 1, why)
                 done = True
+                break
+            if ch.left_to_finer and passes[i] == ch.finer_follows:
+                for tag in passes[i + 1:]:
+                    ch.skip(tag, f'the plan of {passes[i]} left {ch.left_to_finer} nets without a route at these sizes: the finer ones go on from its board')
                 break
         if rung_best:
             ch.starts.append(rung_best)

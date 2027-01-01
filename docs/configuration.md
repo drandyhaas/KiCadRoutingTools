@@ -1538,6 +1538,7 @@ Eight more variables are for a tool that runs the plan or the router for its own
 | `KICAD_PLAN_COPPER='["NET", ..]'` | With `KICAD_PLAN_ONLY`: the tracks and vias of these nets in the plan of all nets, as the run would lay them (`copper` in the report), for a step that lays them alone |
 | `KICAD_PLAN_WHOLE=FILE` | The run is of use only if it joins every net. Where the plan finds a net with no way, even with the smallest via the fab tier allows, FILE names it (`boxed`, as JSON) and the run ends before it routes, with no board written |
 | `KICAD_LAID_SINCE=BOARD` | What stands on the input board and not on this one counts as the run's own copper where a net that stays open is asked for once more together with the routes in its way: so the bus step's lanes give way to a net they have shut in. The nets that may not are protected in this board's project |
+| `KICAD_PLAN_LEAVES=SHARE` | For a pass that one at finer sizes follows. Where the plan leaves more than this share of the run's nets without a whole route, the run lays what the plan has, asks once for each of the others and is done: no finer grid, no rescue. `left_to_finer` in the `JSON_SUMMARY` says how many. `autoroute.py --board-rules` gives its first route pass `0.1` |
 | `KICAD_PLAN_MAX_PADS=N` | Leave the nets of more than N pads out of the plan |
 | `KICAD_PLAN_TAPS=0` | The nets alone, no via for a supply pad |
 | `KICAD_PLAN_ROUNDS=N` | At most N rounds |
