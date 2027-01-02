@@ -138,9 +138,13 @@ def legs_closed(Bp, rules, tracks, vias, legs, mate, nid, ends):
         copper = pad_agents._Copper(Bp, rules, (min(xs) - 1, min(ys) - 1, max(xs) + 1, max(ys) + 1))
 
         def fits(new):
+            # (of all that is drawn what stands about the legs alone: a part's whole fanout is thousands of tracks)
+            us, vs = zip(*[q for x in new for _L, *two, _n in x for q in two]) if any(new) else ((0.0,), (0.0,))
+            about = lambda p, q, r: min(p[0], q[0]) - r < max(us) and max(p[0], q[0]) + r > min(us) and min(p[1], q[1]) - r < max(vs) and max(p[1], q[1]) + r > min(vs)     # noqa: E731
+            tracks_, vias_ = [t for t in rest if about(t['start'], t['end'], (w + t['width']) / 2 + clr)], [v for v in vias if about(*[(v['x'], v['y'])] * 2, (w + v['size']) / 2 + clr)]
             return all(copper.clear(a, b, n, L)
-                       and all(t['net_id'] == n or t['layer'] != L or FL.seg_gap(a, b, t['start'], t['end']) >= w / 2 + t['width'] / 2 + clr - 1e-6 for t in rest)
-                       and all(v['net_id'] == n or FL.seg_dist((v['x'], v['y']), a, b) >= w / 2 + v['size'] / 2 + clr - 1e-6 for v in vias)
+                       and all(t['net_id'] == n or t['layer'] != L or FL.seg_gap(a, b, t['start'], t['end']) >= w / 2 + t['width'] / 2 + clr - 1e-6 for t in tracks_)
+                       and all(v['net_id'] == n or FL.seg_dist((v['x'], v['y']), a, b) >= w / 2 + v['size'] / 2 + clr - 1e-6 for v in vias_)
                        for x in new for L, a, b, n in x) \
                 and all(L != L2 or FL.seg_gap(a, b, a2, b2) >= w + clr - 1e-6 for L, a, b, _n in new[0] for L2, a2, b2, _m in new[1])
         # (from where they come together, or as soon past it as their own vias let them)
