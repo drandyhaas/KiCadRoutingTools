@@ -79,7 +79,7 @@ class Room:
         half, (track, via, clr) = step * 0.5 ** 0.5 + 1e-6, self.rung
         t, v, at = clr + track / 2 + step + half, clr + via / 2 + step + half, {L: n for n, L in enumerate(self.a.layers)}
         return id(pad) in self.row and self.its.into(self.a.seg_keep, self.a.via_keep, int(pad.net_id), self.row[id(pad)], [(at[L], [(float(q[0]), float(q[1])) for q in ring]) for L, ring in areas if L in at],
-                                                     2 * step, [box[0] + step, box[1] + step, box[2] - step, box[3] - step], [t] * 6, [v] * 6, [v + SNAP] * 6, half, 0.1, POINTS)
+                                                     2 * step, [box[0] + step, box[1] + step, box[2] - step, box[3] - step], [t] * 6, [v] * 6, [v + SNAP] * 6, half, 0.1, 50 * POINTS)           # (a way out of a pocket first, often: still a tenth of the raster's work)
 
     def reach(self, pads, to, box, step, margin, via_wall):
         """[each of `pads`, of one net: 0, or 1 where a way leads from it to one of the pads `to` in the box `box` of cells `step` across, 3 where that one leaves the view round the pad too, as `leave`]"""

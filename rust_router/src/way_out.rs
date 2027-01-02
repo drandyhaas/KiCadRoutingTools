@@ -150,11 +150,11 @@ struct Ask<'a> {
     view: [f64; 4],
 }
 
-/// where a way may end: the windows of pads [(x, y, half its side, layers)]; anywhere past a box; so deep in an area [(layer, outline)], with points along it to go by
+/// where a way may end: the windows of pads [(x, y, half its side, layers)]; anywhere past a box; so deep in an area [(layer, outline)], with some points in them to go by
 enum Goal<'a> {
     Pads(&'a [(f64, f64, f64, u64)]),
     Past([f64; 4]),
-    In(&'a [(usize, Vec<P2>, Vec<P2>)], f64),
+    In(&'a [(usize, Vec<P2>)], f64, &'a [P2]),
 }
 
 impl Goal<'_> {
@@ -162,23 +162,23 @@ impl Goal<'_> {
         match self {
             Goal::Pads(to) => to.iter().any(|w| w.3 >> l & 1 == 1 && (x - w.0).abs() <= w.2 && (y - w.1).abs() <= w.2),
             Goal::Past(b) => x <= b[0] || y <= b[1] || x >= b[2] || y >= b[3],
-            Goal::In(its, deep) => its.iter().any(|(layer, ring, _)| *layer == l && inside(x, y, ring) && off_ring(x, y, ring) >= *deep),
+            Goal::In(its, deep, _) => its.iter().any(|(layer, ring)| *layer == l && inside(x, y, ring) && off_ring(x, y, ring) >= *deep),
         }
     }
 
     /// how far that is at the most, as the crow flies
     fn far(&self, x: f64, y: f64) -> f64 {
-        let to = |d: f64, p: &P2| d.min((x - p.0).hypot(y - p.1));
         match self {
             Goal::Pads(to) => to.iter().fold(f64::INFINITY, |d, w| d.min((x - w.0).hypot(y - w.1))),
             Goal::Past(b) => (x - b[0]).min(y - b[1]).min(b[2] - x).min(b[3] - y).max(0.0),
-            Goal::In(its, _) => its.iter().flat_map(|(_, _, by)| by).fold(f64::INFINITY, to),
+            Goal::In(_, _, by) => by.iter().fold(f64::INFINITY, |d, p| d.min((x - p.0).hypot(y - p.1))),
         }
     }
 }
 
 const FREE: u8 = 1;
 const OWN: u8 = 2;
+const NEAREST: f64 = 0.4; // (mm between the places looked at for the nearest of an area)
 const ALONG: f64 = 0.0125; // (mm between the places asked of a step that leaves its own copper)
 
 impl WayOut {
@@ -547,16 +547,26 @@ impl WayOut {
         self.fits(&[ball], &[], &track, &via, g)?;
         py.detach(|| {
             let q = Ask { net, wall: [sw, vw], s: Sizes { track, via, deep, g, bare: false, hole: 0.0, stands }, view };
-            let areas: Vec<(usize, Vec<P2>, Vec<P2>)> = areas
-                .into_iter()
-                .filter(|(l, ring)| *l < self.nl && ring.len() >= 3)
-                .map(|(l, ring)| {
-                    let by = ring.iter().step_by(ring.len().div_ceil(200)).copied().collect();
-                    (l, ring, by)
-                })
-                .collect();
-            let (goal, none) = (Goal::In(&areas, within), HashMap::default());
-            Ok(!areas.is_empty() && [None, Some(&none)].into_iter().any(|ends| self.leads(&q, ball, self.pads[ball].1, &goal, ends, most)))
+            let areas: Vec<(usize, Vec<P2>)> = areas.into_iter().filter(|(l, ring)| *l < self.nl && ring.len() >= 3).collect();
+            let Some((x, y)) = self.middle(&self.things[self.pads[ball].0]) else { return Ok(false) };
+            // (the nearest places in them, ring by ring round the pad)
+            let round = areas.iter().map(|(_, ring)| Shape::Area(ring.clone(), Vec::new()).round()).fold([x, y, x, y], |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+            let far = ((x - round[0]).max(y - round[1]).max(round[2] - x).max(round[3] - y) / NEAREST) as i32 + 1;
+            let goes = |p: &P2| areas.iter().any(|(_, ring)| inside(p.0, p.1, ring) && off_ring(p.0, p.1, ring) >= within);
+            let mut by: Vec<P2> = Vec::new();
+            for k in 0..=far {
+                let on = |i: i32, j: i32| (x + i as f64 * NEAREST, y + j as f64 * NEAREST);
+                by.extend((-k..=k).flat_map(|i| (-k..=k).map(move |j| (i, j))).filter(|(i, j)| i.abs().max(j.abs()) == k).map(|(i, j)| on(i, j)).filter(goes));
+                if by.len() >= 24 {
+                    break;
+                }
+            }
+            if by.is_empty() {
+                return Ok(false);
+            }
+            let (goal, none) = (Goal::In(&areas, within, &by), HashMap::default());
+            let found = [None, Some(&none)].into_iter().any(|ends| self.leads(&q, ball, self.pads[ball].1, &goal, ends, most));
+            Ok(found)
         })
     }
 }

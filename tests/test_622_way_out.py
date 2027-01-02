@@ -7,7 +7,8 @@ Small boards of four layers drawn at random: an array of balls, parts about it, 
 
 1. what the question answers is what it answers with no way looked for, on the route step's map and by the rasters alone, with the vias on the array's sites as walls and without;
 2. most pads' ways are found so, and none of a pad that the rasters or the map shut in;
-3. arrays that do not fit one another are refused.
+3. a way from a pad into fill (route_bus.supply_cuts: a supply load's) is found only where the raster of that question reads one, and mostly found there;
+4. arrays that do not fit one another are refused.
 """
 import contextlib
 import io
@@ -108,6 +109,19 @@ for seed in range(24):
 rb._ways_found = real
 check('1. the question answers as it does with no way looked for', not wrong, wrong[:4])
 check(f'2. of {asked} asked the way of {found} was found, of none of the {shut} that are shut in', not never and found > asked / 2 and shut > 50, (never[:4], found, asked, shut))
+pours, loose, true = [], [], 0
+for seed in range(12):
+    pcb, bus = board(seed)
+    fixed = set(pcb.nets) if seed % 4 else bus
+    room = way_out.Room(rb._CageCrop(pcb, lambda o: o.net_id in fixed or rb._peer(o)), SIZES, rb.CAGE_STEP, rb.CAGE_VIEW, square=True)
+    for k, p in enumerate([p for f in pcb.footprints.values() for p in f.pads if p.net_id and p.net_id not in bus][::3]):
+        x, y, L = 2.0 + (5 * k + seed) % 14, 2.0 + (3 * k + seed) % 14, CU[1 + k % 2]
+        fill = [(L, [(x, y), (x + 0.9, y), (x + 0.9, y + 0.4), (x + 0.4, y + 0.4), (x + 0.4, y + 0.8), (x, y + 0.8)])]
+        plain, mine = rb._pour_reach(pcb, p, fixed, SIZES, fill), room.into(p, fill, *rb._fill_view(p, fill))
+        true, loose = true + plain, loose + [(seed, p.component_ref, p.pad_number)] * (mine and not plain)
+        pours += [(plain, mine)]
+n = sum(mine for _p, mine in pours)
+check(f'3. of {len(pours)} ways into fill {n} were found of the {true} there are, none where the raster reads none', not loose and n > true / 2 and true < len(pours), (loose[:4], n, true, len(pours)))
 pcb, bus = board(0)
 room = way_out.Room(rb._CageCrop(pcb, lambda o: o.net_id in bus), SIZES, 0.025, 4.0)
 ball = next(p for p in pcb.footprints['U1'].pads if p.net_id > 8)
@@ -119,6 +133,6 @@ for what, its in (('a pad that is none', ([10 ** 6], t, 0.1)), ('a distance past
         let.append(what)
     except ValueError:
         pass
-check('3. what does not fit is refused', not let, let)
+check('4. what does not fit is refused', not let, let)
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
