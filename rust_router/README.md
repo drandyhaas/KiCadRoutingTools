@@ -3,10 +3,10 @@
 The compiled half of KiCad Routing Tools: the Python extension module
 `grid_router`, built from this crate with PyO3. It holds the router's A*
 searches and obstacle map, the search of the nets planned together, the placer's
-anneal, and the inner loops of the `awx/` bus step. The rest is Python
-that calls in here.
+anneal, our own fill of the pours and design rule checks, and the inner loops of
+the `awx/` bus step. The rest is Python that calls in here.
 
-**Current Version: 0.26.0** (the crate version in `Cargo.toml`)
+**Current Version: 0.27.0** (the crate version in `Cargo.toml`)
 
 > **Release note:** the newest published release is
 > [v0.26.0](https://github.com/drandyhaas/KiCadRoutingTools/releases/tag/v0.26.0)
@@ -549,7 +549,11 @@ src/
 ├── pour_ways.rs          # PourCopper: whether a track cuts a pour in two
 ├── plan_ground.rs        # the ground that planned routes take from one another
 ├── raster.rs             # regions drawn on the grid
-├── pour_fill.rs          # our own fill of the pours, as KiCad fills them
+├── pad_cells.rs          # the cells that a pad keeps a track's or a via's middle off
+├── tie_sites.rs          # where a tie between the ground's layers may stand
+├── escape_search.rs      # one ball's way out of a ball array under its pads
+├── pour_fill.rs          # our own fill of the pours, as KiCad fills them: in what order, and what is left out
+├── pour_ground.rs        # ...one pour: from what it keeps clear of to its copper, through its narrow places
 ├── drc/                  # BoardCheck: our own design rule check of a board file, with KiCad's answers
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
 ├── way_out.rs            # awx bus step: a pad's way, looked for point by point before those tests are asked
@@ -561,6 +565,7 @@ src/
 ├── pair_place.rs         # awx ends: the cheapest way of a pair's two legs to one place
 ├── standing.rs           # awx ends: how much is free at a point, by everything that stands on the board
 ├── lane_ways.rs          # awx ends: the shortest ways between two parts past what stands there
+├── lane_runs.rs          # awx ends: the lanes of a part's lattice past its boundary, and which of them cross
 └── way_book.rs           # awx ends: who goes across whom between the parts
 ```
 
@@ -577,6 +582,29 @@ src/
 - **Placement**: a move pays for what it changes. The grid of routing demand is held in whole numbers, so that what a move adds and another takes away leaves nothing behind, and a block of cells wholly inside a net's box is reckoned from five numbers kept for it; a rail's length with one pad moved comes from the tree it had, its whole tree (a Prim eight points at a time) only for a move that is taken; the matching of decaps to pins goes on from the last one's prices
 
 ## Version History
+
+### 0.27.0 (2027-01-02)
+
+A whole chain takes about half the processor time, and asks no KiCad: our own fill of the pours and our own design rule checks are part of the crate.
+
+- **The fill of the pours** (`fill_pours`; `pour_fill.rs`, `pour_ground.rs`, both new): every pour of a board file, as KiCad 10 fills it: priorities, spokes, its own least width and the
+  narrow places KiCad joins, holes, drawn copper, texts, rules that ask a clearance of a pour, pieces that hang on nothing. Of 55,812 pours on 1,251 boards 117 have other pieces
+  than KiCad's, and the links still open are the same on every board. Sixty boards took 15 s where KiCad's process took 309, and a machine without a KiCad lays the same copper (`py_router/pour_fill.py`).
+- **The design rule checks** (`BoardCheck`; `drc/`, new): what `kicad-cli pcb drc` says of a board, from its file: clearances, holes, the edge, sizes, openings of the mask, forbidden places, links still open,
+  spokes, pairs, and the board's own rules with their conditions. What KiCad says by no rule we know is marked. `py_router/board_check.py` is its command line; `check_drc.py`, the chain and the grades read it
+  in place of the checks they had in Python.
+- **The plan of all nets** (`tile_map.rs`, `plan_ground.rs`, new; `plan_search`): a leg's way is read off a map of what the cheapest way to its targets costs, made a tile of 32 x 32 cells at a time from both
+  ends until they meet, where each cell was taken from a heap before: less than half the processor time, ways of the same price (`tests/test_plan_search_same_way.py`). The ground that the routes take from one
+  another is found here too.
+- **Pairs** (`PoseGuide`, `pose_guide.rs`, new): the search of a pair's poses goes by what the ground leaves of the way to its target, two vias and their ground vias given their room, and a pair without a way
+  is known at once.
+- **The placer whole** (`Placement`; `place_model.rs`, `place_grid.rs`, `place_tree.rs`, `place_anneal.rs`, new): the objective, its moves and the run down the temperatures. A move costs a fiftieth of what it did in
+  Python, so a run makes eight times as many in half the time.
+- **Inner loops of the route step**: how far a track stands from other copper (`room.rs`), what of a net hangs together (`NetJoins`, `joins.rs`), whether a track parts a pour (`PourCopper`, `pour_ways.rs`),
+  regions and pads drawn on the grid (`raster.rs`, `pad_cells.rs`), places for the ground's ties (`tie_sites.rs`), a ball's way out under its array (`escape_search.rs`).
+- **Inner loops of the bus step's ends**: the ways of a bus's lanes between its parts (`lane_ways.rs`, `lane_runs.rs`), the cheapest of all ways between two rims (`ends_choice.rs`, `ends_tables.rs`), a pair's two legs
+  (`pair_walk.rs`, `pair_place.rs`), who stands where and who crosses whom (`standing.rs`, `way_book.rs`), a pad's way asked point by point (`way_out.rs`).
+- Each of them gives what the Python before it gave, in the same order of work where the order shows, or is measured against KiCad; the tests name the comparison.
 
 ### 0.26.0 (2026-12-30)
 
