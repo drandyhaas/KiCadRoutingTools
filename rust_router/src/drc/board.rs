@@ -511,7 +511,7 @@ impl Board {
             b"*.CrtYd" | b"F&B.CrtYd" => 1 << F_CRTYD | 1 << B_CRTYD,
             b"*.Fab" | b"F&B.Fab" => 1 << 42 | 1 << 43,
             b"*.Adhes" | b"F&B.Adhes" => 1 << 44 | 1 << 45,
-            b"Inner" => self.all_cu() & !(1 | 1 << self.back()),
+            b"Inner" | b"*In.Cu" => self.all_cu() & !(1 | 1 << self.back()),
             _ => self.layer_bit.get(name).map_or(0, |&k| 1 << k),
         }
     }

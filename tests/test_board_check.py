@@ -315,6 +315,14 @@ def main():
         back = Board()
         back.at('pads on the back of a part on the front')
         back.part([(0, 0, 'A', SMD.replace('F.Cu', 'B.Cu')), (1.2, 0, 'B', SMD.replace('F.Cu', 'B.Cu'))])
+        yard = Board()
+        yard.at('a track over the courtyard of a part on the back')
+        yard.part([(0, 3, 'A', SMD.replace('F.Cu', 'B.Cu'))], '(fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05) (type solid)) (fill no) (layer "B.CrtYd"))'), yard.wire(-1, 0, 1, 0, 'A')
+        yard.items[0] = yard.items[0].replace('(footprint "T:P" (layer "F.Cu")', '(footprint "T:P" (layer "B.Cu")')
+        within = '(version 1)\n(rule "yard" (condition "A.inside%sCourtyard(\'' + re.search(r'"Reference" "(U\d+)"', yard.items[0]).group(1) + '\')") (constraint track_width (min 0.3mm)))\n'
+        deep = Board()
+        deep.at('a track on an inner layer and one on the front through an area on all the inner ones')
+        deep.area(-1, -1, 5, 3, layer='*In.Cu'), deep.items.append(deep.items.pop().replace('(layer "*In.Cu")', '(layers "*In.Cu")')), deep.track(0, 0, 4, 0, 'A', layer='In1.Cu'), deep.track(0, 2, 4, 2, 'A')
         on = '(version 1)\n(rule "side" (condition "A.Type == \'Pad\' && A.Layer == \'%s\'") (constraint clearance (min 1mm)))\n'
         for what, make, want in (
                 ('the pair at the gap of its profile, under that of its class: nothing, whatever the pads at its ends keep', lambda p: profiled(pair(0.15, 0.1).write(p), 'ignore'), {}),
@@ -325,7 +333,10 @@ def main():
                 ('lines farther apart than the profile', lambda p: profiled(pair(0.15, 0.25).write(p), 'error'), {'diff_pair_gap_out_of_range': 1}),
                 ('where no clearance goes by rules the class holds, not the profile', lambda p: profiled(pair(0.15, 0.15).write(p), 'error', gap=0.25), {'clearance': 7}),
                 ('a pad on the back of a part on the front is on the front to a rule', lambda p: back.write(p, on % 'F.Cu'), {'clearance': 1}),
-                ('...and not on the back', lambda p: back.write(p, on % 'B.Cu'), {})):
+                ('...and not on the back', lambda p: back.write(p, on % 'B.Cu'), {}),
+                ('the courtyard of a part on the back is its front one', lambda p: yard.write(p, within % 'Front'), {'track_width': 1}),
+                ('...and not its back one', lambda p: yard.write(p, within % 'Back'), {}),
+                ('an area on all the inner layers forbids there alone', lambda p: deep.write(p), {'items_not_allowed': 1, 'track_dangling': 2})):
             path = make(os.path.join(d, 'five.kicad_pcb'))
             got = board_check(path, refill=False)
             kinds = collections.Counter(v['type'] for v in got['violations'])

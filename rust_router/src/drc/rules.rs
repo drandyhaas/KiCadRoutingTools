@@ -973,6 +973,8 @@ impl Rules {
             self.yards_at.cells_of_box(&bx, |c| {
                 for &y in self.yards_at.at(c) {
                     let (part, side, at, r) = &self.yards[y as usize];
+                    // (the front of a part that is on the back of the board is there)
+                    let side = side ^ b.fps[*part as usize].back as u8;
                     is = is || sides >> side & 1 == 1 && at.meets(&bx) && self.part_named(b, *part, name) && meets(r);
                 }
             });
