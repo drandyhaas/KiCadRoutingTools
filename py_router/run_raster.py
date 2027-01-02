@@ -439,6 +439,7 @@ class Grid:
 
     #: A point this near an edge, in steps, is measured by itself, as is one near the end of a nearly upright slant.
     _NEAR = 1e-5
+    _MANY = 300000
 
     def __init__(self, x0, y0, step, shape):
         self.x0, self.y0, self.step, self.shape = x0, y0, step, (int(shape[0]), int(shape[1]))
@@ -544,12 +545,20 @@ class Grid:
     def _point(self, i, j):
         return self.x0 + (i + 0.5) * self.step, self.y0 + (j + 0.5) * self.step
 
+    def _turns(self, segments):
+        """`segments` in so many turns that none has many more than `_MANY` lines of points to ask about: at once, those of a large board's copper
+        took half a gigabyte for a moment."""
+        if segments is None or not len(segments):
+            return []
+        lines = np.cumsum((np.abs(segments[:, 2] - segments[:, 0]) + 2 * segments[:, 4]) / self.step + 2.0)
+        return np.split(segments, np.searchsorted(lines, np.arange(self._MANY, lines[-1], self._MANY)))
+
     def near(self, segments=None, rects=None):
         """The points nearer than R to one of `segments`, rows (x1, y1, x2, y2, R), or of `rects`, rows (x, y, half
         length, half width, cosine, sine, R) of rectangles turned about their middles; and those in the rectangles."""
         a, b = [], []
         with np.errstate(invalid='ignore', divide='ignore'):
-            if segments is not None and len(segments):
+            for segments in self._turns(segments):
                 x1, y1, x2, y2, R = segments.T
                 ux, uy = x2 - x1, y2 - y1
                 l2 = ux * ux + uy * uy
