@@ -17,7 +17,11 @@ Where the two differ:
 - a piece or a strip within a micrometre or so of the least width may stay in the one and go in the other, and so may a piece that
   touches a via or a track by that much;
 - two pours of one net that overlap grow together here also where a pour of another net comes between them in priority.
+- what is drawn on the copper, on the board's edge and on Margin KiCad keeps a pour off line by line, the letters of a text too; round a text, or a
+  barcode, ours keeps off the box that holds it (`_drawn`), and the run says so: it may leave open there what KiCad joins, never the other way;
+- an outline's corners that stand in are not rounded here where a board lets a pour past its outline.
 """
+import cmath
 import copy
 import json
 import math
@@ -30,7 +34,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
-from shapely import Polygon
+from shapely import LineString, MultiPoint, Polygon, union_all
 
 import plane_fill_model as model
 from check_drc import board_design_rules, board_edge_geometry, graphic_own_pad_nets
@@ -38,11 +42,12 @@ from connectivity import pad_unflashed_layers
 from design_rules import parse_dru
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
-from kicad_exact_fill import _without_fills
-from kicad_parser import (EDGE_CHORD_EPS, _QUOTED_RE, _TEXT_HIDDEN_RE, _TEXT_LAYER_RE, _collect_edge_cuts_segments, _iter_zone_spans, extract_unmodelled_footprint_copper, find_matching_paren, pad_drill_capsule, pad_is_plated_through,
-                          parse_kicad_pcb, read_board_text, release_text_caches, text_to_read, uuid_or_tstamp)
+from kicad_exact_fill import _without_fills, say_not_read
+from kicad_parser import (EDGE_CHORD_EPS, _QUOTED_RE, _TEXT_HIDDEN_RE, _TEXT_LAYER_RE, _bezier_to_segments, _circle_to_segments, _collect_edge_cuts_segments, _footprint_blocks_by_key,
+                          _iter_zone_spans, _shape_layer_names, extract_unmodelled_footprint_copper, find_matching_paren, iter_footprint_shapes, local_to_global, logo_copper_layers,
+                          pad_drill_capsule, pad_is_plated_through, parse_kicad_pcb, read_board_text, release_text_caches, text_to_read, uuid_or_tstamp)
 from list_nets import net_clearance_map_by_id
-from mask_artwork import _graphics
+from mask_artwork import _geoms, _graphics, _rot, _text_box
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
@@ -80,34 +85,15 @@ def fill_board(board_file, out_file=None, project_from=None, text=True):
     return islands, text
 
 
-_WORD = r'(?:"(?:[^"\\]|\\.)*"|[^\s()"]+)'
-#: a text, its own layer behind what it says and where it stands
-_TEXTS = [re.compile(head + rf'\s+(?:locked\s+)?{_WORD}\s*(?:\((?:at|unlocked|locked)\b[^()]*\)\s*)*\(layer\s+"?([^"\s)]+)') for head in (r'\(gr_text', r'\(fp_text\s+\w+', rf'\(property\s+{_WORD}')]
-_KEPT_OFF = re.compile(r'(?:\S*\.Cu|F&B\.Cu|Edge\.Cuts|Margin)$')
-_OTHERS = {'gr_text_box': 'text', 'fp_text_box': 'text', 'table': 'text', 'dimension': 'a dimension', 'target': 'a target', 'barcode': 'a barcode', 'gr_curve': 'a curve', 'fp_curve': 'a curve'}
-_RULES = {'thermal_relief_gap': 'spokes', 'thermal_spoke_width': 'spokes', 'zone_connection': 'how a pad is joined', 'physical_clearance': 'a physical clearance', 'physical_hole_clearance': 'a physical clearance to holes'}
+_RULES = {'thermal_relief_gap': 'spokes', 'thermal_spoke_width': 'spokes', 'zone_connection': 'how a pad is joined', 'physical_clearance': 'a physical clearance'}
 
 
 def unread(text, rules=''):
     """What a board holds that this fill does not read, in words, each kind once: where there is some of it KiCad lays a pour in another
     way. TEXT: the board file's; RULES: that of its .kicad_dru."""
-    its = set()
-    for shown in _TEXTS:
-        for m in shown.finditer(text):
-            if _KEPT_OFF.match(m[1]) and not _TEXT_HIDDEN_RE.search(_QUOTED_RE.sub('""', text[m.start():find_matching_paren(text, m.start())])):
-                its.add(f'text on {m[1]}')
-    for tag, what in _OTHERS.items():
-        for m in re.finditer(rf'\({tag}[\s(]', text) if f'({tag}' in text else ():
-            on = _TEXT_LAYER_RE.search(text, m.start(), find_matching_paren(text, m.start()))
-            if on and _KEPT_OFF.match(on[1]) and not (what == 'a curve' and on[1] == 'Edge.Cuts'):
-                its.add(f'{what} on {on[1]}')
-    its.update('the copper of a part without pads' for row in extract_unmodelled_footprint_copper(text) if row['kind'] == 'logo')
-    for start, _, _ in _iter_zone_spans(text) if '(mode hatch' in text or '(smoothing ' in text else ():
-        head = text[start:find_matching_paren(text, start)].split('(polygon', 1)[0]
-        if '(keepout' not in head:
-            its.update(['a hatched pour'] if re.search(r'\(mode hatch', head) else [], ['a pour with its corners rounded or cut'] if re.search(r'\(smoothing (?:fillet|chamfer)\)', head) else [])
-    its.update(f'a rule for {_RULES[k]}' for r in (parse_dru(rules)[0] if rules else ()) for k in r.constraints if k in _RULES)
-    return sorted(its)
+    its = {'a hatched pour' for start, _, _ in (_iter_zone_spans(text) if '(mode hatch' in text else ())
+           if re.search(r'\(mode hatch', head := text[start:find_matching_paren(text, start)].split('(polygon', 1)[0]) and '(keepout' not in head}
+    return sorted(its | {f'a rule for {_RULES[k]}' for r in (parse_dru(rules)[0] if rules else ()) for k in r.constraints if k in _RULES})
 
 
 def fields(board_file, nets=(), stay=False):
@@ -260,10 +246,11 @@ def _disc(ring):
     return (tuple(c), float(r.mean())) if np.ptp(r) < 2e-5 and np.ptp(sides) < 4e-5 else None
 
 
-def _asked(pcb_data, laid, pads, hole_rule, edge_rule):
+def _asked(pcb_data, laid, drawn, vias, pads, hole_rule, edge_rule):
     """What the clearance rules beside the board set, in place of the clearances: rows of pour, kind, which, nm. By net: 0 a track, 1 a via,
     2 a via's hole, 3 a pour. By its number: 4 a pad, 5 its hole; and where a rule goes by a courtyard or an area (`_placed`), 6 a track
-    (LAID: the track of each row), 7 a via, 8 its hole, 9 a pour."""
+    (LAID: the track of each row), 7 a via (of VIAS), 8 its hole, 9 a pour. DRAWN: the numbers of
+    the rows behind those, which a text or the like is made of (`_drawn`), and what a pour keeps off it where no rule does, f(pour)"""
     rows, held, at = [], {}, None
     for i, z in enumerate(pcb_data.zones):
         nc = model.zone_net_clearances(pcb_data, z)
@@ -274,9 +261,15 @@ def _asked(pcb_data, laid, pads, hole_rule, edge_rule):
             # the pads that come as near as any rule asks
             at = np.array([(p.global_x, p.global_y, math.hypot(p.size_x, p.size_y) / 2 + (p.drill or 0)) for p in pads]).reshape(-1, 3)
             far = max([float((r.constraints.get(k) or {}).get('min') or 0) for r in rules.rules for k in ('clearance', 'hole_clearance')] + [edge_rule])
-            placed = _placed(pcb_data, rules, laid, far)
+            placed = _placed(pcb_data, rules, laid, vias, far)
         # (a teardrop is a track to KiCad's rules)
         nc = _Read(nc, rules, replace(nc.at, type='track') if z.teardrop else nc.at)
+        # (what is drawn has no net, and a text is no drawing to a rule)
+        by_kind = [nc._asked(rules.item_for_net(0, type=kind, layer=z.layer)) for kind in ('graphic', 'text')]
+        rows += [(i, 0, 0, by_kind[0] * NM)] if by_kind[0] is not None else []
+        if any(mm is not None for mm in by_kind):
+            far_off = max(drawn[1](z) if mm is None else mm * NM for mm in by_kind)
+            rows += [(i, 6, k, far_off) for k in drawn[0]]
         if placed:
             nc, more = placed(i, z, nc)
             rows += [(i, *row) for row in more]
@@ -298,6 +291,31 @@ def _asked(pcb_data, laid, pads, hole_rule, edge_rule):
                 said[k] = nc.of_pad(p), None if hole == hole_rule else max(hole, edge_rule) if _unplated_slot(p) else hole
             rows += [(i, 4 + j, k, mm * NM) for j, mm in enumerate(said[k]) if mm is not None]
     return rows
+
+
+def _holes_apart(pcb_data, rules, rows, vias, pads, hole_rule):
+    """A rule for how far copper stays from a hole whatever its net (`physical_hole_clearance`): (the larger of it and of what the ROWS of `_asked`
+    or the board ask, as rows; the holes of vias on a pour's own net, which it keeps free as well: pour, via, mm). Not so those of its own pads."""
+    more, free, name = [], [], 'physical_hole_clearance'
+    far = max([float(r.constraints[name].get('min') or 0) for r in rules.rules if name in r.constraints], default=0.0)
+    if not far:
+        return more, free
+    said = {tuple(r[:3]): r[3] for r in rows}
+    holes = [(8, k, v, rules.via_item(v), v.x, v.y) for k, v in enumerate(vias) if v.drill]
+    holes += [(5, k, p, rules.via_item(p.via) if hasattr(p, 'via') else rules.item_for_pad(p), p.global_x, p.global_y) for k, p in enumerate(pads) if p.drill]
+    at = np.array([h[4:] for h in holes], float).reshape(-1, 2)
+    for i, z in enumerate(pcb_data.zones):
+        pour, ring = rules.item_for_net(z.net_id, type='zone', layer=z.layer), np.array(z.polygon, float)
+        for n in np.flatnonzero(((at > ring.min(0) - far - 5) & (at < ring.max(0) + far + 5)).all(1)).tolist():
+            kind, k, hole, item = holes[n][:4]
+            own = z.net_id and hole.net_id == z.net_id
+            if own and kind == 5 and not hasattr(hole, 'via') or (mm := rules.resolve(name, pour, item, z.layer).min) is None:
+                continue
+            if own:
+                free.append((i, hole, mm))
+            else:
+                more.append((i, kind, k, max(mm * NM, said.get((i, kind, k), said.get((i, 2, hole.net_id), hole_rule * NM) if kind == 8 else hole_rule * NM))))
+    return more, free
 
 
 class _Read(model._Asked):
@@ -328,7 +346,7 @@ def _as_filled(rules):
     return rules
 
 
-def _placed(pcb_data, rules, laid, far):
+def _placed(pcb_data, rules, laid, drilled, far):
     """Where a clearance rule goes by a part's courtyard or a rule area, each thing is asked by itself: f(a pour's number, the pour, its
     clearances) -> (the same, which read the pads so too; the rows of the tracks, vias and pours near it). A pour whose outline comes
     over a courtyard is in it, for all it meets and wherever that lies; in an area it never is. None where no rule goes by a place."""
@@ -348,9 +366,9 @@ def _placed(pcb_data, rules, laid, far):
 
     pours = [pour(z) for z in pcb_data.zones]
     tracks = [rules.track_item(s, yards) for s in laid]
-    vias = [rules.via_item(v, yards) for v in pcb_data.vias]
+    vias = [rules.via_item(v, yards) for v in drilled]
     box = np.array([(min(s.start_x, s.end_x), min(s.start_y, s.end_y), max(s.start_x, s.end_x), max(s.start_y, s.end_y), s.width) for s in laid], float).reshape(-1, 5)
-    disc = np.array([(v.x, v.y, v.x, v.y, v.size) for v in pcb_data.vias], float).reshape(-1, 5)
+    disc = np.array([(v.x, v.y, v.x, v.y, v.size) for v in drilled], float).reshape(-1, 5)
 
     def near(b, ring):
         lo, hi = ring.min(0) - far, ring.max(0) + far
@@ -410,19 +428,190 @@ def _bent(segments):
     return out
 
 
+_WORD = r'(?:"(?:[^"\\]|\\.)*"|[^\s()"]+)'
+_DRAWN = re.compile(rf'\((?:(target|dimension|gr_curve|fp_curve|table|barcode)\b|(gr_text_box|fp_text_box|gr_text|fp_text\s+\w+|property\s+{_WORD})\s+(?:locked\s+)?({_WORD}))')
+_KEPT_OFF = re.compile(r'(?:\S*\.Cu|F&B\.Cu|Edge\.Cuts|Margin)$')
+_ARROW = cmath.exp(1j * math.radians(27.5))     # (the half angle of a dimension's arrow)
+#: how far KiCad's own font moves on at the most, in em: signs that are narrow, wide, and all others (measured, 10.0.6)
+_NARROW, _WIDE, _EM = re.compile(r'[`!\',.:;Iijlft^r()\[\]{}\\]'), re.compile(r'[%MW&+<=>@m-]'), (0.67, 1.34, 1.05)
+
+
+def _drawn(text, footprints):
+    """What is drawn on the copper, on the board's edge and on Margin that reaches us neither as a track nor as a shape: (its layer, what it
+    is, its lines, half their width, its areas), points as complex numbers. What is made of lines is as KiCad draws it, a table or a text
+    box is its frame. A text is the box round it, which it never leaves and does not fill."""
+    spans, done = None, 0
+
+    def numbers(key, block, other=None):
+        m = re.search(rf'\({key}((?:\s+[-+.\deE]+)+)\s*\)', block)
+        return [float(v) for v in m[1].split()] if m else other
+
+    def points(block):
+        return [complex(float(x), float(y)) for x, y in re.findall(r'\(xy\s+([^\s()]+)\s+([^\s()]+)\)', block)]
+
+    def frame(block):
+        (a, b), (c, d) = (numbers(k, block, (0, 0)) for k in ('start', 'end'))
+        return points(block) if '(pts' in block else [complex(a, b), complex(c, b), complex(c, d), complex(a, d)]
+
+    def worded(said, block):
+        mono = {} if '(face ' in block else {'wide': lambda line: sum(_EM[0 if _NARROW.match(c) else 1 if _WIDE.match(c) else 2] if c.isascii() else 1.4 for c in line)}
+        at, angle, box = _text_box(said + block, **mono)
+        return [] if at is None else [complex(at[0] + x, at[1] + y) for x, y in (_rot(p, angle) for p in box)]
+
+    for m in _DRAWN.finditer(text):
+        start, kind = m.start(), m[1] or m[2].split()[0]
+        on = _TEXT_LAYER_RE.search(text, m.end(), m.end() + 400) if start >= done else None
+        if not on or not _KEPT_OFF.match(on[1]):
+            continue
+        done = find_matching_paren(text, start)
+        block = text[m.end():done].replace(' unlocked)', ')')
+        if on.start() > done or _TEXT_HIDDEN_RE.search(_QUOTED_RE.sub('""', block)):
+            continue
+        lines, areas, half, pose = [], [], numbers('width', block, [0.0])[0] / 2, None
+        if kind in ('fp_curve', 'fp_text_box', 'fp_text', 'property'):
+            spans = spans or _footprint_blocks_by_key(text)
+            pose = footprints.get(next((key for a, b, key in spans if a < start < b), None))
+        if kind == 'target':
+            # (a cross in a circle, or an x, whose arms and circle are longer by a third and a half)
+            (x, y), (size,), turned = numbers('at', block), numbers('size', block), block.split(None, 1)[0] == 'x'
+            at, arm, r = complex(x, y), cmath.rect(size * 2 / 3, math.pi / 4) if turned else size / 2, size / (2 if turned else 3)
+            lines = [(at - v, at + v) for v in (arm, arm * 1j)] + [(complex(*a), complex(*b)) for a, b in _circle_to_segments(x, y, r, chord_eps=EDGE_CHORD_EPS)]
+            # (KiCad's pieces of a circle stray as far from it as it lets an arc's; a pen does not count on the edge)
+            half = MAX_ERROR + (half if on[1] != 'Edge.Cuts' else 0)
+        elif kind == 'dimension':
+            said = re.search(rf'\(gr_text\s+({_WORD})', block)
+            head, word = (block[:said.start()], worded(said[1], block[said.end():])) if said else (block, [])
+            half, around = numbers('thickness', head, [2 * half])[0] / 2, numbers('text_frame', head, [0])[0]
+            if word and around:         # (a line goes round the text: 2 a circle)
+                more = Polygon([(v.real, v.imag) for v in word]).buffer(numbers('size', block[said.end():], [1.0])[0], join_style='mitre')
+                more = more.centroid.buffer(1.01 * more.centroid.hausdorff_distance(more)) if around == 2 else more
+                word = [complex(*q) for q in more.exterior.coords[:-1]]
+            lines, areas = _dimension(head, block, points, numbers, word)
+        elif kind.endswith('curve'):
+            # (KiCad's pieces of it stray as far from it as it lets an arc's)
+            lines, half = [(complex(*a), complex(*b)) for a, b in _bezier_to_segments(*((q.real, q.imag) for q in points(block)[:4]), chord_eps=EDGE_CHORD_EPS)], half + MAX_ERROR
+        elif kind == 'table':
+            half = max(float(v) for v in re.findall(r'\(width\s+([\d.]+)\)', block) + ['0']) / 2
+            areas = [frame(text[c.start():find_matching_paren(text, c.start())]) for c in re.compile(r'\(table_cell\b').finditer(text, start, done)]
+        elif kind.endswith('box'):
+            areas = [frame(block)]
+        elif kind == 'barcode':
+            (x, y, *turn), (w, h), (mx, my), (high,) = numbers('at', block), numbers('size', block), numbers('margins', block, [0, 0]), numbers('text_height', block, [0])
+            said = re.search(rf'\(text\s+({_WORD})', block)
+            w, h = max(w / 2 + mx, 0.65 * high * len(said[1] if said else '')), h / 2 + my + 2.5 * high
+            areas = [[complex(x, y) + v * cmath.exp(-1j * math.radians(*turn or [0])) for v in (-w - 1j * h, w - 1j * h, w + 1j * h, -w + 1j * h)]]
+        else:
+            said = m[3].strip('"').replace('%R', '${REFERENCE}').replace('%V', '${VALUE}')
+            said = said.replace('${REFERENCE}', pose.reference).replace('${VALUE}', pose.value) if pose else said
+            areas = [q for q in [worded(f'"{said}"', block)] if q]
+        if pose:
+            if kind.startswith('fp_text') and not kind.endswith('box') or kind == 'property':      # (its turn is the board's already, its place the part's)
+                at = complex(*numbers('at', block)[:2])
+                areas = [[v - at + complex(*local_to_global(pose.x, pose.y, pose.rotation or 0.0, at.real, at.imag)) for v in q] for q in areas]
+            else:
+                lines, areas = ([[complex(*local_to_global(pose.x, pose.y, pose.rotation or 0.0, v.real, v.imag)) for v in q] for q in its] for its in (lines, areas))
+        yield on[1], 'text' if kind in ('gr_text', 'fp_text', 'property') else kind, lines, half, areas
+    for row in extract_unmodelled_footprint_copper(text):
+        # (the picture that a part without pads is: no pad hangs on it, and what it encloses hangs on nothing)
+        if row['kind'] == 'logo' and (part := footprints.get(row['owner_ref'])):
+            block = next(text[a:b] for a, b, key in _footprint_blocks_by_key(text) if key == row['owner_ref'])
+            for tag, shape in iter_footprint_shapes(block):
+                on = [layer for layer in _shape_layer_names(shape) if layer.endswith('.Cu') or layer == 'F&B.Cu']
+                for layer in set(on) - set(logo_copper_layers(on)):         # (on an inner one it reaches us as any other)
+                    for g in _geoms(tag[3:], shape, lambda its: [local_to_global(part.x, part.y, part.rotation or 0.0, *q) for q in its], exact=True, error=0.001):
+                        yield layer, 'picture', [], MAX_ERROR, [[complex(*q) for q in p.exterior.coords[:-1]] for p in getattr(g, 'geoms', [g]) if not p.is_empty]
+
+
+def _dimension(head, block, points, numbers, word):
+    """The lines of a dimension and its areas: its crossbar, its feet and its arrows, or the cross of one that names a centre, and what lies
+    between the end of the line to a text and the WORD, the box round that."""
+    kind = re.search(r'\(type\s+(\w+)\)', head)
+    if not kind:                # (before KiCad 6 each of them is written)
+        its = [points(q) for q in re.findall(r'\(pts((?:\s*\(xy[^()]*\))+)\s*\)', block)]
+        return [pair for q in its for pair in zip(q, q[1:])], [word] if word else []
+    a, b = points(head)[:2]
+    size = {k: (numbers(k, head) or [0.0])[0] for k in ('height', 'orientation', 'leader_length', 'arrow_length', 'extension_height', 'extension_offset')}
+    on, arrow = (b - a) / (abs(b - a) or 1.0), size['arrow_length']
+
+    def tip(p, way):
+        return [(p, p + arrow * way * _ARROW), (p, p + arrow * way / _ARROW)]
+
+    def to_word(p):
+        return [[complex(*q) for q in MultiPoint([(v.real, v.imag) for v in (p, *word)]).convex_hull.exterior.coords[:-1]]] if word else []
+    if kind[1] == 'center':
+        return [(a - v, a + v) for v in (b - a, (b - a) * 1j)], []
+    if kind[1] == 'leader':
+        p = a + size['extension_offset'] * on
+        return [(p, b), *tip(p, on)], to_word(b)
+    if kind[1] == 'radial':
+        knee = b + size['leader_length'] * on
+        return [(a - arrow, a + arrow), (a - arrow * 1j, a + arrow * 1j), (b, knee), *tip(b, on)], to_word(knee)
+    if kind[1] == 'orthogonal':
+        c, d = (complex(a.real + size['height'], q.imag) if size['orientation'] else complex(q.real, a.imag + size['height']) for q in (a, b))
+    else:
+        c, d = a + size['height'] * on * 1j, b + size['height'] * on * 1j
+    lines, way = [(c, d)], (d - c) / (abs(d - c) or 1.0)
+    for foot, end, v in ((a, c, way), (b, d, -way)):
+        up = (end - foot) / (abs(end - foot) or 1.0)
+        lines += [(foot + size['extension_offset'] * up, end + size['extension_height'] * up)]
+        lines += tip(end, v) if '(arrow_direction inward)' not in head else [*tip(end, -v), (end, end - 2 * arrow * v)]
+    return lines, [word] if word else []
+
+
 def _in_the_file(board_file, footprints):
     """What the fill needs of the file itself: what is drawn on the board's edge, in straight pieces with their own ends (KiCad keeps off
-    each by itself, and the outline made of them moves an end to where the next one begins), the shapes on the Margin layer, and the vias
-    without their unused rings."""
+    each by itself, and the outline made of them moves an end to where the next one begins); the shapes that a pour stays as far from as
+    from the edge; the lines and the shapes on copper that reach us in no other way; the vias without their unused rings; and the pours
+    whose corners are rounded or cut, {uuid: (how, mm)}."""
     if not os.path.isfile(board_file):
-        return [], [], {}
+        return [], [], [], {}, {}
     text = text_to_read(board_file)
     on_margin = re.compile(r'\(layer\s+"?(Margin)"?[\s)]')
-    its = (_collect_edge_cuts_segments(text, curve_eps=EDGE_CHORD_EPS),
-           [g for *_, draw in _graphics(text, footprints, on_margin) if draw for g in draw(error=0.001) if not g.is_empty] if on_margin.search(text) else [],
-           _bare_vias(text))
+    edge = _collect_edge_cuts_segments(text, curve_eps=EDGE_CHORD_EPS)
+    off = [g for *_, draw in _graphics(text, footprints, on_margin) if draw for g in draw(error=0.001) if not g.is_empty] if on_margin.search(text) else []
+    copper, boxed = [], set()
+    for layer, what, lines, half, areas in _drawn(text, footprints):
+        if what in ('text', 'barcode') or what == 'dimension' and areas:
+            boxed.add(f'a {what} on {layer}')
+        if layer not in ('Edge.Cuts', 'Margin'):
+            copper.append((layer, lines, half, areas))
+        else:
+            its = [LineString([(a.real, a.imag), (b.real, b.imag)]).buffer(max(half, 1e-4)) for a, b in lines]
+            off.append(union_all(its + [Polygon([(v.real, v.imag) for v in q]).buffer(half, join_style='mitre') for q in areas]))
+    if boxed:
+        say_not_read(sorted(boxed), 'it keeps off the box round that, and is a little smaller there than KiCad\'s')
+    cut = {}
+    for start, _, _ in _iter_zone_spans(text) if '(smoothing ' in text else ():
+        head = text[start:find_matching_paren(text, start)].split('(polygon', 1)[0]
+        if (how := re.search(r'\(smoothing (fillet|chamfer)\)', head)) and (r := re.search(r'\(radius ([\d.]+)\)', head)) and '(keepout' not in head:
+            cut[uuid_or_tstamp(head)] = how[1], float(r[1])
+    its = edge, off, copper, _bare_vias(text), cut
     release_text_caches()
     return its
+
+
+def _cut(ring, how, size, error):
+    """The outline RING of a pour, nm, with the corners that stand out cut off or rounded (HOW), SIZE nm along or round: no further than half of
+    either side. Those that stand in stay: KiCad rounds them too only where the board allows a pour more than its outline. ERROR: of an arc."""
+    its = [complex(*p) for p in ring]
+    its = [p for p, q in zip(its, its[1:] + its[:1]) if p != q]
+    sign, out = math.copysign(1, sum((p.conjugate() * q).imag for p, q in zip(its, its[1:] + its[:1]))), []
+    for a, p, b in zip(its[-1:] + its, its, its[1:] + its[:1]):
+        to, on = a - p, b - p
+        turn = cmath.phase(on / -to) * sign
+        if turn <= 1e-9:
+            out.append(p)
+            continue
+        far = min(size if how == 'chamfer' else size * math.tan(turn / 2), abs(to) / 2, abs(on) / 2)
+        first, last = p + to / abs(to) * far, p + on / abs(on) * far
+        if how == 'chamfer':
+            out += [first, last]
+            continue
+        r = far / math.tan(turn / 2)
+        middle = first + r * 1j * sign * -to / abs(to)
+        n = max(2, math.floor(turn / (2 * math.acos(1 - min(1.0, error / r))) + 0.5)) if r > 0 else 1
+        out += [middle + (first - middle) * cmath.exp(1j * sign * turn * k / n) for k in range(n + 1)]
+    return np.round([(v.real, v.imag) for v in out])
 
 
 def _unplated_slot(pad):
@@ -443,12 +632,12 @@ def board_arrays(pcb_data, board_file=None):
               sides, direction, corner radius; for 2 the number of its ring
     plates    a filled drawing: its ring, layers
     bans      where no pour may be: the ring of its outline, how many rings with its holes' behind it, layers; whether it is kept off as far
-              as the board's edge (a line on the Margin layer)
+              as the board's edge (what is drawn on the Margin layer, a text on the edge)
     free      a drawing that is copper of a net as well: 0 a track or 1 a plate, its number, the net
     zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads (JOIN; 4 a teardrop), relief, spoke width, islands (0 go, 1 stay, 2
               go below the area; 4 more: the other pours stand beside those that go all the same), that area in mm2, the board edge's clearance
     asked     see `_asked`"""
-    on_edge, on_margin, bare = _in_the_file(getattr(pcb_data, 'source_path', '') or '', pcb_data.footprints)
+    on_edge, kept_off, on_copper, bare, cut = _in_the_file(getattr(pcb_data, 'source_path', '') or '', pcb_data.footprints)
     if board_file:
         # (the same board, read beside that file's project and rules)
         pcb_data = copy.copy(pcb_data)
@@ -515,8 +704,13 @@ def board_arrays(pcb_data, board_file=None):
             free += [(0, len(tracks), n) for n in nets]
         tracks.append((*(v * NM for v in ends), half * NM, num[s.layer], s.net_id))
         laid.append(s)
+    for layer, lines, half, areas in on_copper:
+        for l in (l for l in range(len(layers)) if mask([layer]) >> l & 1):
+            tracks += [(a.real * NM, a.imag * NM, b.real * NM, b.imag * NM, half * NM, l, 0) for q in (lines, *(zip(q, q[1:] + q[:1]) for q in areas)) for a, b in q]
+        plates += [(ring([(v.real, v.imag) for v in q]), mask([layer])) for q in areas if len(q) > 2]
+    drilled = [v for v in pcb_data.vias if v.uuid not in bare]
     vias = [(v.x * NM, v.y * NM, v.size * NM / 2, (v.drill or 0) * NM / 2, v.net_id, every if v.via_type == 'through' else mask([l for l in layers if via_on_layer(v, l)]))
-            for v in pcb_data.vias if v.uuid not in bare]
+            for v in drilled]
 
     pads, forms, held = [], [], []
     for p in _pads(pcb_data):
@@ -575,10 +769,18 @@ def board_arrays(pcb_data, board_file=None):
         for g in getattr(whole, 'geoms', [whole]):
             first = ring(g.exterior.coords[:-1])
             bans.append((first, 1 + len([ring(q.coords[:-1]) for q in g.interiors]), mask(area['layers']) if area.get('layers') else every, 0))
-    for shape in on_margin:
+    for shape in kept_off:
         for g in getattr(shape, 'geoms', [shape]):
             first = ring(g.exterior.coords[:-1])
             bans.append((first, 1 + len([ring(q.coords[:-1]) for q in g.interiors]), every, 1))
+
+    off = (range(len(laid), len(tracks)), lambda z: max((z.clearance or 0) * NM, net_gap[z.net_id], net_gap[0], float(rules.get('min_clearance') or 0) * NM))
+    asked = _asked(pcb_data, laid, off, drilled, held, hole_rule, edge_rule) if ruled else []
+    more, free_holes = _holes_apart(pcb_data, design, asked, drilled, held, hole_rule) if ruled and design else ([], [])
+    for i, v, mm in free_holes:
+        at = getattr(v, 'via', v)
+        # (64 corners round the circle)
+        bans.append((ring([a for a, _ in _circle_to_segments(at.x, at.y, (at.drill / 2 + mm + 0.0005) / math.cos(math.pi / 64))]), 1, mask([pcb_data.zones[i].layer]), 0))
 
     # the order of the pours: by priority, and of two alike the one with the larger uuid goes first
     rank = {i: k for k, i in enumerate(sorted(range(len(pcb_data.zones)), key=lambda i: (pcb_data.zones[i].priority or 0, pcb_data.zones[i].uuid.lower(), i)))}
@@ -595,9 +797,13 @@ def board_arrays(pcb_data, board_file=None):
     def whole(points):
         return np.round(np.array(points, float) * NM)
 
+    def outlines_of(z):
+        rings = [whole(q) for q in [z.polygon, *z.holes]]
+        return [_cut(rings[0], cut[z.uuid][0], cut[z.uuid][1] * NM, float(rules.get('max_error') or MAX_ERROR) * NM), *rings[1:]] if z.uuid in cut else rings
+
     return dict(
         tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 22), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 4), free=table(free, 3),
-        zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, laid, held, hole_rule, edge_rule) if ruled else [], 4),
+        zones=table(zones, 11), zone_rings=[outlines_of(z) for z in pcb_data.zones], asked=table([*asked, *more], 4),
         outlines=[whole(q) for q in outer or ()], cutouts=[whole(q) for q in cutouts],
         edges=table([(*a, *b) for a, b in on_edge or [s for q in outline for s in zip(q, [*q[1:], q[0]])] if a != b], 4) * NM,
         net_gap=net_gap, widest=_widest(pcb_data, rules, of_classes, getattr(design, 'rules', ()) if ruled else ()) * NM, least=float(rules.get('min_clearance') or 0) * NM, hole_gap=hole_rule * NM, max_error=float(rules.get('max_error') or MAX_ERROR) * NM)

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """What our own fill does not read is filled by KiCad's check (kicad_exact_fill.filled, pour_fill.unread).
 
-A board is filled by our own fill. One that holds something this does not read, a text on the copper say, is filled by
+A board is filled by our own fill. One that holds something this does not read, a hatched pour or a rule for spokes, is filled by
 `kicad-cli pcb drc --refill-zones --save-board` (KiCad 10 and later) where there is one, and the run says so.
 
-  1. each kind of thing that is not read is found in a board's text, and named; a hidden text is none, nor one on the silkscreen;
-  2. on a scripted KiCad: a board without such a thing is not shown to it; one with a text on the copper is, as a copy without the
+  1. each kind of thing that is not read is found in a board's text or its rules, and named; what is drawn is none
+     (test_pour_fill_drawn.py), nor are an outline's round corners;
+  2. on a scripted KiCad: a board without such a thing is not shown to it; one with a rule for spokes is, as a copy without the
      stored fills, with the board's rules and only the check for open links on; the fills alone are taken from what it saves, and the
      answer is kept; where it fails, or there is none, our own fill is taken, and that is said;
-  3. with kicad-cli: the pour keeps off the text
+  3. with kicad-cli: the pour keeps off a text
 
     python3 tests/test_exact_fill_by_kicad_cli.py
 """
@@ -32,6 +33,7 @@ from test_plane_tap_transaction import FULL, write_board         # noqa: E402
 FAILS = []
 G = ('G', 'B.Cu')
 STORED = ('\t\t(filled_polygon (layer "B.Cu") (pts ' + ' '.join(f'(xy {x} {y})' for x, y in FULL) + '))\n')
+RULE = '(version 1)\n(rule "r" (constraint thermal_spoke_width (opt 0.5mm)))\n'
 TEXT = '\t(gr_text "AB" (at 8 15) (layer "B.Cu") (uuid "00000000-0000-0000-0000-00000000000a") (effects (font (size 1.5 1.5) (thickness 0.3))))\n'
 
 
@@ -41,8 +43,8 @@ def check(what, ok, detail=''):
         FAILS.append(what)
 
 
-def board(tmp, name='b', more=''):
-    """a pour of G on the back with a fill stored over a via of S that was drilled later; MORE: what is on the board besides"""
+def board(tmp, name='b', more='', rule=''):
+    """a pour of G on the back with a fill stored over a via of S that was drilled later; MORE: what is on the board besides; RULE: its rules"""
     path = os.path.join(tmp, name + '.kicad_pcb')
     write_board(path, [('J1', 3, 3, 'G', 'th', 1.6, 1.6), ('J2', 16, 16, 'G', 'th', 1.6, 1.6), ('V', 10, 6, 'S', 'F.Cu', .5, .5)],
                 [('G', 'B.Cu', FULL)], [])
@@ -55,6 +57,9 @@ def board(tmp, name='b', more=''):
     with open(os.path.join(tmp, name + '.kicad_pro'), 'w') as f:
         json.dump({'board': {'design_settings': {'rules': {'min_clearance': 0.17}, 'rule_severities': {'clearance': 'error'}}},
                    'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.22}]}}, f)
+    if rule:
+        with open(os.path.join(tmp, name + '.kicad_dru'), 'w') as f:
+            f.write(rule)
     return path
 
 
@@ -69,12 +74,12 @@ def kinds():
     text = '(gr_text "a (layer) b" (at 1 2 90) %s(layer "%s") (uuid "t") %s(effects (font (size 1 1))))'
     for what, its, rules, want in (
             ('a plain pour', zone % '', '', []), ('a hatched one', zone % '(mode hatch) ', '', ['a hatched pour']),
-            ('one with round corners', zone % '(smoothing fillet) (radius 1) ', '', ['a pour with its corners rounded or cut']),
-            ('a text on the copper', text % ('', 'F.Cu', ''), '', ['text on F.Cu']), ('a text on the edge', text % ('', 'Edge.Cuts', ''), '', ['text on Edge.Cuts']),
+            ('one with round corners', zone % '(smoothing fillet) (radius 1) ', '', []),
+            ('a text on the copper', text % ('', 'F.Cu', ''), '', []), ('a text on the edge', text % ('', 'Edge.Cuts', ''), '', []),
             ('a hidden text', text % ('', 'F.Cu', '(hide yes) '), '', []), ('a text on the silkscreen', text % ('', 'F.SilkS', ''), '', []),
-            ("a part's name on the copper", '(footprint "x" (layer "F.Cu") (property "Reference" "U1" (at 0 0 0) (unlocked yes) (layer "B.Cu") (uuid "p") (effects (font (size 1 1)))) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))', '', ['text on B.Cu']),
-            ('a dimension on Margin', '(dimension (type aligned) (layer "Margin") (uuid "d") (pts (xy 0 0) (xy 1 0)))', '', ['a dimension on Margin']),
-            ('a curve on the copper', '(gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "c"))', '', ['a curve on F.Cu']),
+            ("a part's name on the copper", '(footprint "x" (layer "F.Cu") (property "Reference" "U1" (at 0 0 0) (unlocked yes) (layer "B.Cu") (uuid "p") (effects (font (size 1 1)))) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))', '', []),
+            ('a dimension on Margin', '(dimension (type aligned) (layer "Margin") (uuid "d") (pts (xy 0 0) (xy 1 0)))', '', []),
+            ('a curve on the copper', '(gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "c"))', '', []),
             ('a curve of the edge', '(gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts") (uuid "c"))', '', []),
             ('a rule for spokes', zone % '', '(version 1)\n(rule "r" (constraint thermal_spoke_width (opt 0.5mm)))', ['a rule for spokes']),
             ('a clearance rule', zone % '', '(version 1)\n(rule "r" (constraint clearance (min 0.5mm)))', [])):
@@ -102,11 +107,11 @@ def scripted(tmp):
         (isl, st), said = quiet(kef.refill_islands_ex, board(tmp))
         check('2. a board with nothing of the kind: KiCad is not asked, and the pour keeps off the via', st.ok and len(isl[G]) == 1 and not asked and not said
               and not kef.point_in_poly(10.1, 10.1, isl[G][0]), (st, asked, said))
-        path = board(tmp, 't', TEXT)
+        path = board(tmp, 't', rule=RULE)
         (isl, st), said = quiet(kef.refill_islands_ex, path)
         argv, text, proj = asked[0] if asked else ([], '', {})
-        check('   with a text on the copper: kicad-cli refills and saves a copy of the board, and that is said',
-              st.ok and argv[:3] == ['KICAD-CLI', 'pcb', 'drc'] and {'--refill-zones', '--save-board'} <= set(argv) and argv[-1] != path and 'text on B.Cu' in said and "KiCad's check" in said, (st, argv, said))
+        check('   with a rule for spokes: kicad-cli refills and saves a copy of the board, and that is said',
+              st.ok and argv[:3] == ['KICAD-CLI', 'pcb', 'drc'] and {'--refill-zones', '--save-board'} <= set(argv) and argv[-1] != path and 'a rule for spokes' in said and "KiCad's check" in said, (st, argv, said))
         with open(path) as f:
             given = f.read()
         check('   the copy has the board without its stored fill', text == given.replace(STORED.strip('\t\n'), '') != given, text[-900:])
@@ -129,7 +134,7 @@ def scripted(tmp):
             with open(path, 'a') as f:
                 f.write('\n')
             (isl, st), said = quiet(kef.refill_islands_ex, path)
-            check(f'   {what}: our own fill, and it is said', st.ok and len(isl[G]) == 1 and not kef.point_in_poly(10.1, 10.1, isl[G][0]) and 'as if it were not there' in said, (st, said))
+            check(f'   {what}: our own fill, and it is said', st.ok and len(isl[G]) == 1 and not kef.point_in_poly(10.1, 10.1, isl[G][0]) and 'counts for nothing' in said, (st, said))
     finally:
         kicad_oracle.find_kicad_cli, kef.run_child = was
 
@@ -140,7 +145,7 @@ def with_kicad(tmp):
     if not version or int(version.split('.')[0]) < 10:
         print(f'3. not run: no kicad-cli of KiCad 10 or later here ({version})')
         return
-    (isl, st), _said = quiet(kef.refill_islands_ex, board(tmp, 'k', TEXT))
+    (isl, st), _said = quiet(kef.refill_islands_ex, board(tmp, 'k', TEXT, RULE))
     check(f'3. kicad-cli {version}: the pour keeps off the text and off the via', st.ok and len(isl.get(G, ())) == 1
           and not any(kef.point_in_poly(x, y, isl[G][0]) for x, y in ((8, 15), (10.1, 10.1))) and kef.point_in_poly(8, 12, isl[G][0]), (st, isl))
 

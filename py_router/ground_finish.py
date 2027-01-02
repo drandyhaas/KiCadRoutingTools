@@ -159,10 +159,11 @@ class Fills:
 
     def __init__(self, board, grounds=()):
         self.board, self.grounds, self.folder, self.at, self.n = board, set(grounds), tempfile.TemporaryDirectory(prefix='ground_'), {}, 0
+        self.unread = []            # (what the board holds that our fill does not read, as soon as it was asked)
 
     def ask(self, text, near=False, every=False):
         """the fill of the board's TEXT, NEAR: `staged`; EVERY: as if every field of the grounds stayed. None where it cannot be filled"""
-        from kicad_exact_fill import _without_fills, not_read, say_not_read
+        from kicad_exact_fill import TAKEN, _without_fills, not_read, say_not_read
         from kicad_parser import without_user_lines
         from pour_fill import fields
         text, self.n = _without_fills(without_user_lines(text)), self.n + 1
@@ -171,7 +172,8 @@ class Fills:
         path, anew = staged(text, self.board, folder, near), (key, every) not in self.at
         if anew:
             if not self.at:
-                say_not_read(not_read(path), 'for the questions about the ground they are filled as if it were not there')
+                self.unread = not_read(path)
+                say_not_read(self.unread, 'for the questions about the ground ' + TAKEN)
             try:
                 its, same = fields(path, self.grounds, every)
             except RuntimeError as e:
@@ -488,10 +490,13 @@ def finish(text, pcb, nets, board, given_text='', size=None, drill=None, progres
         vias, said = GT.all_ties(ground)
         pcb.vias.extend(vias)
         return GT.with_vias(text, pcb, vias), said, ground.places
+    def whole(did):
+        """DID, without a count of what is open at the end where the fills did not read all: whoever asks next has KiCad fill the board then"""
+        did.pop('by_spokes')
+        return {**did, 'open': [did['open'][0], None]} if fills.unread and did['open'] else did
     if not size:
         text, did = settle(text, pcb, nets, board, given_text, progress_callback, fills)
-        did.pop('by_spokes')
-        return text, did
+        return text, whole(did)
     text, ties, places = tied(text)
     new, did = settle(text, pcb, nets, board, given_text, progress_callback, fills)
     if new != text:
@@ -507,9 +512,8 @@ def finish(text, pcb, nets, board, given_text='', size=None, drill=None, progres
             did['solid'] += [f'{k[0]}.{k[1]}' for k in few]
             run = Said(new, board, did['nets'], fills=fills)
         ties['ties'] = had + ties['ties']
-    did.pop('by_spokes')
     did.update({k: v for k, v in ties.items() if k != 'left'}, tied=GT.in_words(ties))
-    return new, did
+    return new, whole(did)
 
 
 def in_words(did):

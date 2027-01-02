@@ -187,8 +187,8 @@ def _arc_points(s: Point, m: Point, e: Point, error: float = math.inf) -> Tuple[
             sag)
 
 
-def _text_box(block: str) -> Tuple[Optional[Point], float, List[Point]]:
-    """(anchor, angle, box corners relative to the anchor before rotation)."""
+def _text_box(block: str, wide=lambda line: len(line) * _TEXT_EM_PER_CHAR) -> Tuple[Optional[Point], float, List[Point]]:
+    """(anchor, angle, box corners relative to the anchor before rotation). `wide`: how long a line is, in em."""
     from kicad_parser import find_matching_paren
     at = _AT_RE.search(block)
     s = _STR_RE.search(block)
@@ -203,7 +203,7 @@ def _text_box(block: str) -> Tuple[Optional[Point], float, List[Point]]:
     h, w = (float(sz.group(1)), float(sz.group(2))) if sz else (1.0, 1.0)  # (size H W)
     th = _THICK_RE.search(eff_txt)
     pad = (float(th.group(1)) if th else 0.15 * h) / 2.0
-    width = max(len(ln) for ln in lines) * w * _TEXT_EM_PER_CHAR + 0.25 * h  # + italic slant
+    width = max(wide(ln) for ln in lines) * w + 0.25 * h  # + italic slant
     sp = _LINE_SPACING_RE.search(eff_txt)
     more = (len(lines) - 1) * _TEXT_PITCH * h * max(1.0, float(sp.group(1)) if sp else 1.0)
     height = _TEXT_LINE * h + more

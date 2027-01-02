@@ -14,10 +14,9 @@ remaining actor is the link-router, which cannot handle zone|zone links
 So a board is filled here (`filled`) by our own fill (pour_fill, in Rust),
 which lays the polygons KiCad lays, on any machine, with a KiCad or without.
 Each filled_polygon is one connected island polygon -- island discovery comes
-free with the geometry. What a board may hold that it does not read yet
-(`pour_fill.unread`: a text on the copper, a hatched pour) is said, and KiCad's
-own check fills such a board where a kicad-cli of KiCad 10 or later is
-installed.
+free with the geometry. What a board may hold that it does not read (a hatched
+pour, a rule for spokes: `pour_fill.unread`) is said, and KiCad's own check
+fills such a board where a kicad-cli of KiCad 10 or later is installed.
 
 What asks for KiCad's python (`find_kicad_python`) needs pcbnew itself: the
 plugin's installer, and what compares with it.
@@ -494,6 +493,10 @@ def not_read(board_file: str, by: Optional[str] = None) -> List[str]:
     return unread(text_to_read(board_file), rules)
 
 
+#: how our own fill takes what it does not read, where no KiCad is asked
+TAKEN = 'a hatched pour is filled whole, and such a rule counts for nothing'
+
+
 def say_not_read(what: List[str], then: str) -> None:
     """Said once in a process: that the board holds WHAT (`not_read`), and what is done about it."""
     if what and (then, *what) not in _SAID:
@@ -510,7 +513,7 @@ def filled(board_file: str, by: Optional[str] = None, text: bool = False):
     by = by or board_file
     what = not_read(board_file, by)
     got = _filled_by_kicad(board_file, by) if what else None
-    say_not_read(what, "KiCad's check fills them" if got else 'without a kicad-cli of KiCad 10 or later they are filled as if it were not there')
+    say_not_read(what, "KiCad's check fills them" if got else 'without a kicad-cli of KiCad 10 or later ' + TAKEN)
     if got:
         return parse_filled_islands(got), got if text else None
     islands, its = fill_board(board_file, project_from=by, text=text)
