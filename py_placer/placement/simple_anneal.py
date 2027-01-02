@@ -112,6 +112,7 @@ ACCEPT = 0.1        # the start: the median cost change taken uphill this often
 T_END = 0.02
 LAM_START, LAM_END = 1.0, 10000.0
 TEMPERATURE_SHIFTS = 200    # shifts weighed to find the starting temperature
+FIRST_TENTH = 0.3   # of a run's seconds its first tenth takes: a move taken is the dear kind
 
 
 def rules() -> Dict:
@@ -194,9 +195,8 @@ class Annealer:
                     f"accepted {(kept - self.told[1]) / max(1, made - self.told[0]):.2f}")
                 self.told = (made, kept)
                 if self.started is not None:
-                    # #1483: the first tenth's pace, for a board whose
-                    # anneal runs for minutes
-                    log(f"estimate: about {(time.time() - self.started) * moves / max(1, self.done):.0f} s "
+                    # #1483: for a board whose anneal runs for minutes
+                    log(f"estimate: about {(time.time() - self.started) / FIRST_TENTH:.0f} s "
                         f"for this anneal ({moves} moves)")
                     self.started = None
         return out
