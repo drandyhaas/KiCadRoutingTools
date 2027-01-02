@@ -527,7 +527,7 @@ impl PourGround {
     }
 
     /// Whether what a change divided joins all the same. `parts`: the parts of the fill after it, each its rings; `asks`: groups of them and of the net's own copper
-    /// that have to be joined in one, by number: the parts, and after them the groups of copper (`own`: its rows as `Round`, `of`: the group of each). Joined are two
+    /// that have to be joined in one, by number: the parts, and after them the `groups` of copper (`own`: its rows as `Round`, `of`: the group of each). Joined are two
     /// that a disk of the radius `half` comes from one to the other in the piece, clear of the copper in `standing` but of the net `net` itself and the rows `but`,
     /// each grown by the larger of its clearance and `clearance`, and of `more`, grown already; a part and the copper it touches; and those of `tied`. Left out is one
     /// of the parts `bare` that, with all it reaches, touches none of the net's copper (`all_own`, each a little broader than it is), at the widest reading: on the
@@ -600,7 +600,7 @@ impl PourGround {
             let mut met: Vec<u32> = Vec::new();
             if tile.touches[c] {
                 let (x, y) = self.middle(t, c % SIDE, c / SIDE);
-                met.extend(flood.own.at(t).iter().filter(|&&k| flood.own.its[k as usize].off(x, y) <= 0.0).map(|&k| of[k as usize]));
+                met.extend(flood.own.at(t).iter().filter(|&&k| flood.own.its[k as usize].off(x, y) <= 0.0).map(|&k| parts.len() as u32 + of[k as usize]));
             }
             for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let Some((nt, nc)) = self.step(t, c, di, dj) else { continue };

@@ -62,6 +62,7 @@ import functools
 import math
 import os
 import struct
+import types
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
@@ -876,18 +877,25 @@ class _NetCopper:
                    if t is not None else [])
             self.touch[(L, k)] = idx
             self.links[(L, k)] = {self.comps[L][i] for i in idx}
-        self._elsewhere: Dict[tuple, dict] = {}
+        self._for_flood: Dict[tuple, types.SimpleNamespace] = {}
 
-    def elsewhere(self, layer, k, by_layer):
-        """{component: its group}: what the net's other fill pieces join, all but piece `k` on `layer` (BY_LAYER: the others of that layer)"""
-        got = self._elsewhere.get((layer, k, by_layer))
+    def for_flood(self, layer, k, by_layer):
+        """The net's copper on LAYER for a flood of piece `k` there: `rows`, each piece as `_round_rect` has it; `sure`, the same no larger than the shape
+        the check has, which for a round one is a polygon within it, but those of a pad with an outline of its own; `of`, the group of each of these; `group`
+        {component: its group}; `groups`, how many: what the net's other fill pieces join (BY_LAYER: those on that layer alone), by number"""
+        got = self._for_flood.get((layer, k, by_layer))
         if got is None:
             find, union = _union_find()
             for key, cs in self.links.items():
                 if key != (layer, k) and (not by_layer or key[0] == layer):
                     for c in cs:
                         union(c, ('piece',) + key)
-            got = self._elsewhere[layer, k, by_layer] = {c: find(c) for cs in self.links.values() for c in cs}
+            rows, comps, names = np.array(self.rows.get(layer) or np.empty((0, 8)), dtype=float), self.comps.get(layer, []), {}
+            group = {c: names.setdefault(find(c), len(names)) for c in comps}
+            own = np.flatnonzero(rows[:, 7] == 0).tolist()
+            sure = rows[own, :7]
+            sure[:, 6] = np.minimum(sure[:, 6], 0.98 * (sure[:, 6] + _TOUCH))
+            got = self._for_flood[layer, k, by_layer] = types.SimpleNamespace(rows=rows[:, :7], sure=sure, of=[group[comps[j]] for j in own], group=group, groups=len(names))
         return got
 
 
@@ -1652,12 +1660,7 @@ class PourSplitCheck:
         floods it comes from go wide of every doubt. BEFORE, AFTER: the parts of the fill in the window; TB, TA: what each of them joins; LAID: (the ids of the
         tracks that go, those that come, grown by the clearance)"""
         import shapely
-        n, names, asks, bare = len(after), {}, [], set()
-        elsewhere = {} if self.follow else cu.elsewhere(layer, k, self.by_layer)
-
-        def group(c):
-            """the number of a component's group, after those of the parts"""
-            return n + names.setdefault(elsewhere.get(c, c), len(names))
+        n, asks, bare, copper = len(after), [], set(), cu.for_flood(layer, k, self.by_layer)
         its = np.asarray(after, dtype=object)
         for b, t in zip(before, tb):
             if len(t) < 2 and 'out' not in t:           # (one that reaches the edge may join what lies outside, here and there)
@@ -1668,22 +1671,16 @@ class PourSplitCheck:
                 return False
             if self.follow and not t <= set().union(*(ta[i] for i in over)):
                 return False
-            asks.append([i for i in over if ta[i] & t] + ([] if self.follow else [group(c) for c in t if c != 'out']))
+            asks.append([i for i in over if ta[i] & t] + ([] if self.follow else [n + copper.group[c] for c in t if c != 'out']))
             bare.update(i for i in over if ta[i] == {'out'})
-        tied = [(i, group(c)) for i, t in enumerate(ta) for c in t if c != 'out' and elsewhere.get(c, c) in names]
-        rows = np.array(cu.rows.get(layer) or np.empty((0, 8)), dtype=float)
-        # (of the net's copper that the flood looks for no more than the polygon has that stands for it, and none of a pad with an outline of its own)
-        named = [names.get(elsewhere.get(c, c)) for c in cu.comps.get(layer, ())] if names else []
-        own = [j for j, g in enumerate(named) if g is not None and not rows[j, 7]]
-        sure = rows[own, :7]
-        sure[:, 6] = np.minimum(sure[:, 6], 0.98 * (sure[:, 6] + _TOUCH))
+        tied = [] if self.follow else [(i, n + copper.group[c]) for i, t in enumerate(ta) for c in t if c != 'out']
         zc = max(zclr, self._clearance(zn, layer))
         gone = [(*at, r + max(zc, self._clearance(it.net_id, layer)) + _TOUCH) for it in self._gone.get(layer, ((),))[0] if it.net_id != zn for *at, r, _box in (_round_rect(it),)] if bare else []
         skip, more = laid
         standing, _its, at = self._index[layer]
         return self._ground(self._fill()[(zn, layer)][k]).joined(
             half, standing, zn, zc, [at[i] for i in skip if i in at], more, [[shapely.get_coordinates(r) for r in shapely.get_rings(a)] for a in after],
-            sure, [n + named[j] for j in own], len(names), tied, asks, sorted(bare), rows[:, :7], np.array(gone, dtype=float).reshape(-1, 7), _TOUCH)
+            copper.sure[:0] if self.follow else copper.sure, copper.of, copper.groups, tied, asks, sorted(bare), copper.rows, np.array(gone, dtype=float).reshape(-1, 7), _TOUCH)
 
     def _parted_at(self, zn, layer, k, cu, window, windows, half, web, zclr, laid):
         """`_split`'s answer at half the pour's least width HALF, in a WINDOW wide enough to settle it (kept in WINDOWS)"""
