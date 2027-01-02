@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""An escape search of the under-pad engine is asked whether it has a way at all (_Occ.way_out).
+"""An escape search of the under-pad engine is asked whether it has a way at all (escape_search.rs).
 
 A ball that is shut in has none, and the search says so only after it has been at every cell it can come to: of the
-searches of a dense array's fan-out those took 175 of 179 seconds. The answer is read off a labelled map instead. It has
-to be the search's own, or a ball that has a way loses it:
+searches of a dense array's fan-out those took 175 of 179 seconds. The same steps without their costs answer it. It has
+to be the search's own answer, or a ball that has a way loses it:
 
   1. On random maps -- stamps, the ball's own ground lifted, foreign copper in it, stamps that some nets may cross, a side
-     to leave on, layers and vias -- the answer is that of a walk over the search's own steps, cell by cell.
+     to leave on, layers and vias -- the search asked at its first cell finds the way that it finds when it is never asked, and
+     there is one where a walk over its steps, cell by cell, comes out.
   2. On a ball array, fanned out with the question asked at the first cell and with it never asked: the same tracks,
-     the same vias, the same balls left out; and there were searches it ended.
+     the same vias, the same balls left out.
 """
 import contextlib
 import io
@@ -19,9 +20,12 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
+import numpy as np  # noqa: E402
+
 import bga_fanout.underpad as up  # noqa: E402
 from bga_fanout import generate_bga_fanout  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
+from routing_utils import _kernels  # noqa: E402
 
 STEPS = [(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b]
 ON_SIDE = {'left': lambda c, box: c[0] < box[0], 'right': lambda c, box: c[0] > box[2], 'up': lambda c, box: c[1] < box[1], 'down': lambda c, box: c[1] > box[3]}
@@ -56,6 +60,13 @@ def walk(occ, start, on, lifted, net, box, side, via_at):
     return False
 
 
+def found(occ, start, on, lifted, net, box, side, via_at, asked_at):
+    """The search's way from START and what it costs, None without one, asked at the ASKED_ATth cell whether there is any"""
+    grid, owned = ([np.frombuffer(g, dtype=kind) for g in its or ()] for its, kind in ((occ.grid, np.uint8), (occ.owned, np.uint16)))
+    return _kernels().escape_search((occ.nx, occ.ny), grid, box, start, lifted[None], (), {li: lifted[None] - lifted[li] for li in range(3)}, sorted(on), side, None,
+                         (owned, [bool(its) and net in its for its in occ.owned_nets]) if owned else None, [None] * 3, net, {}, via_at and (14.0, via_at), asked_at, False)[0]
+
+
 def test_the_answer_is_the_searchs():
     said = {True: 0, False: 0}
     for seed in range(1500):
@@ -78,35 +89,28 @@ def test_the_answer_is_the_searchs():
         via_at = rng.choice([None, lambda ix, iy: True, lambda ix, iy: (ix, iy) not in no_via])
         ask = (sx, sy, rng.randrange(3)), on, lifted, rng.randint(1, 4), box, rng.choice([None, None, *ON_SIDE]), via_at
         want = walk(occ, *ask)
-        assert occ.way_out(*ask) == want, (seed, want)
+        way = found(occ, *ask, 1)
+        assert way == found(occ, *ask, 10 ** 9) and (way is not None) == want, (seed, want)
         said[want] += 1
     assert min(said.values()) > 300, said
 
 
 def fanned(at):
-    """The array of an in-repo board fanned out, the question asked at the ATth cell; and what it was answered"""
+    """The array of an in-repo board fanned out, the question asked at the ATth cell"""
     pcb = parse_kicad_pcb(os.path.join(ROOT, 'kicad_files', 'glasgow_revC.kicad_pcb'))
-    was, ask, said = up.WAY_ASKED_AT, up._Occ.way_out, []
-
-    def spy(*a, **k):
-        said.append(ask(*a, **k))
-        return said[-1]
-    up.WAY_ASKED_AT, up._Occ.way_out = at, spy
+    was, up.WAY_ASKED_AT = up.WAY_ASKED_AT, at
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             tracks, vias, *_rest = generate_bga_fanout(pcb.footprints['U30'], pcb, layers=['F.Cu', 'B.Cu'], track_width=0.1, clearance=0.1, via_size=0.45,
                                                        via_drill=0.2, escape_method='underpad', net_filter=['*', '!GND', '!+*'])
     finally:
-        up.WAY_ASKED_AT, up._Occ.way_out = was, ask
-    return [sorted(tuple(sorted((k, str(v)) for k, v in o.items())) for o in its) for its in (tracks, vias)], said
+        up.WAY_ASKED_AT = was
+    return [sorted(tuple(sorted((k, str(v)) for k, v in o.items())) for o in its) for its in (tracks, vias)]
 
 
 def test_the_fanout_is_the_same():
-    asked, said = fanned(1)
-    never, none = fanned(10 ** 9)
-    assert not none
-    assert asked == never and asked[0]
-    assert said.count(False) > 5, (len(said), said.count(False))
+    asked = fanned(1)
+    assert asked == fanned(10 ** 9) and asked[0]
 
 
 if __name__ == '__main__':

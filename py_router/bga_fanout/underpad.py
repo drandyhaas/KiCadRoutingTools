@@ -100,8 +100,10 @@ def _pad_extent(pad):
     return pad.global_x, pad.global_y, max(pad.size_x, pad.size_y) / 2.0
 
 
-#: After so many cells an escape search is asked whether it has a way at all (_Occ.way_out): they take as long as the answer does on a large array
+#: After so many cells an escape search is asked whether it has a way at all: they take as long as the answer does on a large array
 WAY_ASKED_AT = 2000
+#: No movable passive's pad on a cell (_Occ.soft)
+NO_PAD = -2 ** 31
 
 
 _REL_DISK_SPANS = {}
@@ -187,12 +189,10 @@ class _Occ:
         # but leaves a PAD-SEGMENT graze the cap-placement step may be unable
         # to move away from (an 0805 doesn't fit between two escape legs), so
         # routes prefer to avoid these cells and only pay when boxed in.
-        # soft_owner records the pad's net per cell (-1 once two nets share a
-        # cell): a route crossing its OWN cap's pad is no graze and pays
-        # nothing.
-        self.soft = [bytearray(self.nx * self.ny) for _ in range(self.nl)]
-        self.soft_owner = {}
-        self.has_soft = False
+        # Each layer's, None until something is marked, has the pad's net per
+        # cell (-1 once two nets share a cell, NO_PAD where there is none): a
+        # route crossing its OWN cap's pad is no graze and pays nothing.
+        self.soft = [None] * self.nl
         # One shared run of set bytes for the block_* slice blits (sliced to
         # length per span); ny is the longest span any column can need.
         self._ones = b'\x01' * self.ny
@@ -641,79 +641,6 @@ class _Occ:
     def blocked(self, li, ix, iy):
         return self.grid[li][ix * self.ny + iy]
 
-    def way_out(self, start, on, lifted, net_id, box, side=None, via_at=None):
-        """WHETHER THE ESCAPE SEARCH (generate_underpad_escape's astar) HAS A WAY AT ALL from `start` (ix, iy, layer) to a cell outside
-        `box` (x0, y0, x1, y1), on its left / right / up / down where `side` names one. A search without one asks every cell it can come
-        to before it says so, in Python: 175 of the 179 s of a dense array's searches, and some milliseconds here.
-
-        A straight step needs its cell free, a diagonal one the two cells beside it as well, so the search comes to those cells that
-        hang together side by side with the start, whatever the steps cost: a labelled map, a layer at a time (`on`: the layers a track
-        may run on). Free is what the search steps on: no stamp, or one in the ball's own ground (`lifted`: {layer: cells}), and no owned
-        stamp of other nets. `via_at(ix, iy)`, None where no via may be set: whether one may stand there, asked of cells of the
-        ball's own ground (lifted[None]) alone; but at the start the layer it goes down to has to be open there."""
-        import numpy as np
-        from scipy import ndimage
-        x0, y0, x1, y1 = box
-        a0, b0, a1, b1 = max(x0 - 1, 0), max(y0 - 1, 0), min(x1 + 1, self.nx - 1), min(y1 + 1, self.ny - 1)
-        sx, sy, top = start
-        # (the row or column of cells beyond each edge of the box, where the map has one)
-        rims = [(what, at) for what, at, there in (('left', np.s_[0, :], a0 < x0), ('right', np.s_[-1, :], a1 > x1),
-                                                   ('up', np.s_[:, 0], b0 < y0), ('down', np.s_[:, -1], b1 > y1)) if there]
-        maps = {}
-
-        def of(li):
-            """(the pieces of layer li, those that reach the outside)"""
-            if li not in maps:
-                cut = lambda g, kind: np.frombuffer(g, dtype=kind).reshape(self.nx, self.ny)[a0:a1 + 1, b0:b1 + 1]        # noqa: E731
-                free = cut(self.grid[li], np.uint8) == 0
-                for ix, iy in lifted.get(li, ()):
-                    if a0 <= ix <= a1 and b0 <= iy <= b1:
-                        free[ix - a0, iy - b0] = True
-                if self.owned is not None:
-                    free &= np.array([not n or net_id in its for n, its in enumerate(self.owned_nets)])[cut(self.owned[li], np.uint16)]
-                if li == top:
-                    free[sx - a0, sy - b0] = True
-                for what, at in rims:
-                    if side and what != side:
-                        free[at] = False
-                its = ndimage.label(free)[0]
-                maps[li] = its, {n for what, at in rims if not side or what == side for n in its[at].tolist()} - {0}
-            return maps[li]
-
-        def comes_out(via):
-            """...a via standing where `via` says"""
-            come, new = {li: set() for li in on}, []
-            if top in come:
-                come[top].add(int(of(top)[0][sx - a0, sy - b0]))
-                new.append(top)
-            at = [(sx, sy)] if (sx, sy) in lifted[None] else []         # (cells to change the layer at, as they are come to)
-            while True:
-                if any(come[li] & of(li)[1] for li in new):
-                    return True
-                if via_at is None:
-                    return False
-                for li in new:
-                    its = of(li)[0]
-                    at += [c for c in lifted[None] if a0 <= c[0] <= a1 and b0 <= c[1] <= b1 and int(its[c[0] - a0, c[1] - b0]) in come[li]]
-                new = []
-                for c in dict.fromkeys(at):
-                    a, b = c[0] - a0, c[1] - b0
-                    for li in on:
-                        if c != (sx, sy) and self.blocked(li, *c):
-                            continue
-                        its = of(li)[0]
-                        # (its foot may stand on a stamped cell: the track goes on to those beside it)
-                        got = {int(its[a, b])} - {0} or {int(its[q]) for q in ((a - 1, b), (a + 1, b), (a, b - 1), (a, b + 1))
-                                                          if 0 <= q[0] < its.shape[0] and 0 <= q[1] < its.shape[1]} - {0}
-                        if got - come[li] and via(*c):
-                            come[li] |= got
-                            new.append(li)
-                at, new = [], list(dict.fromkeys(new))
-                if not new:
-                    return False
-        # (first as if a via might stand anywhere: most have no way even so, and no place is judged for them)
-        return comes_out(lambda ix, iy: True) and (via_at is None or comes_out(via_at))
-
     def _owned_tag(self, owners):
         tag = self._owned_at.get(owners)
         if tag is None:
@@ -841,32 +768,21 @@ class _Occ:
         e = np.frombuffer(self.edge, dtype=np.uint8)
         e |= off
 
+    @property
+    def has_soft(self):
+        return any(g is not None for g in self.soft)
+
     def mark_soft_layer(self, li, x, y, r, net_id):
-        # The cells of _disk, column run by column run, in its order (the
-        # owner dict's insertion order is unchanged).
-        g = self.soft[li]
-        ny = self.ny
-        ones = self._ones
-        so = self.soft_owner
-        for a, b0, b1 in self._disk_spans(x, y, r):
-            s = a * ny
-            g[s + b0:s + b1 + 1] = ones[:b1 - b0 + 1]
-            for idx in range(s + b0, s + b1 + 1):
-                key = (li, idx)
-                owner = so.get(key)
-                if owner is None:
-                    so[key] = net_id
-                elif owner != net_id:
-                    so[key] = -1
-        self.has_soft = True
+        from routing_utils import _kernels
+        if self.soft[li] is None:
+            import numpy as np
+            self.soft[li] = np.full(self.nx * self.ny, NO_PAD, dtype=np.int32)
+        _kernels().mark_soft(self.soft[li], self.ny, list(self._disk_spans(x, y, r)), net_id)
 
     def soft_foreign(self, li, ix, iy, net_id):
         """True if (ix, iy) on layer li lies in a soft keep-out owned by a
         DIFFERENT net (crossing one's own cap pad is not a graze)."""
-        idx = ix * self.ny + iy
-        if not self.soft[li][idx]:
-            return False
-        return self.soft_owner.get((li, idx)) != net_id
+        return self.soft[li] is not None and self.soft[li][ix * self.ny + iy] not in (NO_PAD, net_id)
 
     def seg_soft_hits(self, li, p, q, net_id, exempt=None):
         """Number of sampled cells on the centerline p->q that lie in a
@@ -2140,16 +2056,12 @@ def generate_underpad_escape(footprint: Footprint,
                 sites[ix, iy] = via_ok is None or bool(via_ok(*occ.xy(ix, iy), (ix, iy) == (sx, sy)))
             return sites[ix, iy]
 
-        def has_way():
-            its = {li: home - cv_all - ((cv_lay or {}).get(li) or _EMPTY) for li in route_layers}
-            return occ.way_out((sx, sy, start[2]), route_layers, {None: home, **its}, net_id, (bx0, by0, bx1, by1), side, via_at if allow_via else None)
         start = (sx, sy, top_idx if start_layer is None else start_layer)
         cells = lambda its, kind=np.uint8: [np.frombuffer(g, dtype=kind) for g in its]        # noqa: E731
         found, reached = _kernels().escape_search(
             (occ.nx, occ.ny), cells(occ.grid), (bx0, by0, bx1, by1), start, home, cv_all, cv_lay or None, sorted(route_layers), side, goal,
             None if occ.owned is None else (cells(occ.owned, np.uint16), [bool(its) and net_id in its for its in occ.owned_nets]),
-            (cells(occ.soft), occ.soft_owner) if occ.has_soft else None, net_id, occ.pour_soft or {}, (via_cost, via_at) if allow_via else None,
-            has_way, WAY_ASKED_AT, reach_out is not None)
+            occ.soft, net_id, occ.pour_soft or {}, (via_cost, via_at) if allow_via else None, WAY_ASKED_AT, reach_out is not None)
         if reach_out is not None:
             reach_out.update(reached)
         if found is not None and cost_out is not None:

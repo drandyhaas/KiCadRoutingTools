@@ -84,7 +84,7 @@ def _build(shapes, clear_each):
 
 def _state(occ):
     return ([bytes(g) for g in occ.grid], bytes(occ.edge or b''),
-            [bytes(g) for g in occ.soft], list(occ.soft_owner.items()))
+            [g is not None and g.tolist() for g in occ.soft])
 
 
 def test_memo_grids_equal_fresh_grids():
@@ -135,20 +135,13 @@ def test_lattice_and_cell_eps_key_the_memo():
 def test_mark_soft_layer_matches_per_cell_loop():
     _, _, _, soft = _shapes(5)
     occ = _Occ(BOUNDS, RES, LAYERS)
-    g = [bytearray(occ.nx * occ.ny) for _ in LAYERS]
-    owner = {}
+    owner = [[up.NO_PAD] * (occ.nx * occ.ny) for _ in LAYERS]
     for li, x, y, r, net in soft:
         occ.mark_soft_layer(li, x, y, r, net)
         for a, b in occ._disk(x, y, r):
             idx = a * occ.ny + b
-            g[li][idx] = 1
-            o = owner.get((li, idx))
-            if o is None:
-                owner[(li, idx)] = net
-            elif o != net:
-                owner[(li, idx)] = -1
-    assert [bytes(x) for x in occ.soft] == [bytes(x) for x in g]
-    assert list(occ.soft_owner.items()) == list(owner.items())
+            owner[li][idx] = net if owner[li][idx] in (up.NO_PAD, net) else -1
+    assert [x.tolist() if x is not None else [up.NO_PAD] * (occ.nx * occ.ny) for x in occ.soft] == owner
 
 
 def test_memo_is_bounded():
