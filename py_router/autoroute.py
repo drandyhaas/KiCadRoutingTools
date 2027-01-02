@@ -5815,8 +5815,8 @@ def main():
                          'part\'s paste and does not guarantee the gap. Recorded in '
                          'the output (default: the recorded value, else -1)')
     ap.add_argument('--write-fill', action='store_true',
-                    help='write the shipped board with its zones FILLED (KiCad\'s own '
-                         'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
+                    help='write the shipped board with its zones FILLED, as KiCad '
+                         'fills them, so it reads no phantom '
                          'plane opens when opened or graded before a refill (#910)')
     args = ap.parse_args()
 

@@ -9,12 +9,11 @@ grid, measures every fill cell's distance to the copper boundary (iterative
 erosion, no scipy), and stamps a soft per-cell cost on the zone's layer
 that is negligible mid-pour and steep at necks.
 
-The copper rasterized is the EXACT KiCad fill when available (a ZONE_FILLER
-refill of the batch's input board via kicad_exact_fill -- so voids cut by
+The copper rasterized is the fill KiCad gives the batch's input board
+(kicad_exact_fill, our own fill -- so voids cut by
 fanout barrels and earlier copper make the surviving straits expensive,
 which is the "penalize what would break the plane" semantics), falling back
-to the drawn zone outline when no board file / KiCad python exists (live GUI
-boards). For a full-board outline the fallback prices only a board-edge
+to the drawn zone outline where nothing can be filled. For a full-board outline the fallback prices only a board-edge
 band -- near-useless; the exact fill is the real lever.
 
 Delivery reuses the congestion-field transport (#424 Phase D): the field is

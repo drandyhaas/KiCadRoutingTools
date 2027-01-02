@@ -267,7 +267,7 @@ class AutorouteOptionsPanel(wx.Panel):
         grid.AddSpacer(0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")
         self.write_fill.SetToolTip(
-            "Write the shipped board with its zones filled by KiCad's own filler, so "
+            "Write the shipped board with its zones filled as KiCad fills them, so "
             "it reads no phantom plane opens when opened or graded before a refill.")
         grid.Add(self.write_fill, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)

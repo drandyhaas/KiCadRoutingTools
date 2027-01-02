@@ -12973,14 +12973,13 @@ For differential pair routing, use route_diff.py:
     parser.add_argument("--add-teardrops", action="store_true",
                         help="Add teardrop settings to all pads and vias in output file")
     parser.add_argument("--write-fill", action="store_true",
-                        help="After writing the board, fill its zones with "
-                             "KiCad's own ZONE_FILLER so the deliverable "
+                        help="After writing the board, fill its zones as KiCad "
+                             "fills them, so that the deliverable "
                              "carries (filled_polygon ...) blocks (#910). "
                              "Without it the board ships zone OUTLINES only, "
                              "and a grade without --refill-zones reports "
-                             "plane opens that are not real. Needs KiCad's "
-                             "bundled python; the sibling .kicad_pro and its "
-                             "net classes are preserved.")
+                             "plane opens that are not real. Nothing else in "
+                             "the file changes.")
     parser.add_argument("--stats", action="store_true",
                         help="Collect and print A* search statistics for debugging heuristic efficiency")
 
