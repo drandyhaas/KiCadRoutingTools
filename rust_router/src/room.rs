@@ -9,7 +9,7 @@
 //! expression in the same order, C's `hypot` as numpy's. What differs is how many items are asked: the nearest first, and none whose
 //! exact distance is past the best that was found.
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap;
@@ -799,7 +799,36 @@ impl DrawnPads {
     }
 }
 
+/// Whether a corner of one polygon, of those in the box from `lo` to `hi`, lies within `near` of a side of another
+#[pyfunction]
+fn corner_by_side(corners: PyReadonlyArray2<f64>, ring: PyReadonlyArray2<f64>, lo: (f64, f64), hi: (f64, f64), near: f64) -> bool {
+    let (corners, ring) = (corners.as_array(), ring.as_array());
+    let its: Vec<(f64, f64)> = corners.rows().into_iter().map(|c| (c[0], c[1])).filter(|c| c.0 >= lo.0 && c.0 <= hi.0 && c.1 >= lo.1 && c.1 <= hi.1).collect();
+    let (mut a, mut b) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for c in &its {
+        a = (a.0.min(c.0), a.1.min(c.1));
+        b = (b.0.max(c.0), b.1.max(c.1));
+    }
+    let n = ring.nrows();
+    (0..n).any(|k| {
+        let (x1, y1, x2, y2) = (ring[[k, 0]], ring[[k, 1]], ring[[(k + 1) % n, 0]], ring[[(k + 1) % n, 1]]);
+        if x1.max(x2) < a.0 - near || y1.max(y2) < a.1 - near || x1.min(x2) > b.0 + near || y1.min(y2) > b.1 + near {
+            return false;
+        }
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        let l2 = dx * dx + dy * dy;
+        let l2 = if l2 > 0.0 { l2 } else { 1.0 };
+        its.iter().any(|&(x, y)| {
+            let (u, v) = (x - x1, y - y1);
+            let s = unit((u * dx + v * dy) / l2);
+            let (p, q) = (u - s * dx, v - s * dy);
+            p * p + q * q <= near * near
+        })
+    })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(corner_by_side, m)?)?;
     m.add_class::<DrawnPads>()?;
     m.add_class::<TrackRows>()?;
     m.add_class::<PadRows>()?;

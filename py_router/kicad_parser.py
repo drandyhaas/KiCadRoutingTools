@@ -5426,8 +5426,10 @@ def drop_pad_containing_cutouts(board_info, pads_by_net):
             kept.append(c)
             continue
         n_inside = 0
+        xs, ys = zip(*c)
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)     # (beyond the box round it nothing is in it)
         for (px, py) in pad_xy:
-            if _pt_in_ring(px, py, c):
+            if x0 <= px <= x1 and y0 <= py <= y1 and _pt_in_ring(px, py, c):
                 n_inside += 1
                 if n_inside >= 2:
                     break

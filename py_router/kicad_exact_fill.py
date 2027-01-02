@@ -1262,25 +1262,11 @@ def abutting_islands(islands):
     a point of the other. Outlines that touch have a corner of one on an edge
     of the other, so the corners near the other's box are measured."""
     import numpy as _np
+    from routing_utils import _kernels
+    corner_by_side = _kernels().corner_by_side
     P = [_np.asarray([q[:2] for q in poly], dtype=float) for _l, poly in islands]
     lo = [p.min(axis=0) - _ABUT_MM for p in P]
     hi = [p.max(axis=0) + _ABUT_MM for p in P]
-
-    def corner_on_edge(c, p, l, h):
-        c = c[((c >= l) & (c <= h)).all(axis=1)]
-        if not len(c):
-            return False
-        a, b = p, _np.roll(p, -1, axis=0)
-        cl, ch = c.min(axis=0) - _ABUT_MM, c.max(axis=0) + _ABUT_MM
-        k = ((_np.maximum(a, b) >= cl) & (_np.minimum(a, b) <= ch)).all(axis=1)
-        a, d = a[k], b[k] - a[k]
-        l2 = (d ** 2).sum(axis=1)
-        for i in range(0, len(c), 256):
-            v = c[i:i + 256, None, :] - a[None, :, :]
-            s = _np.clip((v * d).sum(axis=2) / _np.where(l2 > 0, l2, 1.0), 0.0, 1.0)
-            if (((v - s[:, :, None] * d) ** 2).sum(axis=2) <= _ABUT_MM ** 2).any():
-                return True
-        return False
 
     by_layer: dict = {}
     for i, (layer, _p) in enumerate(islands):
@@ -1292,9 +1278,8 @@ def abutting_islands(islands):
             for m in _np.flatnonzero(((L[k + 1:] <= H[k]) & (H[k + 1:] >= L[k])
                                       ).all(axis=1)).tolist():
                 j = idx[k + 1 + m]
-                l, h = _np.maximum(lo[i], lo[j]), _np.minimum(hi[i], hi[j])
-                if corner_on_edge(P[i], P[j], l, h) \
-                        or corner_on_edge(P[j], P[i], l, h):
+                l, h = (tuple(c.tolist()) for c in (_np.maximum(lo[i], lo[j]), _np.minimum(hi[i], hi[j])))
+                if corner_by_side(P[i], P[j], l, h, _ABUT_MM) or corner_by_side(P[j], P[i], l, h, _ABUT_MM):
                     out.append((i, j))
     return out
 

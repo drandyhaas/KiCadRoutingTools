@@ -1077,13 +1077,16 @@ def _foreign_seg_rows(pcb_data, layer, net_id, x1, y1, x2, y2, far):
 _NET_EXCESS_CACHE = {}
 
 
+_NO_MAP = {}            # (one and the same wherever none is given: a new one each time has another id, and the table was made anew)
+
+
 def _net_asks(net_clearances, track_clearances, base_clearance):
     """(what each net's copper asks over `base_clearance` (#436/#735), max(0, max(nc.get(f, base), tc.get(f, 0)) - base), as an array by the net's id; the
     most of it). A net past its end asks nothing. An entry holds copies of the two maps it was built from and is
     used only while both maps still equal them, so a map edited in place (same object, same length, new value)
     rebuilds the table instead of returning the old one."""
-    _nc = net_clearances or {}
-    _tc = track_clearances or {}
+    _nc = net_clearances or _NO_MAP
+    _tc = track_clearances or _NO_MAP
     key = (id(_nc), len(_nc), id(_tc), len(_tc), base_clearance)
     hit = _NET_EXCESS_CACHE.get(key)
     if hit is None or hit[0] != _nc or hit[1] != _tc:
