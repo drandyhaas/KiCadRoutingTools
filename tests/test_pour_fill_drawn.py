@@ -40,6 +40,7 @@ DRAWN = {
                 '(column_widths 5 4) (row_heights 2 2) (cells ' + ' '.join(CELL.format(*c) for c in (('AB', 'X-5', 'Y-2', 'X', 'Y'), ('CD', 'X', 'Y-2', 'X+4', 'Y'), ('E', 'X-5', 'Y', 'X', 'Y+2'), ('F', 'X', 'Y', 'X+4', 'Y+2')))
                 + '))', (-5.3505, -2.3505, 4.3505, 2.3505), True),
     'a curve': ('(gr_curve (pts (xy X-4 Y) (xy X-2 Y-5) (xy X+2 Y+5) (xy X+4 Y)) (stroke (width 0.3) (type solid)) (layer "F.Cu") UID)', (-4.3535, -1.7961, 4.3535, 1.7957), True),
+    'a curve of the edge': ('(gr_curve (pts (xy X-4 Y) (xy X-2 Y-5) (xy X+2 Y+5) (xy X+4 Y)) (stroke (width 0.3) (type solid)) (layer "Edge.Cuts") UID)', (-4.5005, -1.9463, 4.5005, 1.9463), True),
     'a picture': ('(footprint "l" (layer "F.Cu") UID (at X Y 90) (property "Reference" "L1" (at 0 0 0) (layer "F.SilkS") UID ' + FONT + ') (fp_poly (pts (xy -2 -1) (xy 2 -1) (xy 2 1) (xy -2 1)) (stroke (width 0.1) (type solid)) '
                   '(fill yes) (layer "F.Cu") UID))', (-1.2555, -2.2555, 1.2555, 2.2555), True),
 }
@@ -106,7 +107,8 @@ def main():
         if kicad:
             kicad = whole(parse_filled_islands(kicad))
             for k, name in enumerate(DRAWN):
-                more = free(kicad, k, n).difference(free(ours, k, n).buffer(0.0015)).area
+                # (the pieces KiCad makes of the edge's own curves stray up to 5 um from them, as an arc's do)
+                more = free(kicad, k, n).difference(free(ours, k, n).buffer(0.006 if name == 'a curve of the edge' else 0.0015)).area
                 assert more < 1e-6, f'{name}: our fill has {more:.6f} mm2 where KiCad has none now'
             print('PASS nothing of our fill lies where the KiCad here has none')
         else:

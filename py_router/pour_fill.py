@@ -461,7 +461,7 @@ def _drawn(text, footprints):
     for m in _DRAWN.finditer(text):
         start, kind = m.start(), m[1] or m[2].split()[0]
         on = _TEXT_LAYER_RE.search(text, m.end(), m.end() + 400) if start >= done else None
-        if not on or not _KEPT_OFF.match(on[1]):
+        if not on or not _KEPT_OFF.match(on[1]) or on[1] == 'Edge.Cuts' and kind.endswith('curve'):        # (a curve of the edge has come with its lines)
             continue
         done = find_matching_paren(text, start)
         block = text[m.end():done].replace(' unlocked)', ')')
