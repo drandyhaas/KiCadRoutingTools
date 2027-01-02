@@ -76,8 +76,9 @@ pub fn told(limit: f64, is: f64) -> (String, String) {
     (a, b)
 }
 
-/// (nm) how far KiCad's chords may stand off a curve, and the pour it keeps off them
-const CURVE: f64 = 7_000.0;
+/// How far (nm) the chords KiCad draws a curve of the outline with may stand off it, and a pour, whose own round corners are chords as well
+const CURVE: f64 = 5_000.0 + PLAY;
+const CURVE_AND_POUR: f64 = 10_000.0 + PLAY;
 
 /// do two shapes lie over one another by more than BY, or the one's straight side on the other
 fn over(pool: &[P], s: &[Prim], t: &[Prim], by: f64) -> bool {
@@ -601,6 +602,7 @@ impl<'a> Checks<'a> {
             let wide = e.bx.grown(far.ceil() as i32);
             // (two nanometres are left to the rounding of corners)
             let slack = if e.play > PLAY { e.play } else { 2.0 };
+            let pour_play = if e.play > PLAY { CURVE_AND_POUR } else { e.play };
             let mut got: Vec<u32> = Vec::new();
             self.round += 1;
             let round = self.round;
@@ -676,7 +678,7 @@ impl<'a> Checks<'a> {
                 for (z, g, met) in near {
                     let lim = self.r.edge(b, &line, &Thing::Zone(z, &b.zones[z as usize]));
                     let g = g.round();
-                    if (lim.min > 0.0 && g < lim.min - e.play || lim.min == 0.0 && met) && nearest_of.get(&(Who::Zone(z, l), l)).is_none_or(|n| g - lim.min < n.0 - n.1.min) {
+                    if (lim.min > 0.0 && g < lim.min - pour_play || lim.min == 0.0 && met) && nearest_of.get(&(Who::Zone(z, l), l)).is_none_or(|n| g - lim.min < n.0 - n.1.min) {
                         nearest_of.insert((Who::Zone(z, l), l), (g, lim, e.who, e.at));
                     }
                 }
