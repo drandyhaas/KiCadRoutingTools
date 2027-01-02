@@ -1268,9 +1268,10 @@ error or an unconnected item. From Python: `board_check.board_check(path, projec
 refill=True)` gives the report as a dict.
 
 How KiCad measures each thing was learnt by measuring its answers (10.0.6). On 601 boards routed by
-the chain, with KiCad's fill and KiCad's check on the one side and ours on the other, the findings
-are the same but for a few per thousand, and those were traced: KiCad's own order of search, or a
-pour that the two fills cut a hair apart. What it does not look for stands in the report
+the chain, with the pours as KiCad filled them, one finding in a thousand differs, and those were
+traced: KiCad's own order of search, a pour it takes for near that is not, a text. With our own fill
+as well one in a hundred does, most of them a pour that lies a few thousandths of a millimetre nearer
+to something than KiCad's. What it does not look for stands in the report
 (`ignored_checks`): drawings and texts, silkscreen, courtyards, the library and the schematic, and
 of the copper `connection_width`, `copper_sliver` and `creepage`. An outline whose lines cross is
 not named either.
