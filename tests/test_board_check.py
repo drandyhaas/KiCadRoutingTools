@@ -323,6 +323,16 @@ def main():
         deep = Board()
         deep.at('a track on an inner layer and one on the front through an area on all the inner ones')
         deep.area(-1, -1, 5, 3, layer='*In.Cu'), deep.items.append(deep.items.pop().replace('(layer "*In.Cu")', '(layers "*In.Cu")')), deep.track(0, 0, 4, 0, 'A', layer='In1.Cu'), deep.track(0, 2, 4, 2, 'A')
+        def vias(*kinds):
+            """a via each of KINDS, 0.5 mm apart"""
+            b = Board()
+            b.at('two vias')
+            for k, kind in enumerate(kinds):
+                b.items.append(f'(via {kind} (at {b.x + k / 2:g} {b.y:g}) (size 0.3) (drill 0.1) (layers "F.Cu" "{"In1" if kind else "B"}.Cu") {b._net("A")} {b._id()})')
+            return b
+        from design_rules import _via_clause_tested
+        rule = lambda words: f'(version 1)\n(rule "r" {words})\n'                                                                          # noqa: E731
+        size = '(constraint via_diameter (min 0.1mm)) (constraint hole_size (min 0.05mm)) (constraint annular_width (min 0.05mm))'
         on = '(version 1)\n(rule "side" (condition "A.Type == \'Pad\' && A.Layer == \'%s\'") (constraint clearance (min 1mm)))\n'
         for what, make, want in (
                 ('the pair at the gap of its profile, under that of its class: nothing, whatever the pads at its ends keep', lambda p: profiled(pair(0.15, 0.1).write(p), 'ignore'), {}),
@@ -336,7 +346,14 @@ def main():
                 ('...and not on the back', lambda p: back.write(p, on % 'B.Cu'), {}),
                 ('the courtyard of a part on the back is its front one', lambda p: yard.write(p, within % 'Front'), {'track_width': 1}),
                 ('...and not its back one', lambda p: yard.write(p, within % 'Back'), {}),
-                ('an area on all the inner layers forbids there alone', lambda p: deep.write(p), {'items_not_allowed': 1, 'track_dangling': 2})):
+                ('an area on all the inner layers forbids there alone', lambda p: deep.write(p), {'items_not_allowed': 1, 'track_dangling': 2}),
+                ('two micro vias beside one another, and one beside a via through the board', lambda p: vias('micro', 'micro').write(p, rule(size) + '(rule "h" (constraint hole_to_hole (min 1mm)))'), {'via_dangling': 2}),
+                ('', lambda p: vias('micro', '').write(p, rule(size) + '(rule "h" (constraint hole_to_hole (min 1mm)))'), {'hole_to_hole': 1, 'via_dangling': 2}),
+                ('a rule that forbids vias on an inner layer: one through the board stands there', lambda p: vias('').write(p, rule(f'(layer "In1.Cu") (constraint disallow via)) (rule "s" {size}')),
+                 {'items_not_allowed': 1, 'via_dangling': 1}),
+                ('...and it is asked at no layer', lambda p: vias('').write(p, rule(f'(condition "L == \'In1.Cu\'") (constraint disallow via)) (rule "s" {size}')), {'via_dangling': 1}),
+                ('a rule about the size of a via on an inner layer, as the KiCad that is here reads it', lambda p: vias('').write(p, rule(f'{size}) (rule "l" (layer "In1.Cu") (constraint via_diameter (min 0.4mm))')),
+                 {'via_dangling': 1, **({} if _via_clause_tested('via_diameter') else {'via_diameter': 1})})):
             path = make(os.path.join(d, 'five.kicad_pcb'))
             got = board_check(path, refill=False)
             kinds = collections.Counter(v['type'] for v in got['violations'])
@@ -345,7 +362,7 @@ def main():
                 subprocess.run([cli, 'pcb', 'drc', path, '--format', 'json', '--severity-all', '--all-track-errors', '-o', path + '.json'], capture_output=True, env=check_env(), timeout=300)
                 with open(path + '.json', encoding='utf-8') as f:
                     theirs = rows(json.load(f)['violations'])
-            check(what or '...ignored', kinds == want and theirs in (None, rows(got['violations'])), (dict(kinds), theirs))
+            check(what or '...the other', kinds == want and theirs in (None, rows(got['violations'])), (dict(kinds), theirs))
     print(f"\n{len(FAILS)} FAILED: {'; '.join(FAILS)}" if FAILS else '\nALL PASS')
     return 1 if FAILS else 0
 

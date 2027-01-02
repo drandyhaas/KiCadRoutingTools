@@ -142,6 +142,7 @@ impl BoardCheck {
             edge: m("min_copper_edge_clearance")?,
             micro_via: m("min_microvia_diameter")?,
             micro_hole: m("min_microvia_drill")?,
+            via_on_front: m("via_on_front")?,
             spokes: m("min_resolved_spokes")? * 1e-6,
             silk: m("min_silk_clearance")?,
             mask_to_copper: m("solder_mask_to_copper_clearance")?,
@@ -176,6 +177,8 @@ impl BoardCheck {
             bare_track: own("bare_track"),
             bare_via: own("bare_via"),
             peg: own("peg"),
+            apart: own("apart"),
+            apart_ruled: own("apart_ruled"),
             every_hole: own("every_hole") > 0.0,
             one_net: floors.as_ref().and_then(|f| f.get("one_net")).map(|v| v * 1e6),
         };
@@ -219,7 +222,8 @@ impl BoardCheck {
             let out = PyList::empty(py);
             for f in v.iter().filter(|f| f.ours.is_some() == ours) {
                 let severity = f.severity.clone().unwrap_or_else(|| r.severity(f.kind).to_string());
-                if severity == "ignore" {
+                // (who has floors of his own may hold to them what a rule says to ignore)
+                if severity == "ignore" && !r.floors.every_hole {
                     continue;
                 }
                 let e = PyDict::new(py);

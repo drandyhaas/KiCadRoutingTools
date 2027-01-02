@@ -23,7 +23,7 @@ import os
 import re
 import sys
 
-from design_rules import TUNING_PROFILE_SEVERITY, dru_refusals, parse_dru, patterns_read, project_class_membership
+from design_rules import TUNING_PROFILE_SEVERITY, _via_clause_tested, dru_refusals, parse_dru, patterns_read, project_class_membership
 from fix_kicad_drc_settings import find_project
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
@@ -104,6 +104,13 @@ def beside(board):
     return project, '\n'.join(filter(None, (profile_rules(board, project, rules), rules))), refused
 
 
+def on_front(rules):
+    """{'via_on_front': 1}, for BoardCheck.check's least values, where RULES say a via's size on certain layers and the KiCad that is here (from 10.0.7 on)
+    takes such a rule for one of the front; to KiCad 10.0.6 it is one of every via. No process of KiCad's is started to know it where no rule asks"""
+    asks = re.search(r'\(\s*layer\b', rules) and re.search(r'\bvia_diameter\b', rules)
+    return {'via_on_front': 1.0} if asks and _via_clause_tested('via_diameter') else {}
+
+
 def profile_rules(board, project, rules):
     """The rules KiCad makes by itself of the tuning profiles that net classes of PROJECT name, as the text of a rules file: on a layer the
     profile has a word for, its width is the least and the most at once, and so is its gap for a pair. They stand before the board's own
@@ -146,7 +153,7 @@ def board_check(board, project_from=None, refill=True, fills=None):
     elif refill and dict(on.counts())['pours']:
         on = BoardCheck(filled(board, at))
     least, classes, class_of, severities = rules_of(project, on.nets())
-    got = on.check(least, classes, class_of, rules, severities)
+    got = on.check({**least, **on_front(rules)}, classes, class_of, rules, severities)
     unread = list(got['unread_rules'])
     if re.search(r'\(\s*constraint\s+"?(length|skew|diff_pair_uncoupled)\b', rules):
         rows, more = _by_length(board, at, on, severities)

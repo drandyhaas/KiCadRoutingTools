@@ -41,6 +41,9 @@ pub struct Found {
 
 /// where the hole of a pad that is on no layer of copper is ours alone
 const BY_CHANCE: &str = "KiCad names the hole or not by what else is on the board";
+/// where two holes are
+const BY_LASER: &str = "KiCad says nothing of two micro vias: both drilled by laser";
+const TWO_MICRO: &str = "KiCad says nothing of two micro vias: not both drilled by laser";
 /// where a short is
 const NO_CLEARANCE: &str = "KiCad names no short where the clearance asked for is 0";
 /// where a gap between two pours is
@@ -143,7 +146,7 @@ impl<'a> Checks<'a> {
         for (k, f) in b.fills.iter().enumerate() {
             fills_on[f.layer as usize].push(k as u32);
         }
-        let (hole_reach, drill_reach) = (r.most(K::HoleClearance, r.mins.hole_clearance), r.most(K::HoleToHole, r.mins.hole_to_hole));
+        let (hole_reach, drill_reach) = (r.most(K::HoleClearance, r.mins.hole_clearance), r.most(K::HoleToHole, r.mins.hole_to_hole).max(r.floors.apart).max(r.floors.apart_ruled));
         let n = b.items.len();
         let mut c = Checks { b, r, grid, rings, fills_on, out: Vec::new(), met: Vec::new(), across: Vec::new(), reach: Vec::new(), seen: vec![u32::MAX; n], round: 0, parts: Vec::new(), hole_reach,
                              drill_reach };
@@ -224,7 +227,7 @@ impl<'a> Checks<'a> {
 
     pub fn say(&mut self, kind: &'static str, words: String, who: Vec<Who>, at: P, layer: u8, from: From) {
         // (of a rule's own severity a short takes none but that it is to be ignored)
-        let severity = if let From::Rule(k) | From::BoardBy(k) = from { self.r.rules[k as usize].severity.clone() } else { None }
+        let severity = if let From::Rule(k) | From::BoardBy(k) | From::FloorOver(k) = from { self.r.rules[k as usize].severity.clone() } else { None }
             .filter(|s| s == "ignore" || kind != "shorting_items");
         self.out.push(Found { kind, words, who, at, layer, severity, ours: None, asked: None, hole: None, from });
     }
@@ -243,7 +246,7 @@ impl<'a> Checks<'a> {
     pub fn origin(&self, l: &Limit) -> String {
         match l.from {
             From::Nothing => String::new(),
-            From::Floor => "own floor".into(),
+            From::Floor | From::FloorOver(_) => "own floor".into(),
             From::Board | From::BoardBy(_) => "board setup constraints".into(),
             From::Least => "board minimum".into(),
             From::Class(_) if !self.r.class_said => String::new(),
@@ -578,6 +581,26 @@ impl<'a> Checks<'a> {
         if !h.round() || !q.round() || h.cu & q.cu == 0 {
             return;
         }
+        // (of two micro vias KiCad says nothing, whatever they are drilled with)
+        let micro = |i: &Item| i.kind == Kind::Via && b.vias[i.of as usize].ty == ViaType::Micro;
+        let both = micro(x) && micro(y);
+        if both && !self.r.floors.every_hole {
+            return;
+        }
+        let before = self.out.len();
+        self.two_holes(i, j);
+        self.ours_if(both, if self.by_laser(x) && self.by_laser(y) { BY_LASER } else { TWO_MICRO }, before);
+    }
+
+    /// is a via drilled by laser: one typed micro that joins two layers next to one another
+    fn by_laser(&self, i: &Item) -> bool {
+        i.kind == Kind::Via && self.b.vias[i.of as usize].ty == ViaType::Micro && i.cu.count_ones() == 2 && self.b.copper.len() > 2
+    }
+
+    fn two_holes(&mut self, i: u32, j: u32) {
+        let b = self.b;
+        let (x, y) = (&b.items[i as usize], &b.items[j as usize]);
+        let (h, q) = (x.hole.as_ref().unwrap(), y.hole.as_ref().unwrap());
         let d = h.a.to(q.a);
         let times = if x.kind != y.kind { 2 } else { 1 };
         let who = vec![Who::Item(i), Who::Item(j)];
@@ -592,6 +615,8 @@ impl<'a> Checks<'a> {
             return;
         }
         let lim = self.r.hole_to_hole(b, &Thing::Item(i, x), &Thing::Item(j, y));
+        let f = &self.r.floors;
+        let lim = if self.by_laser(x) || self.by_laser(y) { lim } else { lim.at_least(if let From::Rule(_) = lim.from { f.apart_ruled } else { f.apart }) };
         if lim.min > 0.0 && g < lim.min - PLAY {
             let (a, c) = told(lim.min, g);
             let words = format!("Drilled hole too close to other hole ({} min {a}; actual {c})", self.origin(&lim));
@@ -871,9 +896,9 @@ impl<'a> Checks<'a> {
                 }
                 Kind::Via => {
                     let (v, f) = (&b.vias[i.of as usize], &self.r.floors);
-                    let by_laser = v.ty == ViaType::Micro && i.cu.count_ones() == 2 && b.copper.len() > 2;
+                    let by_laser = self.by_laser(i);
                     let [size, hole] = [f.via, if v.ty == ViaType::Through { f.through } else { f.hole }].map(|v| if by_laser { 0.0 } else { v });
-                    let (lo, hi) = self.r.size(b, K::ViaSize, &t, Some(0));
+                    let (lo, hi) = self.r.size(b, K::ViaSize, &t, (self.r.mins.via_on_front > 0.0).then_some(0));
                     let least = v.sizes.iter().map(|s| s.1).chain([v.size]).min().unwrap_or(v.size);
                     self.sized("via_diameter", "Via diameter", "diameter", least as f64, lo.at_least(size), hi, who.clone(), i.pos, 0);
                     let (lo, hi) = self.r.size(b, K::HoleSize, &t, None);
@@ -1087,7 +1112,7 @@ impl<'a> Checks<'a> {
                     Kind::Drawn => &["graphic"],
                 };
                 let t = Thing::Item(k as u32, i);
-                let hit = if i.kind == Kind::Via { self.r.forbidden(b, &t, words, Some(0)) } else { layers(i.cu).find_map(|l| self.r.forbidden(b, &t, words, Some(l))) };
+                let hit = self.r.forbidden(b, &t, words);
                 if let Some(r) = hit {
                     let words = format!("Items not allowed (rule '{}')", self.r.rules[r as usize].name);
                     self.say("items_not_allowed", words, vec![Who::Item(k as u32)], i.pos, 0, From::Rule(r));

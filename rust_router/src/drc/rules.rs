@@ -115,6 +115,8 @@ pub struct Mins {
     pub edge: f64,
     pub micro_via: f64,
     pub micro_hole: f64,
+    /// over 0: a rule of a via's size that is of certain layers is one of the front (KiCad from 10.0.7 on), else of every via whatever layers it names
+    pub via_on_front: f64,
     pub spokes: f64,
     pub silk: f64,
     pub mask_to_copper: f64,
@@ -124,8 +126,9 @@ pub struct Mins {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum From {
     Nothing,
-    /// what the asker holds a thing to by himself (`Floors`)
+    /// what the asker holds a thing to by himself (`Floors`), where a rule asks for less
     Floor,
+    FloorOver(u16),
     Board,
     /// what a class or a thing of its own asks is less than the board's least
     Least,
@@ -147,7 +150,7 @@ pub struct Limit {
 
 impl Limit {
     pub fn at_least(self, floor: f64) -> Limit {
-        if floor > self.min { Limit { min: floor, from: From::Floor } } else { self }
+        if floor > self.min { Limit { min: floor, from: if let From::Rule(k) = self.from { From::FloorOver(k) } else { From::Floor } } } else { self }
     }
 }
 
@@ -165,6 +168,9 @@ pub struct Floors {
     pub bare_track: f64,
     pub bare_via: f64,
     pub peg: f64,
+    /// between two drilled holes, and where a rule of the board's says how much; none where one of them is drilled by laser
+    pub apart: f64,
+    pub apart_ruled: f64,
     /// a pad is asked about another pad's bare hole on layers, too, that one does not say it is on
     pub every_hole: bool,
     /// how far apart two vias of one net are to stand, and tracks of one net do not cross: below 0 nothing is said of two things of one net
@@ -393,6 +399,7 @@ impl Rules {
         let (what, name) = match from {
             From::Nothing => ("", ""),
             From::Floor => ("floor", ""),
+            From::FloorOver(k) => return ("floor", &self.rules[k as usize].name, self.rules[k as usize].severity.as_deref()),
             From::Board | From::Least => ("board", ""),
             From::Rule(k) | From::BoardBy(k) => return ("rule", &self.rules[k as usize].name, self.rules[k as usize].severity.as_deref()),
             From::Class(c) => ("class", self.classes[c as usize].clearance_of.as_str()),
@@ -451,10 +458,17 @@ impl Rules {
         if let Some(v) = self.by_kind.get(&k) {
             for &r in v {
                 let rule = &self.rules[r as usize];
-                if let (Some(on), true) = (rule.on, !matches!(k, K::HoleToHole | K::HoleSize | K::EdgeClearance)) {
-                    match layer {
-                        Some(l) if on >> l & 1 == 1 => {}
-                        _ => continue,
+                // (of these kinds KiCad does not ask which layers a rule is of; of a via's size not before 10.0.7)
+                let any = matches!(k, K::HoleToHole | K::HoleSize | K::EdgeClearance) || k == K::ViaSize && layer.is_none();
+                if let (Some(on), false) = (rule.on, any) {
+                    // (whether a thing may be there is asked at no layer: the rule's are held against all it lies on)
+                    let there = match (layer, x) {
+                        (Some(l), _) => on >> l & 1 == 1,
+                        (None, Thing::Item(_, i)) => k == K::Disallow && on & i.cu != 0,
+                        _ => false,
+                    };
+                    if !there {
+                        continue;
                     }
                 }
                 let fits = match &rule.cond {
@@ -506,7 +520,9 @@ impl Rules {
         if self.has(K::Clearance) {
             // (a rule that names no distance keeps the one that held before it)
             for (r, c) in self.fitting(b, K::Clearance, x, Some(y), Some(layer)) {
-                l = Limit { min: c.min.unwrap_or(l.min), from: From::Rule(r) };
+                // (who has floors of his own is told what a rule says to ignore, by what would hold without it)
+                let told = self.floors.every_hole && self.rules[r as usize].severity.as_deref() == Some("ignore");
+                l = Limit { min: c.min.filter(|_| !told).unwrap_or(l.min), from: From::Rule(r) };
             }
         }
         for t in [x, y] {
@@ -605,11 +621,11 @@ impl Rules {
     }
 
     /// The last rule that forbids the thing, by any of the WORDS
-    pub fn forbidden(&self, b: &Board, x: &Thing, words: &[&str], layer: Option<u8>) -> Option<u16> {
+    pub fn forbidden(&self, b: &Board, x: &Thing, words: &[&str]) -> Option<u16> {
         if !self.has(K::Disallow) {
             return None;
         }
-        self.fitting(b, K::Disallow, x, None, layer).filter(|(_, c)| c.words.iter().any(|w| words.contains(&w.as_str()))).last().map(|(r, _)| r)
+        self.fitting(b, K::Disallow, x, None, None).filter(|(_, c)| c.words.iter().any(|w| words.contains(&w.as_str()))).last().map(|(r, _)| r)
     }
 
     /// the values of a kind that stand for one thing (`min`, `opt`, `max`, words), the last rule first asked
@@ -755,6 +771,7 @@ impl Rules {
                 // (a pad's is the side its part is on, whatever layers it is on itself)
                 Thing::Item(_, i) if i.kind == Kind::Pad => text(if b.fps[i.fp as usize].back { "B.Cu" } else { "F.Cu" }),
                 Thing::Line(l) => text(if l.on >> EDGE & 1 == 1 { "Edge.Cuts" } else { "Margin" }),
+                Thing::Item(_, i) if i.cu != 0 && layer.is_none() => text(&b.copper[i.cu.trailing_zeros() as usize]),
                 _ => layer.map_or(Val::Nothing, |l| text(&b.copper[l as usize])),
             },
             "pad_type" => pad.map_or(Val::Nothing, |p| {
