@@ -41,6 +41,8 @@ def a_row(walled):
         b.pad(f'U{i}', 8 + 0.4 * i, 8, f'N{i}', sx=0.2, sy=0.9)
     for i, x in ((0, 3), (5, 20)):
         b.pad(f'T{i}', x, 14, f'N{i}')
+    for k in (-1, 1):                                       # (a gate that only a track level with the pins goes through: N5's leaves its pad on the middle line)
+        b.pad(f'G{k}', 11.8, 8 + 0.6 * k, f'G{k}', sx=1.6, sy=0.5)
     b.pad('L1', 3, 2, 'LONE', sx=0.2, sy=0.9)
     b.pad('L2', 20, 2, 'LONE')
     if walled:                                              # (a plated hole in a ring of others)
