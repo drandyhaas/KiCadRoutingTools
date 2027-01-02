@@ -779,10 +779,14 @@ def test_run():
             with open(path, encoding='utf-8') as f:
                 return f.read()
         expect(whole(fin) == whole(out), "...and leaves the board as it is, to the letter: a finished board stays so when it is finished again")
-        # (told the board the chain started from, every track and pour of the run may change: none does)
-        again = os.path.join(tmp, 'again.kicad_pcb')
-        r = _autoroute(out, again, '--finish', '--given', BOARD)
-        expect(r.returncode == 0 and whole(evidence(again, 'the board finished once more')) == whole(out), "...and with --given too")
+        # (told the board the chain started from, every track and pour of the run may change: a track may come straight that a step
+        # after that one has made room for, as many vias as before, and from then on nothing moves)
+        once, again = os.path.join(tmp, 'once.kicad_pcb'), os.path.join(tmp, 'again.kicad_pcb')
+        r = _autoroute(out, once, '--finish', '--given', BOARD)
+        r2 = _autoroute(evidence(once, 'the board finished once more'), again, '--finish', '--given', BOARD)
+        vias = lambda path: [c for c in laid(path) if c.startswith('(via')]                       # noqa: E731
+        expect(r.returncode == r2.returncode == 0 and vias(once) == vias(out) and _connected(once)[0] == 0
+               and whole(evidence(again, 'and once again')) == whole(once), "...and with --given it stays so after one time more at the most")
         # the board the route step left, finished as an agent's chain is: the last steps are the chain's own, so is the copper
         r = _autoroute(evidence(os.path.join(out + '.autoroute', [s for s in plan['steps'] if s['tag'] == 'route'][0]['log'][:-len('.log')]
                                              + '.kicad_pcb'), 'the route step\'s board'), again, '--finish', '--given', BOARD)
