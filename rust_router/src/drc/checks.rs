@@ -1045,9 +1045,10 @@ impl<'a> Checks<'a> {
                 let ring = &self.rings[f as usize];
                 let shape = b.shape_on(it, l);
                 if z.net == it.net && it.net != 0 {
-                    // (a pour joins a pad as though its ring were there, where that is left out; a via only where it is)
+                    // (a pour joins a pad as though its ring were there, where that is left out and the file does not say on which layers a pour
+                    // joins it; a via only where its ring is)
                     if (it.cu & !it.bare) >> l & 1 == 1 && shape.iter().any(|s| ring.meets(&fill.ring, &b.pool, s))
-                        || it.kind == Kind::Pad && it.bare >> l & 1 == 1 && b.whole_on(it, l).iter().any(|s| ring.meets(&fill.ring, &b.pool, s)) {
+                        || it.kind == Kind::Pad && it.bare >> l & 1 == 1 && b.pads[it.of as usize].poured.is_none() && b.whole_on(it, l).iter().any(|s| ring.meets(&fill.ring, &b.pool, s)) {
                         self.met.push((i, b.items.len() as u32 + f));
                     }
                     continue;

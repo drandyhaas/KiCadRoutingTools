@@ -112,8 +112,8 @@ pub struct Pad {
     pub property: String,
     pub cut_unused: bool,
     pub keep_ends: bool,
-    /// the layers on which a pour joins it, where its unused rings are left out
-    pub poured: Layers,
+    /// the layers on which a pour joins it, where its unused rings are left out (`None`: the file does not say)
+    pub poured: Option<Layers>,
     /// so many of its shapes are no piece of a drawn arc or circle
     pub plain: u32,
     pub function: String,
@@ -137,7 +137,7 @@ pub struct Via {
     pub ends: (u8, u8),
     pub cut_unused: bool,
     pub keep_ends: bool,
-    pub poured: Layers,
+    pub poured: Option<Layers>,
     pub free: bool,
     /// covered by the mask in front, at the back; None: as the board's setup says
     pub tented: (Option<bool>, Option<bool>),
@@ -617,7 +617,7 @@ impl Board {
     }
 
     fn read_via(&mut self, c: &mut Cur) {
-        let mut v = Via { ty: ViaType::Through, size: 0, drill: 0, sizes: Vec::new(), ends: (0, self.back()), cut_unused: false, keep_ends: false, poured: 0, free: false,
+        let mut v = Via { ty: ViaType::Through, size: 0, drill: 0, sizes: Vec::new(), ends: (0, self.back()), cut_unused: false, keep_ends: false, poured: None, free: false,
                           tented: (None, None) };
         let (mut at, mut net, mut id, mut on) = (P::default(), 0, 0, 0);
         c.each(|c, t| match t {
@@ -632,7 +632,7 @@ impl Board {
                 b"net" => net = self.net_of(c),
                 b"uuid" | b"tstamp" => id = self.id_at(c),
                 b"remove_unused_layers" => v.cut_unused = c.yes(),
-                b"zone_layer_connections" => v.poured = self.layer_list(c),
+                b"zone_layer_connections" => v.poured = Some(self.layer_list(c)),
                 b"keep_end_layers" => v.keep_ends = c.yes(),
                 b"free" => v.free = c.yes(),
                 b"tenting" => v.tented = sides(c),
@@ -950,7 +950,7 @@ impl Board {
         };
         let mut base = PadShape { shape: shape_of(c.value().unwrap_or(b"rect")), chamfer: 0.2, ..Default::default() };
         let mut x = Pad { number, ty, shape: base.shape, size: (0, 0), rot: 0.0, drill: (0, 0), mask_margin: None, zone_connect: None, thermal_gap: None,
-                          thermal_width: None, thermal_angle: None, property: String::new(), cut_unused: false, keep_ends: false, poured: 0, plain: 0, function: String::new(),
+                          thermal_width: None, thermal_angle: None, property: String::new(), cut_unused: false, keep_ends: false, poured: None, plain: 0, function: String::new(),
                           open_sides: (None, None), paste: (0, 0.0), below_nothing: false, drilled: false };
         let (mut at, mut on, mut net, mut id, mut clr, mut slot) = (P::default(), 0u64, 0, 0, None, false);
         let mut layers_of: Vec<(Layers, PadShape)> = Vec::new();
@@ -991,7 +991,7 @@ impl Board {
                 b"pinfunction" => x.function = c.value().map(plain).unwrap_or_default(),
                 b"remove_unused_layers" | b"remove_unused_layer" => x.cut_unused = c.yes(),
                 b"keep_end_layers" => x.keep_ends = c.yes(),
-                b"zone_layer_connections" => x.poured = self.layer_list(c),
+                b"zone_layer_connections" => x.poured = Some(self.layer_list(c)),
                 b"tenting" => x.open_sides = sides(c),
                 b"padstack" => c.each(|c, t| {
                     if let Tok::List(b"layer") = t {
@@ -1312,7 +1312,7 @@ impl Board {
                 Kind::Pad if self.pads[i.of as usize].cut_unused && i.hole.is_some() => (self.pads[i.of as usize].keep_ends, self.pads[i.of as usize].poured),
                 _ => continue,
             };
-            let mut ring = poured & i.cu;
+            let mut ring = poured.unwrap_or(0) & i.cu;
             if ends {
                 ring |= i.cu & (i.cu & i.cu.wrapping_neg() | 1 << (63 - i.cu.leading_zeros()));
             }
