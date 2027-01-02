@@ -167,7 +167,7 @@ impl Checks<'_> {
                 } else {
                     continue;
                 };
-                let words = format!("Thermal relief connection to zone incomplete (layer {}; {words})", b.copper[l as usize]);
+                let words = format!("Thermal relief connection to zone incomplete (layer {}; {words})", b.layer_name(l as u32));
                 self.note("starved_thermal", &words, vec![Who::Zone(zone, l), Who::Item(k)], i.pos, l);
             }
         }

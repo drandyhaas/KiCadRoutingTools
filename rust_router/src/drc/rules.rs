@@ -97,8 +97,10 @@ pub struct Class {
     pub clearance: Option<f64>,
     pub micro_via: Option<f64>,
     pub pair_gap: Option<f64>,
-    /// the classes it is made of
+    /// the classes it is made of, and those of them that its clearance and the gap of its pairs are of
     pub of: Vec<String>,
+    pub clearance_of: String,
+    pub pair_gap_of: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -203,7 +205,10 @@ pub struct Rules {
     pub partner: Vec<u32>,
     pair_base: Vec<String>,
     positive: Vec<bool>,
+    /// some class has its pairs nearer together than its nets may be to others
     pairs_differ: bool,
+    /// KiCad names the class a clearance is of: it does where a rule has a say in clearances, a class's own of its pairs or one of the board's
+    pub class_said: bool,
     /// by net, for copper and for holes: how far off others may have to keep. Of a rule's two things A alone is asked to look so far
     reach: Vec<f64>,
     hole_reach: Vec<f64>,
@@ -337,6 +342,7 @@ impl Rules {
             self.yards_at = at;
         }
         self.pairs_differ = self.classes.iter().any(|c| matches!((c.pair_gap, c.clearance), (Some(g), Some(k)) if g > 0.0 && g < k));
+        self.class_said = self.pairs_differ || self.has(K::Clearance);
         self.reach = self.far(b, K::Clearance, |r, n| r.mins.clearance.max(r.class_clr(n).0));
         self.hole_reach = self.far(b, K::HoleClearance, |r, _| r.mins.hole_clearance);
     }
@@ -353,8 +359,9 @@ impl Rules {
         }).collect()
     }
 
-    pub fn class_name(&self, net: u32) -> &str {
-        &self.classes[self.class_of[net as usize] as usize].name
+    /// the class that says how far apart the two lines of a pair that NET is one of run
+    pub fn gap_of(&self, net: u32) -> &str {
+        &self.classes[self.class_of[net as usize] as usize].pair_gap_of
     }
 
     /// is it the P of its pair
@@ -432,7 +439,9 @@ impl Rules {
             return Limit { min: v, from: From::Own };
         }
         let ((cx, kx), (cy, ky)) = (self.class_clr(x.net()), self.class_clr(y.net()));
-        let mut l = if cx >= cy { Limit { min: cx, from: From::Class(kx) } } else { Limit { min: cy, from: From::Class(ky) } };
+        // (of two that ask as much KiCad names the one later by its name, and the Default class last of all)
+        let name = |k: u16| (self.classes[k as usize].clearance_of != "Default", self.classes[k as usize].clearance_of.as_str());
+        let mut l = if cx > cy || cx == cy && (kx == ky || name(kx) >= name(ky)) { Limit { min: cx, from: From::Class(kx) } } else { Limit { min: cy, from: From::Class(ky) } };
         if self.pairs_differ {
             let (n, m) = (x.net(), y.net());
             if n != 0 && self.partner[n as usize] == m && m != 0 {
@@ -676,7 +685,7 @@ impl Rules {
         if matches!(q, Thing::Any) || matches!(q, Thing::Of(_)) && !what.starts_with("net") {
             return Val::Open;
         }
-        let mm = |v: i32| Val::Number(v as f64 * 1e-6);
+        let mm = |v: i32| Val::Number(v as f64 / 1e6);
         let item = if let Thing::Item(_, i) = q { Some(*i) } else { None };
         let pad = item.filter(|i| i.kind == Kind::Pad).map(|i| &b.pads[i.of as usize]);
         let via = item.filter(|i| i.kind == Kind::Via).map(|i| &b.vias[i.of as usize]);

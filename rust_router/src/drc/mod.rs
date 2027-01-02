@@ -15,6 +15,8 @@ mod spokes;
 use board::*;
 use checks::*;
 use links::*;
+use geom::{p, P};
+use numpy::PyReadonlyArray2;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rules::*;
@@ -69,6 +71,52 @@ impl BoardCheck {
         k.map(|k| item(py, &self.b, &Who::Item(k as u32))).transpose()
     }
 
+    /// The links the board still lacks, the shortest that make each net one: [(the net's name, (x, y, its layer or None, pad / via / track / zone),
+    /// the other end)], mm
+    fn links(&mut self, py: Python<'_>) -> Vec<(String, End, End)> {
+        let b = &mut self.b;
+        let (open, taken) = py.detach(move || {
+            // (no rule asks for anything: what touches is all that counts)
+            let mut r = Rules::default();
+            r.classes.push(Class::default());
+            r.class_of = vec![0; b.nets.len()];
+            r.settle(b);
+            settled(b, &r, |c| {
+                let mut j = Joined::of(c.b, &std::mem::take(&mut c.met));
+                c.open(&mut j)
+            })
+        });
+        let b = &self.b;
+        let end = |w: Who, at: P| -> End {
+            let (layer, kind) = match w {
+                Who::Zone(_, l) => (Some(l), "zone"),
+                Who::Item(k) => {
+                    let i = &b.items[k as usize];
+                    (if i.hole.is_some() { None } else { Some(i.cu.trailing_zeros() as u8) }, match i.kind { Kind::Via => "via", Kind::Pad => "pad", _ => "track" })
+                }
+                _ => (None, "track"),
+            };
+            (at.x as f64 / 1e6, at.y as f64 / 1e6, layer.map(|l| b.copper[l as usize].clone()), kind)
+        };
+        let net = |w: Who| match w {
+            Who::Zone(z, _) => b.zones[z as usize].net,
+            Who::Item(k) => b.items[k as usize].net,
+            _ => 0,
+        };
+        let out = open.iter().map(|&[x, y]| (b.nets[net(x.0) as usize].clone(), end(x.0, x.1), end(y.0, y.1))).collect();
+        for (k, was, _) in taken {
+            self.b.items[k as usize].net = was;
+        }
+        out
+    }
+
+    /// The pieces of the pours in place of what the file has: [(a pour's uuid, or its net's name, a layer, the corners (mm))]
+    fn fill(&mut self, pieces: Vec<(String, String, PyReadonlyArray2<'_, f64>)>) {
+        let nm = |v: f64| (v * 1e6).round() as i32;
+        let rings = pieces.iter().map(|(of, layer, r)| (of.as_str(), layer.as_str(), r.as_array().rows().into_iter().map(|q| p(nm(q[0]), nm(q[1]))).collect())).collect();
+        self.b.refill(rings);
+    }
+
     /// What is wrong with the board under these rules. MINS: Board Setup's least values (mm); CLASSES: the net classes as
     /// [{name, of, clearance, ..}], CLASS_OF: each net's place among them, by `nets()`; DRU: the text of the board's own rules;
     /// SEVERITIES: {kind: severity}, what it does not name an error.
@@ -95,7 +143,10 @@ impl BoardCheck {
             let d = c.cast::<PyDict>()?;
             let name: String = d.get_item("name")?.map_or(Ok(String::new()), |v| v.extract())?;
             let of: Vec<String> = d.get_item("of")?.map_or(Ok(vec![name.clone()]), |v| v.extract())?;
+            let source = |k: &str| d.get_item(k)?.map_or(Ok(name.clone()), |v| v.extract());
             r.classes.push(Class {
+                clearance_of: source("clearance_of")?,
+                pair_gap_of: source("pair_gap_of")?,
                 name,
                 of,
                 clearance: number(d, "clearance")?,
@@ -104,7 +155,8 @@ impl BoardCheck {
             });
         }
         if r.classes.is_empty() {
-            r.classes.push(Class { name: "Default".into(), of: vec!["Default".into()], ..Default::default() });
+            let name = || "Default".to_string();
+            r.classes.push(Class { name: name(), of: vec![name()], clearance_of: name(), pair_gap_of: name(), ..Default::default() });
         }
         r.class_of = class_of;
         r.severities = severities.into_iter().collect();
@@ -113,64 +165,31 @@ impl BoardCheck {
         let t0 = Instant::now();
         let mut times: Vec<(&'static str, f64)> = vec![("read", self.read_s)];
         let b = &mut self.b;
-        let (found, open, taken, mut times, r) = py.detach(move || {
-            let mut taken_all: Vec<(u32, u32, u32)> = Vec::new();
-            for round in 0.. {
-                let t = Instant::now();
-                let mut c = Checks::new(b, &r);
-                let index = t.elapsed().as_secs_f64();
-                let t = Instant::now();
-                c.pairs();
-                let pairs = t.elapsed().as_secs_f64();
-                let t = Instant::now();
-                c.pours();
-                c.pours_met();
-                let pours = t.elapsed().as_secs_f64();
-                // (two things whose nets are fixed are joined by nothing, however they lie)
-                let items = b.items.len() as u32;
-                c.across.retain(|&(i, j)| may_change(b, &b.items[i as usize]) || j < items && may_change(b, &b.items[j as usize]));
-                let new = if round == 0 { taken(b, &c.met, &c.across) } else { Vec::new() };
-                if !new.is_empty() {
-                    drop(c);
-                    for (k, net) in new {
-                        taken_all.push((k, b.items[k as usize].net, net));
-                        b.items[k as usize].net = net;
-                    }
-                    continue;
-                }
-                let t = Instant::now();
+        let (found, open, taken, r) = py.detach(move || {
+            let ((found, open), taken) = settled(b, &r, |c| {
+                c.edges();
                 c.outline();
                 c.pads();
-                c.edges();
                 c.numbers();
-                let edges = t.elapsed().as_secs_f64();
-                let t = Instant::now();
                 c.sizes();
                 c.pair_gaps();
                 c.forbidden();
-                let sizes = t.elapsed().as_secs_f64();
-                let t = Instant::now();
                 c.bridges();
-                let mask = t.elapsed().as_secs_f64();
-                let t = Instant::now();
                 let met = std::mem::take(&mut c.met);
                 // (an end that lies on another net's copper is no loose end)
                 let any: Vec<(u32, u32)> = met.iter().chain(&c.across).copied().collect();
-                c.loose(&Joined::of(b, &any));
+                c.loose(&Joined::of(c.b, &any));
                 if r.severity("track_not_centered_on_via") != "ignore" {
                     c.beside_middle();
                 }
-                let mut j = Joined::of(b, &met);
+                let mut j = Joined::of(c.b, &met);
                 c.spokes(&j);
                 c.asked(&j);
                 let open = c.open(&mut j);
-                let links = t.elapsed().as_secs_f64();
-                times.extend([("index", index), ("pairs", pairs), ("pours", pours), ("edges", edges), ("sizes", sizes), ("mask", mask), ("links", links)]);
-                let out = std::mem::take(&mut c.out);
-                drop(c);
-                return (out, open, taken_all, times, r);
-            }
-            unreachable!()
+                let open: Vec<Found> = open.into_iter().map(|[x, y]| Found { kind: "unconnected_items", words: "Missing connection between items".into(), who: vec![x.0, y.0], at: x.1, layer: 0, severity: None, ours: None }).collect();
+                (std::mem::take(&mut c.out), open)
+            });
+            (found, open, taken, r)
         });
         times.push(("check", t0.elapsed().as_secs_f64()));
         let b = &self.b;
@@ -197,7 +216,7 @@ impl BoardCheck {
                     items.append(item(py, b, w)?)?;
                 }
                 e.set_item("items", items)?;
-                e.set_item("at", (f.at.x as f64 * 1e-6, f.at.y as f64 * 1e-6))?;
+                e.set_item("at", (f.at.x as f64 / 1e6, f.at.y as f64 / 1e6))?;
                 e.set_item("layer", b.copper.get(f.layer as usize))?;
                 out.append(e)?;
             }
@@ -218,21 +237,48 @@ impl BoardCheck {
     }
 }
 
+/// one end of a link: x, y, its layer, what it is
+type End = (f64, f64, Option<String>, &'static str);
+
+/// THEN with what touches what on the board, once copper that takes another net from what it lies on has it: (what it gives, [(thing, its
+/// net in the file, the one it took)])
+fn settled<T>(b: &mut Board, r: &Rules, then: impl FnOnce(&mut Checks) -> T) -> (T, Vec<(u32, u32, u32)>) {
+    let mut changed: Vec<(u32, u32, u32)> = Vec::new();
+    loop {
+        let mut c = Checks::new(b, r);
+        c.pairs();
+        c.pours();
+        c.pours_met();
+        // (two things whose nets are fixed are joined by nothing, however they lie)
+        let items = b.items.len() as u32;
+        c.across.retain(|&(i, j)| may_change(b, &b.items[i as usize]) || j < items && may_change(b, &b.items[j as usize]));
+        let new = if changed.is_empty() { taken(b, &c.met, &c.across) } else { Vec::new() };
+        if new.is_empty() {
+            return (then(&mut c), changed);
+        }
+        drop(c);
+        for (k, net) in new {
+            changed.push((k, b.items[k as usize].net, net));
+            b.items[k as usize].net = net;
+        }
+    }
+}
+
 /// One thing of the board as KiCad's report has it
 fn item<'py>(py: Python<'py>, b: &Board, w: &Who) -> PyResult<Bound<'py, PyDict>> {
     let (id, words, at) = named(b, w);
     let (i, pos) = (PyDict::new(py), PyDict::new(py));
     i.set_item("uuid", id)?;
     i.set_item("description", words)?;
-    pos.set_item("x", at.x as f64 * 1e-6)?;
-    pos.set_item("y", at.y as f64 * 1e-6)?;
+    pos.set_item("x", at.x as f64 / 1e6)?;
+    pos.set_item("y", at.y as f64 / 1e6)?;
     i.set_item("pos", pos)?;
     Ok(i)
 }
 
 fn span(b: &Board, cu: Layers) -> String {
     let (f, l) = (cu.trailing_zeros() as usize, 63 - cu.leading_zeros() as usize);
-    format!("{} - {}", b.copper[f], b.copper[l])
+    format!("{} - {}", b.layer_name(f as u32), b.layer_name(l as u32))
 }
 
 /// a net's name as KiCad's report writes it beside a thing: the signs the file has words for (in the words of a short it leaves the name as the file has it)
@@ -268,16 +314,16 @@ fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
             let i = &b.items[k as usize];
             let id = b.uuid(i.id).to_string();
             let on = || match i.cu {
-                0 if i.on >> F_MASK & 1 == 1 => "F.Mask".to_string(),
-                0 if i.on >> B_MASK & 1 == 1 => "B.Mask".to_string(),
-                0 => b.copper[0].clone(),
-                m => b.copper[m.trailing_zeros() as usize].clone(),
+                0 if i.on >> F_MASK & 1 == 1 => b.layer_name(F_MASK),
+                0 if i.on >> B_MASK & 1 == 1 => b.layer_name(B_MASK),
+                0 => b.layer_name(0),
+                m => b.layer_name(m.trailing_zeros()),
             };
             let words = match i.kind {
                 Kind::Track | Kind::Arc => {
                     let t = &b.tracks[i.of as usize];
                     let len: f64 = b.shape_on(i, 0).iter().map(|s| s.a.to(s.b)).sum();
-                    format!("Track {}[{}] on {}, length {:.4} mm", if i.kind == Kind::Arc { "(arc) " } else { "" }, net(i.net), b.copper[t.layer as usize], len * 1e-6)
+                    format!("Track {}[{}] on {}, length {:.4} mm", if i.kind == Kind::Arc { "(arc) " } else { "" }, net(i.net), b.layer_name(t.layer as u32), len * 1e-6)
                 }
                 Kind::Via => {
                     let v = &b.vias[i.of as usize];
@@ -321,7 +367,7 @@ fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
             let z = &b.zones[k as usize];
             let name = if z.name.is_empty() { String::new() } else { format!(" '{}'", z.name) };
             let pos = z.rings.first().map_or(geom::P::default(), |r| r[0]);
-            let words = if z.teardrop { format!("Teardrop [{}] on {}", net(z.net), b.copper[l as usize]) } else { format!("Zone{name} [{}] on {}, priority {}", net(z.net), b.copper[l as usize], z.priority) };
+            let words = if z.teardrop { format!("Teardrop [{}] on {}", net(z.net), b.layer_name(l as u32)) } else { format!("Zone{name} [{}] on {}, priority {}", net(z.net), b.layer_name(l as u32), z.priority) };
             (b.uuid(z.id).to_string(), words, pos)
         }
         Who::Board => (String::new(), "PCB".into(), geom::P::default()),
@@ -339,7 +385,7 @@ fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
                 "poly" => "Polygon",
                 _ => "Bezier Curve",
             };
-            let on = if l.on >> EDGE & 1 == 1 { "Edge.Cuts" } else if l.on >> MARGIN & 1 == 1 { "Margin" } else if l.on >> F_MASK & 1 == 1 { "F.Mask" } else { "B.Mask" };
+            let on = b.layer_name([EDGE, MARGIN, F_MASK].into_iter().find(|k| l.on >> k & 1 == 1).unwrap_or(B_MASK));
             let of = if l.fp == NONE { String::new() } else { format!(" of {}", b.fps[l.fp as usize].reference) };
             (b.uuid(l.id).to_string(), format!("{what}{of} on {on}"), l.pos)
         }

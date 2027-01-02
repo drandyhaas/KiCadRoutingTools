@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""What KiCad's design rule check says of a board file, worked out by our own: in hundredths of a second, with no KiCad.
+"""What KiCad's design rule check says of a board file, worked out by our own: in hundredths of a second.
 
     python3 py_router/board_check.py BOARD.kicad_pcb [--given OTHER.kicad_pcb] [--json-out REPORT.json]
 
 `board_check` gives the report `kicad-cli pcb drc --refill-zones --severity-all --all-track-errors --format json` writes: the
 same kinds, severities, words and uuids, by the rules of the project and the rules file beside the board. The pours are filled
-anew first (pour_fill.py); the checks are the compiled `grid_router.BoardCheck`. How KiCad measures each thing was learnt by
+anew first (`filled`); the checks are the compiled `grid_router.BoardCheck`. How KiCad measures each thing was learnt by
 measuring its answers (10.0.6) on boards made for it and on several hundred real ones.
 
 Beside KiCad's own keys the report holds
@@ -56,7 +56,8 @@ NOT_LOOKED_FOR = {
 
 def rules_of(project, names):
     """What BoardCheck.check reads of a PROJECT (a .kicad_pro as JSON) for a board whose nets are NAMES: (Board Setup's least values, [the
-    net classes met], each net's place among them, {kind: severity})"""
+    net classes met, and those that set their pairs nearer together than their nets may be to others], each net's place among them,
+    {kind: severity})"""
     setup = (project.get('board') or {}).get('design_settings') or {}
     rules, nets = setup.get('rules') or {}, project.get('net_settings') or {}
     number = lambda v: isinstance(v, (int, float))                                                   # noqa: E731
@@ -66,6 +67,11 @@ def rules_of(project, names):
     of_pattern = patterns_read(patterns).classes
     values = ('clearance', 'track_width', 'via_diameter', 'via_drill', 'microvia_diameter', 'microvia_drill', 'diff_pair_gap', 'diff_pair_width')
     classes, place, class_of = [], {}, []
+
+    def made(name, of, among):
+        """a class of that NAME, made OF these, each of its values that of the first AMONG the classes that has one"""
+        has = {v: next((c for c in among if number(given[c].get(v))), None) for v in values}
+        return {'name': name, 'of': of, **{v: c and given[c][v] for v, c in has.items()}, 'clearance_of': has['clearance'] or name, 'pair_gap_of': has['diff_pair_gap'] or name}
     for name in names:
         # (of a net in several classes the first by priority that has a value gives it; what none of them has, Default gives)
         mine = tuple(sorted({c for c in (*assigned.get(name, ()), *of_pattern(name)) if c in given and c != 'Default'},
@@ -73,15 +79,18 @@ def rules_of(project, names):
         if mine not in place:
             of = [*mine, *(['Default'] if not mine or any(not any(number(given[c].get(v)) for c in mine) for v in (*values, 'wire_width', 'bus_width')) else [])]
             place[mine] = len(classes)
-            classes.append({'name': ','.join(of), 'of': of, **{v: next((given[c][v] for c in (*mine, 'Default') if number(given[c].get(v))), None) for v in values}})
+            classes.append(made(','.join(of), of, (*mine, 'Default')))
         class_of.append(place[mine])
+    near = [c for c, its in given.items() if number(its.get('clearance')) and number(its.get('diff_pair_gap')) and 0 < its['diff_pair_gap'] < its['clearance']]
+    classes += [made(c, [c], (c,)) for c in near]
     return ({k: float(rules[k] if number(rules.get(k)) else v) for k, v in LEAST.items()}, classes, class_of,
             {k: str(v) for k, v in (setup.get('rule_severities') or {}).items()})
 
 
-def board_check(board, project_from=None, refill=True):
+def board_check(board, project_from=None, refill=True, fills=None):
     """KiCad's report on the file BOARD as a dict (see above). PROJECT_FROM: the board whose project and rules file hold, where that is not
-    BOARD itself. REFILL: its pours are filled anew first, as `--refill-zones` does; without it they are judged as the file has them."""
+    BOARD itself. REFILL: its pours are filled anew first, as `--refill-zones` does; without it they are judged as the file has them, or as
+    FILLS says: [(a pour's uuid or its net's name, layer, (N, 2) array of a piece's corners, mm)]."""
     at = os.path.abspath(project_from or board)
     try:
         with open(find_project(at), encoding='utf-8') as f:
@@ -98,9 +107,10 @@ def board_check(board, project_from=None, refill=True):
         rules = ''
     with open(board, 'rb') as f:
         on = BoardCheck(f.read())
-    if refill and dict(on.counts())['zones']:
-        from pour_fill import fill_board
-        on = BoardCheck(fill_board(board, project_from=at)[1].encode('utf-8'))
+    if fills is not None:
+        on.fill(fills)
+    elif refill and dict(on.counts())['zones']:
+        on = BoardCheck(filled(board, at))
     least, classes, class_of, severities = rules_of(project, on.nets())
     got = on.check(least, classes, class_of, rules, severities)
     unread = list(got['unread_rules'])
@@ -111,6 +121,56 @@ def board_check(board, project_from=None, refill=True):
     return {'source': os.path.basename(board), 'coordinate_units': 'mm', 'violations': got['violations'], 'unconnected_items': got['unconnected_items'],
             'schematic_parity': [], 'ours': got['ours'], 'unread_rules': unread, 'refused_rules': refused,
             'ignored_checks': [{'key': k, 'description': v} for k, v in NOT_LOOKED_FOR.items()]}
+
+
+def filled(board, project_from=None):
+    """The file BOARD, as bytes, with its pours filled anew by the project and the rules beside it, or beside PROJECT_FROM. THE ONE PLACE where a
+    check has a whole board filled: by KiCad as its own check fills it, and by our own fill (pour_fill) where there is no KiCad. A RuntimeError
+    says why there is none. What has no uuid in BOARD has none here: KiCad gives it another each time it saves"""
+    import subprocess
+    import tempfile
+    from kicad_exact_fill import EXACT_FILL_TIMEOUT, _filled_copy, _refill_by_cli, _stage_siblings, stage_bare
+    from kicad_oracle import find_kicad_cli
+    cli = find_kicad_cli(warn=False)
+    if cli is None:
+        from pour_fill import fill_board
+        return fill_board(board, project_from=project_from)[1].encode('utf-8')
+    with tempfile.TemporaryDirectory(prefix='filled_') as folder:
+        to = os.path.join(folder, 'b.kicad_pcb')
+        stage_bare(board, to)
+        _stage_siblings(board, folder, 'b', project_from)
+        try:
+            r = _refill_by_cli(cli, to, EXACT_FILL_TIMEOUT)
+            if r.returncode:                        # (KiCad 9's check cannot fill a board: pcbnew can)
+                to, r = _filled_copy(board, folder, EXACT_FILL_TIMEOUT, project_from, bare=True)
+            why = ((r.stderr if r else '') or '').strip()[-200:]
+        except subprocess.TimeoutExpired:
+            to, why = None, f'not within {EXACT_FILL_TIMEOUT} s'
+        if to is None:
+            raise RuntimeError(f'KiCad does not fill the pours: {why}')
+        with open(board, 'rb') as f:
+            own = set(re.findall(rb'\((?:uuid|tstamp) "?([0-9a-fA-F-]{36})', f.read()))
+        with open(to, 'rb') as f:
+            return re.sub(rb'\s*\(uuid "([^"]*)"\)', lambda m: m.group(0) if m.group(1) in own else b'', f.read())
+
+
+def links(board, project_from=None, refill=True, fills=None, why=None):
+    """[(the net's name, (x, y, its layer or None, 'pad' / 'via' / 'track' / 'zone'), (the other end))]: the links the file BOARD still lacks, the
+    shortest that make each of its nets one, as KiCad's check has them. Its pours are filled anew (by the rules of PROJECT_FROM, where BOARD has
+    none beside it), once for all that is asked of this board (kicad_exact_fill); without REFILL they are as the file has them, or as FILLS
+    says (`board_check`). None where nobody fills them: WHY, a list, gets the reason then"""
+    if refill and fills is None:
+        from kicad_exact_fill import refill_islands_ex
+        filled, status = refill_islands_ex(board, project_from=project_from, packed=True)
+        if filled is None:
+            (why if why is not None else []).append(status.why())
+            return None
+        fills = [(net, layer, ring) for (net, layer), rings in filled.items() for ring in rings]
+    with open(board, 'rb') as f:
+        on = BoardCheck(f.read())
+    if fills is not None:
+        on.fill(fills)
+    return on.links()
 
 
 def _by_length(board, at, on, severities):

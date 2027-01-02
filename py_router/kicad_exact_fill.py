@@ -886,7 +886,7 @@ def _not_started(rc: Optional[int]) -> bool:
 
 
 def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
-                      verbose: bool = False, project_from: str = None
+                      verbose: bool = False, project_from: str = None, packed: bool = False
                       ) -> Tuple[Optional[Dict[Tuple[str, str],
                                                List[List[Tuple[float, float]]]]],
                                  RefillStatus]:
@@ -909,8 +909,10 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     a caller mutating its polygons cannot poison later consumers. And kept for
     the other processes of the run by those files' bytes, 16 bytes a point
     (`kicad_parser.kept`): a checker fills the board its step fills again to
-    grade the pours.
+    grade the pours. PACKED: each polygon as the memo has it, an (N, 2) array that the caller
+    does not change.
     """
+    mine = (lambda its: its) if packed else _own_islands                               # noqa: E731
     if _no_kicad():
         return None, RefillStatus('no_kicad_python', 'and no kicad-cli')
     _mk = _refill_memo_key(board_file, project_from)
@@ -922,7 +924,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None and _mk in _REFILL_FAILED:
         return None, RefillStatus('memoised_failure')
     if _mk is not None and _mk in _REFILL_MEMO:
-        return (_own_islands(_REFILL_MEMO[_mk][0]),
+        return (mine(_REFILL_MEMO[_mk][0]),
                 _ok_status(_REFILL_MEMO[_mk][0], memo=True))
     from kicad_parser import _file_sha1, kept
     anew = []
@@ -937,6 +939,8 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
         if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
         _REFILL_MEMO[_mk] = got
+    if packed and got is not None:
+        return got[0], anew[0][1] if anew else _ok_status(got[0], memo=True)
     return anew[0][:2] if anew else (_own_islands(got[0]), _ok_status(got[0], memo=True))
 
 

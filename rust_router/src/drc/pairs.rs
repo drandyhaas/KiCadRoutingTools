@@ -87,7 +87,11 @@ impl Checks<'_> {
                     if self.between(k, m, &f, t.layer) {
                         continue;
                     }
-                    let from = if let From::Board = lim.from { format!("netclass '{}' (diff pair)", self.r.class_name(p_net)) } else { self.origin(&lim) };
+                    let from = match lim.from {
+                        From::Board => format!("netclass '{}' (diff pair)", self.r.gap_of(p_net)),
+                        From::Rule(k) => self.r.rules[k as usize].name.clone(),
+                        _ => self.origin(&lim),
+                    };
                     let (a, c) = told(lim.min, f.gap);
                     let words = format!("Differential pair gap out of range ({from} {word} gap {a}; actual {c})");
                     self.say("diff_pair_gap_out_of_range", words, vec![Who::Item(k), Who::Item(m)], f.p.0, t.layer, lim.from);

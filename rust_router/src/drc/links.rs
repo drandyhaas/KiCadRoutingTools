@@ -211,7 +211,7 @@ impl Checks<'_> {
     }
 
     /// The links each net still lacks, the shortest that make it one, and the pieces of pours nothing is joined to
-    pub fn open(&mut self, j: &mut Joined) -> Vec<Found> {
+    pub fn open(&mut self, j: &mut Joined) -> Vec<[(Who, P); 2]> {
         let b = self.b;
         let n = b.items.len() as u32;
         // per net the things that count, by set
@@ -283,10 +283,9 @@ impl Checks<'_> {
                     }
                 }
             }
-            for (a, c, d) in tree(&pts, number.len()) {
-                let _ = d;
+            for (a, c, _) in tree(&pts, number.len()) {
                 let (x, y) = (pts[a as usize], pts[c as usize]);
-                out.push(Found { kind: "unconnected_items", words: "Missing connection between items".into(), who: vec![x.2, y.2], at: x.0, layer: 0, severity: None, ours: None });
+                out.push([(x.2, x.0), (y.2, y.0)]);
             }
         }
         out

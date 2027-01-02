@@ -1,5 +1,6 @@
 //! A board as its file says it: what the checks need of it, and no more.
 
+use super::index::Ring;
 use super::geom::*;
 use super::sexpr::*;
 use rustc_hash::FxHashMap;
@@ -257,6 +258,8 @@ pub struct Board {
     pub text: Vec<u8>,
     pub version: i64,
     pub copper: Vec<String>,
+    /// what the board calls its layers, by their bits: the user's name of each, where it has one
+    pub called: FxHashMap<u32, String>,
     pub layer_bit: FxHashMap<Vec<u8>, u32>,
     pub nets: Vec<String>,
     pub net_ix: FxHashMap<Vec<u8>, u32>,
@@ -272,6 +275,10 @@ pub struct Board {
     pub fps: Vec<Fp>,
     pub zones: Vec<Zone>,
     pub fills: Vec<Fill>,
+    /// the fills are others than the file's, and which of a net's pours on a layer each is of was guessed
+    pub nameless: bool,
+    /// the items whose unused rings are left out, and the shapes each had before
+    cut: Vec<(u32, u32)>,
     pub lines: Vec<Line>,
     pub groups: Vec<Group>,
     pub setup: Setup,
@@ -410,11 +417,15 @@ impl Board {
     }
 
     fn read_layers(&mut self, c: &mut Cur) {
-        let mut names: Vec<Vec<u8>> = Vec::new();
+        let (mut names, mut called): (Vec<Vec<u8>>, Vec<(Vec<u8>, String)>) = Default::default();
         c.each(|c, t| {
             if let Tok::List(_) = t {
                 if let Some(n) = c.value() {
                     names.push(n.to_vec());
+                    // (its kind, then the user's name)
+                    if let Some(own) = c.value().and_then(|_| c.value()) {
+                        called.push((n.to_vec(), String::from_utf8_lossy(own).into_owned()));
+                    }
                 }
             }
         });
@@ -432,6 +443,13 @@ impl Board {
         for (k, n) in OTHER.iter().enumerate() {
             self.layer_bit.insert(n.as_bytes().to_vec(), F_MASK + k as u32);
         }
+        self.called = called.into_iter().filter_map(|(n, own)| Some((*self.layer_bit.get(&n)?, own))).collect();
+    }
+
+    /// a layer's name in words
+    pub fn layer_name(&self, bit: u32) -> &str {
+        let own = || if bit < F_MASK { self.copper[bit as usize].as_str() } else { OTHER[(bit - F_MASK) as usize] };
+        self.called.get(&bit).map_or_else(own, |n| n.as_str())
     }
 
     pub fn all_cu(&self) -> Layers {
@@ -821,6 +839,7 @@ impl Board {
         let at = match what {
             "circle" => place(f.centre),
             "poly" | "curve" => f.pts.first().map_or(P::default(), |&q| place(q)),
+            "arc" => place(arc_centre(f.start, f.mid, f.end).map_or(f.start, |o| p(o.0.round() as i32, o.1.round() as i32))),
             _ => place(f.start),
         };
         if f.on & (1 << F_CRTYD | 1 << B_CRTYD) != 0 && fp != NONE {
@@ -1297,6 +1316,63 @@ impl Board {
         self.leave_out_rings();
     }
 
+    /// The pieces RINGS [(a pour's uuid, or its net's name, the layer's, its corners)] in place of the fills; but for those of no pour of
+    /// the board: KiCad makes its teardrops as it fills
+    pub fn refill(&mut self, rings: Vec<(&str, &str, Vec<P>)>) {
+        let named: FxHashMap<&str, u32> = self.zones.iter().enumerate().filter(|(_, z)| z.keepout.is_none()).map(|(k, z)| (self.uuid(z.id), k as u32)).collect();
+        let (mut new, mut guessed) = (Vec::with_capacity(rings.len()), false);
+        for (of, layer, ring) in rings {
+            // (a zone may open the mask too)
+            let Some(l) = self.copper.iter().position(|c| c == layer) else { continue };
+            let zone = match named.get(of) {
+                Some(&k) => k,
+                None => {
+                    let mine = |z: &Zone| z.keepout.is_none() && z.on >> l & 1 == 1 && self.nets[z.net as usize] == of;
+                    let within = |z: &Zone| z.rings.first().is_some_and(|r| ring.iter().take(8).any(|&q| in_ring(q, r)));
+                    let Some(k) = self.zones.iter().position(|z| mine(z) && within(z)).or_else(|| self.zones.iter().position(mine)) else { continue };
+                    guessed = true;
+                    k as u32
+                }
+            };
+            let mut bx = Bx::NONE;
+            ring.iter().for_each(|&q| bx.add(q));
+            new.push(Fill { zone, layer: l as u8, ring, bx });
+        }
+        (self.fills, self.nameless) = (new, guessed);
+        self.join_cut_pads();
+    }
+
+    /// What the file says of the layers on which pours join a pad without its unused rings is of the fills it came with: it is joined where
+    /// a pour of its net reaches the ring it would have there, as KiCad writes it
+    fn join_cut_pads(&mut self) {
+        for (k, stack) in std::mem::take(&mut self.cut) {
+            (self.items[k as usize].stack, self.items[k as usize].bare) = (stack, 0);
+        }
+        let mut of: FxHashMap<u32, Vec<(u32, Ring)>> = FxHashMap::default();
+        let cut: Vec<usize> = (0..self.items.len()).filter(|&k| self.items[k].kind == Kind::Pad && self.pads[self.items[k].of as usize].cut_unused).collect();
+        for &k in &cut {
+            of.entry(self.items[k].net).or_default();
+        }
+        for (k, f) in self.fills.iter().enumerate() {
+            if let Some(its) = of.get_mut(&self.zones[f.zone as usize].net) {
+                its.push((k as u32, Ring::of(&f.ring, f.bx)));
+            }
+        }
+        for k in cut {
+            let i = &self.items[k];
+            let whole = &self.prims[i.shape.0 as usize..(i.shape.0 + i.shape.1) as usize];
+            let mut on: Layers = 0;
+            for (f, ring) in if i.net == 0 { &[][..] } else { &of[&i.net] } {
+                let f = &self.fills[*f as usize];
+                if i.cu >> f.layer & 1 == 1 && f.bx.meets(&i.bx) && whole.iter().any(|s| ring.meets(&f.ring, &self.pool, s)) {
+                    on |= 1 << f.layer;
+                }
+            }
+            self.pads[i.of as usize].poured = Some(on);
+        }
+        self.leave_out_rings();
+    }
+
     /// Pads and vias whose unused rings are left out: on a layer nothing joins them there is the hole alone
     fn leave_out_rings(&mut self) {
         let mut of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
@@ -1350,6 +1426,7 @@ impl Board {
             rows.push((cu & !ring, at));
             self.stacks.push(rows);
             let n = self.stacks.len() as u32 - 1;
+            self.cut.push((k as u32, self.items[k].stack));
             self.items[k].stack = n;
             self.items[k].bare = cu & !ring;
         }

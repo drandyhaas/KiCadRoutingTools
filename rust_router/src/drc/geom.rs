@@ -380,22 +380,30 @@ pub fn gaps(pool: &[P], s: &[Prim], t: &[Prim], limit: f64) -> Option<f64> {
     best
 }
 
-/// The arc from A over M to B as a chain of points, no farther off it than ERR (nm)
-pub fn arc_points(a: P, m: P, b: P, err: f64) -> Vec<P> {
+/// The centre of the arc from A over M to B and its radius; None where the three lie on a line
+pub fn arc_centre(a: P, m: P, b: P) -> Option<(f64, f64, f64)> {
     let (ax, ay) = (a.x as f64, a.y as f64);
     let (bx, by) = (m.x as f64 - ax, m.y as f64 - ay);
-    let (cx, cy) = (b.x as f64 - ax, b.y as f64 - ay);
     // (an arc that ends where it starts is the whole circle)
     if a == b && m != a {
-        return circle_points(p(((a.x as i64 + m.x as i64) / 2) as i32, ((a.y as i64 + m.y as i64) / 2) as i32), a.to(m) / 2.0, err);
+        return Some((((a.x as i64 + m.x as i64) / 2) as f64, ((a.y as i64 + m.y as i64) / 2) as f64, a.to(m) / 2.0));
     }
+    let (cx, cy) = (b.x as f64 - ax, b.y as f64 - ay);
     let d = 2.0 * (bx * cy - by * cx);
     if d == 0.0 {
-        return vec![a, b];
+        return None;
     }
     let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
     let (ux, uy) = ((cy * b2 - by * c2) / d, (bx * c2 - cx * b2) / d);
-    let (ox, oy, r) = (ax + ux, ay + uy, (ux * ux + uy * uy).sqrt());
+    Some((ax + ux, ay + uy, (ux * ux + uy * uy).sqrt()))
+}
+
+/// The arc from A over M to B as a chain of points, no farther off it than ERR (nm)
+pub fn arc_points(a: P, m: P, b: P, err: f64) -> Vec<P> {
+    let Some((ox, oy, r)) = arc_centre(a, m, b) else { return vec![a, b] };
+    if a == b {
+        return circle_points(p(ox as i32, oy as i32), r, err);
+    }
     let ang = |q: P| (q.y as f64 - oy).atan2(q.x as f64 - ox);
     let (t0, tm, t1) = (ang(a), ang(m), ang(b));
     let tau = std::f64::consts::TAU;

@@ -167,10 +167,9 @@ impl<'a> Checks<'a> {
                     }
                 }
             };
-            let (o, n) = it.shape;
             if it.kind == Kind::Track {
-                let s = &b.prims[o as usize];
-                    match s.core {
+                let s = &b.prims[it.shape.0 as usize];
+                match s.core {
                     Core::Line => grid.cells_of_line(s.a, s.b, s.r + far, &mut see),
                     _ => grid.cells_of_box(&wide, &mut see),
                 }
@@ -230,10 +229,9 @@ impl<'a> Checks<'a> {
             From::Nothing => String::new(),
             From::Board | From::BoardBy(_) => "board setup constraints".into(),
             From::Least => "board minimum".into(),
-            // (KiCad leaves the class out where there is but one)
-            From::Class(_) if self.r.classes.len() == 1 => String::new(),
-            From::Class(c) => format!("netclass '{}'", self.r.classes[c as usize].name),
-            From::Pair(c) => format!("netclass '{}' (diff pair)", self.r.classes[c as usize].name),
+            From::Class(_) if !self.r.class_said => String::new(),
+            From::Class(c) => format!("netclass '{}'", self.r.classes[c as usize].clearance_of),
+            From::Pair(c) => format!("netclass '{}' (diff pair)", self.r.classes[c as usize].pair_gap_of),
             From::Rule(k) => format!("rule '{}'", self.r.rules[k as usize].name),
             From::Own => "pad".into(),
             From::Zone => "zone".into(),
@@ -1108,7 +1106,7 @@ impl<'a> Checks<'a> {
                     let same = z.net == net;
                     // (two of one net whose borders are cut by one line meet but for the rounding)
                     let most = if same { 1.0 } else { of.max(self.r.reach_of(z.net)).max(z.clr as f64) };
-                    if x.zone == y.zone || same && net == 0 || !x.bx.grown(most.ceil() as i32).meets(&y.bx) {
+                    if x.zone == y.zone && !b.nameless || same && net == 0 || !x.bx.grown(most.ceil() as i32).meets(&y.bx) {
                         continue;
                     }
                     let (s, t, small, large) = if x.ring.len() < y.ring.len() { (x, y, f, g) } else { (y, x, g, f) };

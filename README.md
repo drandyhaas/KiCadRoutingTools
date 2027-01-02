@@ -1169,7 +1169,7 @@ for `GridRouteConfig` fields. The tool-specific guides go deeper on their area:
 | `check_*.py` | DRC / connectivity / hygiene / pad checks | [Utilities](docs/utilities.md) |
 | `check_complete.py` | Is the board DONE? One fail-closed verdict over the checks | [Utilities](docs/utilities.md#completion-check-check_completepy) |
 | `closing_grade.py` | What is wrong with a routed board by the rules the board came with, and which of them its project holds lower | [Utilities](docs/utilities.md#its-last-steps-by-themselves) |
-| `board_check.py` | What KiCad's design rule check says of a board file, worked out by our own compiled check, with no KiCad | [Utilities](docs/utilities.md#kicads-check-our-own-board_checkpy) |
+| `board_check.py` | What KiCad's design rule check says of a board file, worked out by our own compiled check | [Utilities](docs/utilities.md#kicads-check-our-own-board_checkpy) |
 | `krt_registry.py` | Every runnable tool in the clone, what it is for, and which door (placement / routing) serves it | [Utilities](docs/utilities.md#tool-inventory-krt_registrypy-krt_capabilitiespy) |
 | `route_render.py` | PNG still of a board from its geometry | [Utilities](docs/utilities.md#board-renderer-route_renderpy) |
 | `route_movie.py` / `place_movie.py` | Movie of a routing run / of a placement, step by step | [Utilities](docs/utilities.md#routing-movie-route_moviepy) |
