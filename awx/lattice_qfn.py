@@ -52,6 +52,7 @@ import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import lattice_group as LG  # noqa: E402
 import lattice_plan as LP  # noqa: E402
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 import grid_router as _rt  # noqa: E402
 
 TIE = 0.005             # (exits nearer than this round the boundary are one place: whole_frame.TIE_MM)
