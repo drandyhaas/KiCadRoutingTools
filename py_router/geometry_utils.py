@@ -815,18 +815,24 @@ AROUND = 0.01
 
 
 def copper_box(it):
-    """(x0, y0, x1, y1) round the copper of a track, a via or a pad, a padstack's own on each layer with it. (A via that gives no size counts as 0.6 mm, as wherever it is
-    asked.)"""
+    """(x0, y0, x1, y1) round the copper of a track, a via or a pad, a padstack's own on each layer and its hole with it. (A via that gives no size counts as 0.6 mm, as
+    wherever it is asked.)"""
     if hasattr(it, 'start_x'):
         r = it.width / 2
         return min(it.start_x, it.end_x) - r, min(it.start_y, it.end_y) - r, max(it.start_x, it.end_x) + r, max(it.start_y, it.end_y) + r
     if hasattr(it, 'global_x'):
         from check_drc import _pad_reach_box
-        own = getattr(it, 'layer_copper', None) or ()
-        if not own and not getattr(it, 'join_polygons', None):
-            return _pad_reach_box(it)
-        from kicad_parser import pad_on_layer
-        x0, y0, x1, y1 = zip(*map(_pad_reach_box, (it, *(pad_on_layer(it, layer, joins=True) for layer in (None, *own)))))
+        own, boxes = getattr(it, 'layer_copper', None) or (), [_pad_reach_box(it)]
+        if own or getattr(it, 'join_polygons', None):
+            from kicad_parser import pad_on_layer
+            boxes += (_pad_reach_box(pad_on_layer(it, layer, joins=True)) for layer in (None, *own))
+        if getattr(it, 'drill', 0):
+            from kicad_parser import pad_drill_capsule
+            (ax, ay), (bx, by), r = pad_drill_capsule(it)
+            boxes.append((min(ax, bx) - r, min(ay, by) - r, max(ax, bx) + r, max(ay, by) + r))
+        if len(boxes) == 1:
+            return boxes[0]
+        x0, y0, x1, y1 = zip(*boxes)
         return min(x0), min(y0), max(x1), max(y1)
     r = (getattr(it, 'size', None) or 0.6) / 2
     return it.x - r, it.y - r, it.x + r, it.y + r
@@ -859,3 +865,8 @@ class ByPlace:
         xs, ys = zip(*points)
         found = self._index.near(min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
         return [it for it in map(self._its.__getitem__, found) if it is not None]
+
+
+def by_place(its):
+    """ITS by place: as they are where whoever asks holds them so already (ByPlace), for a question asked of the same ones again and again"""
+    return its if isinstance(its, ByPlace) else ByPlace(its or ())

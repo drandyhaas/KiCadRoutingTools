@@ -130,7 +130,7 @@ from connectivity import (COINCIDENCE_TOL, end_touches, endpoint_reaches_pad, en
                           endpoint_reaches_via, lands_on_interior,
                           off_centre_via_ends,
                           span_endpoint_degree, via_copper_layers)
-from geometry_utils import ByPlace
+from geometry_utils import ByPlace, by_place
 from routing_constants import SOFT_JOINT_MIN_GAP
 from pcb_modification import (_point_anchored, _prune_net_cycles, _pt_seg_dist,
                               MIDDLE_NEAR, _restore_soft_joint_bridges, own_fill_shapes, pieces_to_middles,
@@ -326,15 +326,18 @@ def _check_dangles(net_id, name, net_segs, net_vias, net_pads, net_zones,
     # endpoint_reaches_via): a blind F.Cu/In1.Cu via anchors no B.Cu end.
     # This credit was layer-blind, and the soft-joint finding used to mask it
     # -- until #984 stopped calling two stubs out of one vertex a soft joint.
-    _via_pts_on = {}
+    # (Vias, pads and tracks by place, made for the first end that asks.)
+    places = {}
 
-    def via_pts_on(layer):
-        pts = _via_pts_on.get(layer)
-        if pts is None:
-            pts = _via_pts_on[layer] = [
-                (v.x, v.y, getattr(v, 'size', 0.6) or 0.6) for v in net_vias
+    def at(which):
+        if which not in places:
+            places[which] = by_place({'vias': net_vias, 'pads': net_pads, 'tracks': net_segs}[which])
+        return places[which]
+
+    def via_pts_on(layer, r, *points):
+        """(x, y, size) of the vias with copper on LAYER that come within R mm of the box round POINTS"""
+        return [(v.x, v.y, getattr(v, 'size', 0.6) or 0.6) for v in at('vias').near(r, *points)
                 if layer in via_copper_layers(v, copper_layers or None)]
-        return pts
     # NO pads are handed to _point_anchored. Its pad test is a bounding CIRCLE
     # of radius max(size_x, size_y)/2, which over-credits every non-square pad
     # -- and because it runs FIRST it can only ADD credit, so the exact test
@@ -381,7 +384,8 @@ def _check_dangles(net_id, name, net_segs, net_vias, net_pads, net_zones,
                 continue
             if ((s.layer, round(fx, 3), round(fy, 3)) in soft_pts):
                 continue  # already reported as the more specific soft-joint
-            if _point_anchored(fx, fy, s.layer, via_pts_on(s.layer), pad_pts,
+            half = s.width / 2.0
+            if _point_anchored(fx, fy, s.layer, via_pts_on(s.layer, half, (fx, fy)), pad_pts,
                                seg_index, _CELL, s, tol, fills=fills):
                 continue
             # _point_anchored's pad test is RADIAL (center distance vs the
@@ -395,8 +399,8 @@ def _check_dangles(net_id, name, net_segs, net_vias, net_pads, net_zones,
             # below 0.04mm track width; the corpus floor is 0.0762) and
             # `'*.Cu' not in p.layers` became `any('*' in L)`, the form every
             # other site already used.
-            if any(endpoint_reaches_pad(fx, fy, s.width / 2.0, (s.layer,), p)
-                   for p in net_pads):
+            if any(endpoint_reaches_pad(fx, fy, half, (s.layer,), p)
+                   for p in at('pads').near(max(half, COINCIDENCE_TOL), (fx, fy))):
                 continue
             if any(point_in_polygon(fx, fy, z.polygon)
                    for z in zones_by_layer.get(s.layer, ())):
@@ -454,14 +458,15 @@ def _check_dangles(net_id, name, net_segs, net_vias, net_pads, net_zones,
         # endpoint teeing into the body.
         cands = []      # (t, the free end's distance to the anchor, its width)
         if L2 >= 1e-9:
-            for vx, vy, vsize in via_pts_on(s.layer):
+            body = s.width / 2.0, (s.start_x, s.start_y), (s.end_x, s.end_y)
+            for vx, vy, vsize in via_pts_on(s.layer, *body):
                 t = ((vx - s.start_x) * dx + (vy - s.start_y) * dy) / L2
                 if not lands_on_interior(t, L2, tol):          # #1186
                     continue
                 cx_, cy_ = s.start_x + t * dx, s.start_y + t * dy
                 if math.hypot(vx - cx_, vy - cy_) < (vsize + s.width) / 2 - 1e-6:
                     cands.append((t, math.hypot(vx - fx, vy - fy), vsize))
-            for o in net_segs:
+            for o in at('tracks').near(*body):
                 if o is s or o.layer != s.layer:
                     continue
                 for ox, oy in ((o.start_x, o.start_y), (o.end_x, o.end_y)):
@@ -940,7 +945,9 @@ def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers, reach=Non
 
     `reach` (`net_seg_reach(net_segs)`): test only the segments that can
     reach the barrel -- box within the barrel's radius, or a filled shape's
-    box around it -- in index order, with the same tests."""
+    box around it -- in index order, with the same tests. ``net_pads`` by
+    place (geometry_utils.ByPlace), for whoever asks via after via: only the
+    pads near the barrel are tested."""
     span = _via_span(v, copper_layers)
     r = (getattr(v, 'size', 0.6) or 0.6) / 2.0
     # Collect WHICH layers support the barrel, not merely whether any does.
@@ -986,6 +993,8 @@ def via_support_parts(v, net_segs, net_pads, net_zones, copper_layers, reach=Non
                 # joined on that layer though no stroke reaches it
                 by_seg[i] = s.layer
     fixed = set()
+    if isinstance(net_pads, ByPlace):
+        net_pads = net_pads.near(max(r, COINCIDENCE_TOL), (v.x, v.y))
     for p in net_pads:
         if getattr(p, 'pad_type', '') == 'np_thru_hole':
             continue  # NPTH pads have no copper
@@ -1031,9 +1040,9 @@ def _check_unsupported_vias(net_id, name, net_segs, net_vias, net_pads,
     around it. The support model is ``via_support_parts``, which the removal
     pass shares (#1063)."""
     reach = net_seg_reach(net_segs) if net_vias and net_segs else None
+    pads = by_place(net_pads) if net_vias else None
     for v in net_vias:
-        span, fixed, by_seg = via_support_parts(v, net_segs, net_pads,
-                                                net_zones, copper_layers, reach)
+        span, fixed, by_seg = via_support_parts(v, net_segs, pads, net_zones, copper_layers, reach)
         sup = set(fixed) | set(by_seg.values())
         layer_str = ','.join(v.layers) if v.layers else '*.Cu'
         if not sup:

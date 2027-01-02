@@ -14,7 +14,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from kicad_parser import PCBData, Segment, Via, is_immutable_copper, pad_surface_layer, stands_as_drawn
 from routing_utils import pos_key, POSITION_DECIMALS
 import eight_ways
-from geometry_utils import BoxIndex, ByPlace, off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
+from geometry_utils import BoxIndex, ByPlace, by_place, copper_box, off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
 from mask_openings import pad_asks, pad_rows
 from progress_stages import ticking
 from via_span import HELD_OUTSIDE_SPAN
@@ -2310,7 +2310,9 @@ def _soft_joint_pairs(segs, vias, pads, min_gap=None):
     (layer, rounded-point) keys, so pair sets from different segment subsets of
     the same net are directly comparable. ``min_gap`` raises the smallest gap
     that counts (default SOFT_JOINT_MIN_GAP); COINCIDENCE_TOL asks for the
-    joints check_drc COUNTS, a smaller gap being only its warning."""
+    joints check_drc COUNTS, a smaller gap being only its warning. ``vias``
+    and ``pads`` may come by place (geometry_utils.ByPlace), from whoever asks
+    of the same ones again and again."""
     from collections import defaultdict
     from routing_constants import SOFT_JOINT_MIN_GAP
     if min_gap is None:
@@ -2328,14 +2330,13 @@ def _soft_joint_pairs(segs, vias, pads, min_gap=None):
         laid across copper both ends already touched (#722).
         """
         r = (width or 0.0) / 2.0
-        for v in (vias or []):
-            if endpoint_reaches_via(x, y, r, v, (layer,)):
-                return True
-        for p in (pads or []):
-            if endpoint_reaches_pad(x, y, r, (layer,), p):
-                return True
-        return False
+        if not at:                      # (by place, from the first free end on)
+            at.extend((by_place(vias), by_place(pads)))
+        near = max(r, COINCIDENCE_TOL), (x, y)
+        return (any(endpoint_reaches_via(x, y, r, v, (layer,)) for v in at[0].near(*near))
+                or any(endpoint_reaches_pad(x, y, r, (layer,), p) for p in at[1].near(*near)))
 
+    at = []
     deg = span_endpoint_degree(segs)   # stacked copies count once (#1550)
     dangles = defaultdict(list)  # layer -> [(key, x, y, width, is_graphic)]
     seen = set()
@@ -2429,6 +2430,7 @@ def _restore_soft_joint_bridges(kept, removed, vias, pads, cuts=None, fixed=()):
     if not removed:
         return kept, removed
     kept, removed = _put_back_joints(kept, removed, vias, pads)
+    vias, pads = by_place(vias), by_place(pads)         # (asked of again and again)
     baseline = _soft_joint_pairs(list(kept) + list(removed), vias, pads)
     for _ in range(len(removed)):
         new_pairs = _soft_joint_pairs(kept, vias, pads) - baseline
@@ -3128,7 +3130,7 @@ class StrictRemovalModel:
         import copy as _copy
         from collections import defaultdict
         from check_connected import check_net_connectivity, analyze_conn_excluding
-        from check_weird import via_support_parts
+        from check_weird import net_seg_reach, via_support_parts
 
         self.net_id = net_id
         self.keep_centre_stubs = bool(keep_centre_stubs)
@@ -3171,6 +3173,10 @@ class StrictRemovalModel:
         self._base_copper = base.get('num_copper_components', 1)
         self._base_phys_disc = len(analyze_conn_excluding(gp, ())['disconnected_pads'])
 
+        # Each question below is about one place: the net's copper by place, and the how manieth each track and via is
+        self._tracks_at, self._vias_at, self._pads_at = ByPlace(self.segs), ByPlace(self.vias), ByPlace(self.pads)
+        self._nth = {id(it): k for its in (self.segs, self.vias) for k, it in enumerate(its)}
+
         # --- via grading: check_weird.via_support_parts, the checker's model --
         dropp = set(droppable_via_ids or ())
         self._droppable = {j for j, v in enumerate(self.vias)
@@ -3179,9 +3185,10 @@ class StrictRemovalModel:
         self._via_fixed = []
         self._via_by_layer = []
         self._seg_vias = defaultdict(set)
+        reach_of = net_seg_reach(self.segs) if self.vias else None
         for j, v in enumerate(self.vias):
-            span, fixed, by_seg = via_support_parts(v, self.segs, self.pads, [],
-                                                    self.copper_layers)
+            span, fixed, by_seg = via_support_parts(v, self.segs, self._pads_at, [],
+                                                    self.copper_layers, reach_of)
             by_layer = defaultdict(set)
             for i, L in by_seg.items():
                 by_layer[L].add(i)
@@ -3225,7 +3232,7 @@ class StrictRemovalModel:
             self._node_ends[b].append(i)
             self._seg_nodes.append((a, b))
         self._leads_on = pieces_to_middles(self.segs, self.vias, self.pads, self.copper_layers, keep_middles) if keep_middles else {}
-        self._soft_base = _soft_joint_pairs(self.segs, self.vias, self.pads)
+        self._soft_base = _soft_joint_pairs(self.segs, self._vias_at, self._pads_at)
         self._kd_base = {}          # segment index -> flagged on the board as is
         self._web_floor = float(web_floor or 0.0)
         self.valid = True
@@ -3341,18 +3348,20 @@ class StrictRemovalModel:
     def _end_anchored(self, i, x, y, E, D):
         s = self.segs[i]
         half = (s.width or 0.0) / 2.0
-        for j, v in enumerate(self.vias):
+        for v in self._vias_at.near(half, (x, y)):
+            j = self._nth[id(v)]
             if j in D or s.layer not in self._via_span[j]:
                 continue
             if math.hypot(x - v.x, y - v.y) < (getattr(v, 'size', 0.6) or 0.6) / 2 + half:
                 return True
-        for p in self.pads:
+        for p in self._pads_at.near(max(half, COINCIDENCE_TOL), (x, y)):
             if endpoint_reaches_pad(x, y, half, (s.layer,), p,
                                     unflashed_hole_only=True):
                 return True
         tol = COINCIDENCE_TOL
         ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
-        for k, o in enumerate(self.segs):
+        for o in self._tracks_at.near(max(tol, 0.025), (x, y)):
+            k = self._nth[id(o)]
             if k == i or k in E or o.layer != s.layer:
                 continue
             if any((abs(o.start_x - ax) < tol and abs(o.start_y - ay) < tol) or
@@ -3407,7 +3416,7 @@ class StrictRemovalModel:
         from check_drc import point_to_pad_distance
         from routing_utils import _to_pad_frame
         target = None
-        for pad in self.pads:
+        for pad in self._pads_at.near(r, (ex, ey)):
             if getattr(pad, 'shape', None) not in ('rect', 'roundrect', 'oval',
                                                    'circle'):
                 continue
@@ -3458,12 +3467,12 @@ class StrictRemovalModel:
         r = (s.width or 0.0) / 2.0
         ex, ey = ((s.start_x, s.start_y) if self._seg_nodes[rest[0]][0] == node
                   else (s.end_x, s.end_y))
-        for v in self.vias:
+        for v in self._vias_at.near(0.0, (ex, ey)):
             if math.hypot(ex - v.x, ey - v.y) < (getattr(v, 'size', 0.6) or 0.6) / 2:
                 return False
         from check_drc import point_depth_in_pad
         best = None
-        for pad in self.pads:
+        for pad in self._pads_at.near(r, (ex, ey)):
             if not pad.size_x or not pad.size_y:
                 continue
             if not (s.layer in pad.layers or any('*' in L for L in pad.layers)):
@@ -3484,19 +3493,25 @@ class StrictRemovalModel:
         from check_drc import point_depth_in_pad, segment_to_pad_copper_distance
         from geometry_utils import point_to_segment_distance, segment_to_segment_distance, via_on_layer
         line = lambda s: (s.start_x, s.start_y, s.end_x, s.end_y)                       # noqa: E731
+        beside = lambda s: ((s.width or 0.0) / 2.0, (s.start_x, s.start_y), (s.end_x, s.end_y))     # noqa: E731
+        # (what stays of the tracks and vias near a place)
+        tracks = lambda *at: [o for o in self._tracks_at.near(*at) if self._nth[id(o)] not in E]    # noqa: E731
+        vias = lambda *at: [v for v in self._vias_at.near(*at) if self._nth[id(v)] not in D]        # noqa: E731
         led = lambda s, p: min(point_depth_in_pad(s.start_x, s.start_y, p), point_depth_in_pad(s.end_x, s.end_y, p)) < -1e-6 or any(     # noqa: E731
-            i not in E and o.layer == s.layer and segment_to_segment_distance(*line(s), *line(o)) < ((s.width or 0.0) + (o.width or 0.0)) / 2.0
-            for i, o in enumerate(self.segs)) or any(
-            j not in D and via_on_layer(v, s.layer) and point_to_segment_distance(v.x, v.y, *line(s)) < ((v.size or 0.0) + (s.width or 0.0)) / 2.0
-            for j, v in enumerate(self.vias))
+            o.layer == s.layer and segment_to_segment_distance(*line(s), *line(o)) < ((s.width or 0.0) + (o.width or 0.0)) / 2.0
+            for o in tracks(*beside(s))) or any(
+            via_on_layer(v, s.layer) and point_to_segment_distance(v.x, v.y, *line(s)) < ((v.size or 0.0) + (s.width or 0.0)) / 2.0
+            for v in vias(*beside(s)))
         on = lambda s, p: s.layer in p.layers or any('*' in L for L in p.layers)        # noqa: E731
         for s in (self.segs[i] for i in E if i not in prev_E):
-            for p in self.pads:
+            for p in self._pads_at.near(0.0, *beside(s)[1:]):
                 if not p.size_x or not p.size_y or not on(s, p) or segment_to_pad_copper_distance(*line(s), p) > 1e-6 or \
                         2.0 * point_depth_in_pad(p.global_x, p.global_y, p) < (s.width or 0.0) - 1e-6:
                     continue
-                if not any(i not in E and on(o, p) and segment_to_pad_copper_distance(*line(o), p) <= 1e-6 for i, o in enumerate(self.segs)) and \
-                        not any(j not in D and point_depth_in_pad(v.x, v.y, p) >= -1e-6 for j, v in enumerate(self.vias)) and led(s, p):
+                x0, y0, x1, y1 = copper_box(p)
+                here = 0.0, (x0, y0), (x1, y1)
+                if not any(on(o, p) and segment_to_pad_copper_distance(*line(o), p) <= 1e-6 for o in tracks(*here)) and \
+                        not any(point_depth_in_pad(v.x, v.y, p) >= -1e-6 for v in vias(*here)) and led(s, p):
                     return True
         return False
 
@@ -3510,7 +3525,8 @@ class StrictRemovalModel:
                 continue
             v = self.vias[j]
             reach = (getattr(v, 'size', 0.6) or 0.6) / 2
-            for i, s in enumerate(self.segs):
+            for s in self._tracks_at.near(reach, (v.x, v.y)):
+                i = self._nth[id(s)]
                 if i in E:
                     continue
                 for (x, y), n in zip(((s.start_x, s.start_y), (s.end_x, s.end_y)),
@@ -3578,22 +3594,24 @@ class StrictRemovalModel:
         if not self._dangle_ok(E, D, prev_E, prev_D):
             return False, prev_E, prev_D
         kept = [s for i, s in enumerate(self.segs) if i not in E]
-        kept_v = [v for j, v in enumerate(self.vias) if j not in D]
-        if _soft_joint_pairs(kept, kept_v, self.pads) - self._soft_base:
+        kept_v = [v for j, v in enumerate(self.vias) if j not in D] if D else self._vias_at
+        if _soft_joint_pairs(kept, kept_v, self._pads_at) - self._soft_base:
             return False, prev_E, prev_D
-        if self._new_kicad_dangling(E, kept, kept_v) or self._pad_let_go(E, D, prev_E):
+        if self._new_kicad_dangling(E, D) or self._pad_let_go(E, D, prev_E):
             return False, prev_E, prev_D
         return True, E, D
 
-    def _new_kicad_dangling(self, E, kept, kept_v):
-        """Does removing ``E`` flag a kept track KiCad-dangling that is not
+    def _new_kicad_dangling(self, E, D):
+        """Does removing the tracks ``E`` and the vias ``D`` flag a kept track KiCad-dangling that is not
         flagged on the board as it came (#1793)? Only a track with an end
         within reach of removed copper on its layer can change verdict: the
         predicate reads the touchers of its two ends."""
         from check_weird import kicad_dangling_end
         gone = [self.segs[i] for i in E]
-        for i, s in enumerate(self.segs):
-            if i in E or getattr(s, 'graphic', False):
+        beside = {self._nth[id(o)] for g in gone for o in self._tracks_at.near((g.width or 0) / 2.0, (g.start_x, g.start_y), (g.end_x, g.end_y))}
+        for i in sorted(beside - E):
+            s = self.segs[i]
+            if getattr(s, 'graphic', False):
                 continue
             reach = (s.width or 0) / 2.0
             if not any(g.layer == s.layer and point_to_segment_distance(
@@ -3602,13 +3620,13 @@ class StrictRemovalModel:
                     for g in gone
                     for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))):
                 continue
-            if kicad_dangling_end(s, kept, kept_v, self.pads, [],
+            at = max(reach, COINCIDENCE_TOL), (s.start_x, s.start_y), (s.end_x, s.end_y)
+            tracks, vias, pads = (its.near(*at) for its in (self._tracks_at, self._vias_at, self._pads_at))
+            if kicad_dangling_end(s, [o for o in tracks if self._nth[id(o)] not in E], [v for v in vias if self._nth[id(v)] not in D], pads, [],
                                   self.copper_layers) is None:
                 continue
             if i not in self._kd_base:
-                self._kd_base[i] = kicad_dangling_end(
-                    s, self.segs, self.vias, self.pads, [],
-                    self.copper_layers) is not None
+                self._kd_base[i] = kicad_dangling_end(s, tracks, vias, pads, [], self.copper_layers) is not None
             if not self._kd_base[i]:
                 return True
         return False
@@ -3648,11 +3666,11 @@ class StrictRemovalModel:
                 continue
             layer, x, y = n
             half = max((self.segs[k].width or 0) for k in idxs) / 2
-            if any(endpoint_reaches_pad(x, y, half, (layer,), p) for p in self.pads):
+            if any(endpoint_reaches_pad(x, y, half, (layer,), p) for p in self._pads_at.near(max(half, COINCIDENCE_TOL), (x, y))):
                 continue  # a pad vertex is a junction: other copper lands there
-            if any(layer in self._via_span[j] and
+            if any(layer in self._via_span[self._nth[id(v)]] and
                    math.hypot(x - v.x, y - v.y) < (getattr(v, 'size', 0.6) or 0.6) / 2 + half
-                   for j, v in enumerate(self.vias)):
+                   for v in self._vias_at.near(half, (x, y))):
                 continue  # so is a via vertex (pass-through vias: below)
             a, b = idxs
             pa = 0 if self._seg_nodes[a][0] == n else 1
@@ -3880,9 +3898,12 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
     def grade(nid, segs, vias, pads, zones):
         r = check_net_connectivity(nid, segs, vias, pads, zones, pcb_data=board)
         f = []
+        if nid not in pads_at:
+            pads_at[nid] = ByPlace(pads)
+        pads, vias = pads_at[nid], ByPlace(vias)
         _check_dangles(nid, '', segs, vias, pads, zones, set(), f,
                        copper_layers=copper)
-        _check_unsupported_vias(nid, '', segs, vias, pads, zones, copper, f)
+        _check_unsupported_vias(nid, '', segs, vias.its, pads, zones, copper, f)
         return (len(r.get('disconnected_pads') or ()),
                 {(x['layer'], round(x['x'], 3), round(x['y'], 3))
                  for x in f if x['category'] == 'dangling-end'},
@@ -3969,8 +3990,8 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
             at = b if near else a
         yield [], None
 
-    # (`held`: the nets that keep a loose via; they alone are asked again)
-    at_rest, held, todo = False, set(), sorted(net_ids)
+    # (`held`: the nets that keep a loose via; they alone are asked again. `pads_at`: a net's pads by place, for its grades: none moves here)
+    at_rest, held, todo, pads_at = False, set(), sorted(net_ids), {}
     for _round in range(max_rounds):
         progressed = False
         # Each net's copper in board order, gathered in one pass a round:
@@ -5061,16 +5082,24 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
     from collections import defaultdict
     from dataclasses import replace
     from check_drc import check_pad_segment_overlap, point_to_pad_distance
+    from area_clearance import most_asked
     from fab_tiers import may_narrow, note_narrowing
     from single_ended_routing import _OutlinePads, _apart_at_least, _fab_track_floor
     fab_w = _fab_track_floor(pcb_data) if may_narrow() else None
     by_net = defaultdict(list)              # [(the width of a pad of the net, the pad)], the finest first
+    ends_in = {}                            # {net id: those pads by place, in that order}
 
     def _end_pad_width(seg):
         """The width of the finest pad of the net that `seg` ends in and is wider than, no less than the run may draw; None: none"""
         if fab_w is None:
             return None
-        for w, p in by_net.get(seg.net_id, ()):
+        its = by_net.get(seg.net_id, ())
+        if seg.net_id not in ends_in:
+            index = ends_in[seg.net_id] = BoxIndex(0.0)
+            for _w, p in its:
+                index.add(*copper_box(p))
+        ends = (seg.start_x, seg.start_y), (seg.end_x, seg.end_y)
+        for w, p in (its[k] for k in sorted({k for end in ends for k in ends_in[seg.net_id].near(*end, *end)})):
             if w >= seg.width - 1e-6:
                 return None
             if seg.layer in expand_pad_layers(p.layers, config.layers) and min(
@@ -5094,6 +5123,19 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
             return config.clearance
         return max(config.clearance, nc.get(nid, config.clearance))
     _area = getattr(config, 'area_clearance', None)
+    # (the pads of a layer by place, each with the most that any track keeps from it)
+    most, pads_at = max(most_asked(config), config.clearance, *(nc or {}).values()), {}
+
+    def near(seg):
+        if seg.layer not in pads_at:
+            index = pads_at[seg.layer] = BoxIndex(0.0)
+            for pad, box in pads_by_layer.get(seg.layer, ()):
+                far, half = config.pad_override_clearance(most, pad, layer=seg.layer), math.hypot(pad.size_x, pad.size_y) / 2.0
+                x0, y0, x1, y1 = box or (pad.global_x - half, pad.global_y - half, pad.global_x + half, pad.global_y + half)
+                index.add(x0 - far, y0 - far, x1 + far, y1 + far)
+        its, half = pads_by_layer.get(seg.layer, ()), seg.width / 2.0
+        return [its[k] for k in pads_at[seg.layer].near(min(seg.start_x, seg.end_x) - half, min(seg.start_y, seg.end_y) - half,
+                                                       max(seg.start_x, seg.end_x) + half, max(seg.start_y, seg.end_y) + half)]
     necked = 0
     for r in ticking(results):
         for seg in r.get('new_segments', []):
@@ -5108,7 +5150,7 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
             _own_i = (-1 if _area is None else
                       _area.own_index(seg.start_x, seg.start_y, seg.end_x, seg.end_y,
                                       seg.layer))
-            for pad, box in pads_by_layer.get(seg.layer, []):
+            for pad, box in near(seg):
                 if pad.net_id == seg.net_id or pad.net_id == 0:
                     continue
                 _pair = max(own, _own(pad.net_id))
