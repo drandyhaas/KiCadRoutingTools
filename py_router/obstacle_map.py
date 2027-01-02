@@ -20,7 +20,7 @@ from routing_config import GridRouteConfig, GridCoord, extra_on_layer, extra_lay
 import routing_defaults as defaults
 import rules_said
 from mask_openings import keep as mask_keep
-from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
+from routing_utils import _kernels, build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
     capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of, joined_columns
 from net_queries import expand_pad_layers
@@ -1388,64 +1388,19 @@ def _points_edge_distance(px, py, x1, y1, x2, y2):
     return out
 
 
-# Rows x max(columns, edges) up to which `_scanline_inside_rows` evaluates
-# every row at once (a few int64 arrays of that size); larger polygons -- a
-# whole-board ring keep-out -- keep the per-row scan.
-_SCANLINE_DENSE_MAX = 4_000_000
-
-
 def _scanline_inside_rows(px_axis, py_axis, x1, y1, x2, y2):
     """Even-odd inside test for a (rows x cols) cell grid, one scanline per
-    row: O(rows x edges) instead of the dense (cells x edges) ray cast (#546
-    -- crkbd's 12M-cell x ~500-edge maps put 97s of a 360s profile window in
-    the broadcast kernel). Bit-identical to _points_inside_polygon at the
+    row, in the compiled router (raster.rs): O(rows x edges) instead of the dense (cells x edges)
+    ray cast (#546). Bit-identical to _points_inside_polygon at the
     same cell centres: per edge the x-intercept is the same expression on the
     same operands, and a point is inside iff the number of qualifying
-    intercepts STRICTLY greater than its px is odd -- counted here with
-    searchsorted on the sorted intercepts (side='right' counts xi <= px, so
-    ties are excluded exactly like the kernel's strict `px < xi`).
-    px_axis/py_axis must be ascending. Returns (ny, nx) bool."""
-    nx = px_axis.size
-    ny = py_axis.size
-    out = np.zeros((ny, nx), dtype=bool)
-    if nx == 0 or x1.size == 0:
-        return out
-    safe_dy = np.where(y2 - y1 == 0, 1.0, y2 - y1)
-    if (ny * max(nx, x1.size) <= _SCANLINE_DENSE_MAX
-            and (nx < 2 or not (px_axis[1:] < px_axis[:-1]).any())):
-        # Every row at once instead of a Python loop per row (a pad array's
-        # ~5 mm diamonds are ~100 rows each, 7,564 of them): the same
-        # intercept expression per element; each qualifying intercept c is
-        # placed at the first cell centre >= c, and a running sum along the
-        # row counts the intercepts <= each centre, so `total - that` is the
-        # count strictly greater -- what `size - searchsorted(side='right')`
-        # counts below. Placing by searchsorted needs ascending centres; an
-        # unsorted px_axis takes the loop, which never relied on it.
-        pyc = py_axis[:, np.newaxis]
-        cond = (y1 > pyc) != (y2 > pyc)                       # (ny, edges)
-        xi = (x2 - x1) * (pyc - y1) / safe_dy + x1            # (ny, edges)
-        rows, cols = np.nonzero(cond)
-        first = np.searchsorted(px_axis, xi[rows, cols], side='left')
-        le = np.bincount(rows * (nx + 1) + first,
-                         minlength=ny * (nx + 1)).reshape(ny, nx + 1)
-        le = np.cumsum(le[:, :nx], axis=1)
-        gt = cond.sum(axis=1)[:, np.newaxis] - le
-        return (gt & 1).astype(bool)
-    for j in range(ny):
-        py = py_axis[j]
-        cond = (y1 > py) != (y2 > py)
-        if not cond.any():
-            continue
-        xi = ((x2 - x1) * (py - y1) / safe_dy + x1)[cond]
-        xi.sort()
-        gt = xi.size - np.searchsorted(xi, px_axis, side='right')
-        out[j] = (gt & 1).astype(bool)
-    return out
+    intercepts STRICTLY greater than its px is odd. Returns (ny, nx) bool."""
+    return _kernels().inside_rows(*(np.asarray(a, dtype=np.float64) for a in (px_axis, py_axis, x1, y1, x2, y2)))
 
 
 def _banded_edge_distance_rows(px_axis, py_axis, x1, y1, x2, y2, threshold):
     """Min distance from each cell centre to the nearest polygon edge,
-    computed only where it can be < `threshold` (#546): each edge stamps
+    computed only where it can be < `threshold` (#546), in the compiled router (raster.rs): each edge stamps
     exact distances into the cells of its bbox expanded by threshold;
     everywhere else the result stays +inf. For a cell whose TRUE min distance
     is < threshold the value is bit-identical to _points_edge_distance -- the
@@ -1459,33 +1414,7 @@ def _banded_edge_distance_rows(px_axis, py_axis, x1, y1, x2, y2, threshold):
     and `>= clr` alike -- answers exactly like the dense kernel. Cost is
     O(perimeter-band cells) instead of (cells x edges).
     px_axis/py_axis must be ascending. Returns (ny, nx) float64."""
-    ny, nx = py_axis.size, px_axis.size
-    out_sq = np.full((ny, nx), np.inf)
-    if nx == 0 or ny == 0 or x1.size == 0:
-        return out_sq
-    for k in range(x1.size):
-        ex1, ey1, ex2, ey2 = x1[k], y1[k], x2[k], y2[k]
-        i0 = int(np.searchsorted(px_axis, min(ex1, ex2) - threshold, side='left'))
-        i1 = int(np.searchsorted(px_axis, max(ex1, ex2) + threshold, side='right'))
-        j0 = int(np.searchsorted(py_axis, min(ey1, ey2) - threshold, side='left'))
-        j1 = int(np.searchsorted(py_axis, max(ey1, ey2) + threshold, side='right'))
-        if i0 >= i1 or j0 >= j1:
-            continue
-        pxw = px_axis[i0:i1][np.newaxis, :]
-        pyw = py_axis[j0:j1][:, np.newaxis]
-        dx_e = ex2 - ex1
-        dy_e = ey2 - ey1
-        seg_len_sq = dx_e * dx_e + dy_e * dy_e
-        if seg_len_sq < 1e-10:
-            dist_sq = (pxw - ex1) ** 2 + (pyw - ey1) ** 2
-        else:
-            t = np.clip(((pxw - ex1) * dx_e + (pyw - ey1) * dy_e) / seg_len_sq,
-                        0.0, 1.0)
-            closest_x = ex1 + t * dx_e
-            closest_y = ey1 + t * dy_e
-            dist_sq = (pxw - closest_x) ** 2 + (pyw - closest_y) ** 2
-        np.minimum(out_sq[j0:j1, i0:i1], dist_sq, out=out_sq[j0:j1, i0:i1])
-    return np.sqrt(out_sq)
+    return _kernels().side_distance_rows(*(np.asarray(a, dtype=np.float64) for a in (px_axis, py_axis, x1, y1, x2, y2)), threshold)
 
 
 # Exact-key memo for polygon rasterization (2026-08-14 orangecrab
