@@ -70,10 +70,10 @@ pub fn told(limit: f64, is: f64) -> (String, String) {
 /// (nm) how far KiCad's chords may stand off a curve, and the pour it keeps off them
 const CURVE: f64 = 7_000.0;
 
-/// do two shapes lie over one another, or the one's straight side on the other (two nanometres are left to the rounding of corners)
-fn over(pool: &[P], s: &[Prim], t: &[Prim]) -> bool {
+/// do two shapes lie over one another by more than BY, or the one's straight side on the other
+fn over(pool: &[P], s: &[Prim], t: &[Prim], by: f64) -> bool {
     s.iter().any(|a| t.iter().any(|b| a.bx.meets(&b.bx) && {
-        let (d, r) = (cores_off2(pool, a, b), (a.r as f64 + b.r as f64 - 2.0).max(0.0));
+        let (d, r) = (cores_off2(pool, a, b), (a.r as f64 + b.r as f64 - by).max(0.0));
         d == 0.0 || d < r * r
     }))
 }
@@ -572,6 +572,8 @@ impl<'a> Checks<'a> {
                 Who::Zone(..) => continue,
             };
             let wide = e.bx.grown(far.ceil() as i32);
+            // (two nanometres are left to the rounding of corners)
+            let slack = if e.play > PLAY { e.play } else { 2.0 };
             let mut got: Vec<u32> = Vec::new();
             self.round += 1;
             let round = self.round;
@@ -602,7 +604,7 @@ impl<'a> Checks<'a> {
                     let inside = (e.circle && !matches!(i.kind, Kind::Track | Kind::Arc)).then(|| within(&b.pool, b.shape_on(i, l), &e.shape)).flatten();
                     if let Some(g) = inside.map_or_else(|| gaps(&b.pool, b.shape_on(i, l), &e.shape, far), |g| (g <= far).then_some(g)) {
                         least = Some(least.map_or(g, |x: f64| x.min(g)));
-                        met = met || g == 0.0 && over(&b.pool, b.shape_on(i, l), &e.shape);
+                        met = met || g == 0.0 && over(&b.pool, b.shape_on(i, l), &e.shape, slack);
                     }
                 }
                 let Some(g) = least.map(|g| g.round()) else { continue };
@@ -627,7 +629,8 @@ impl<'a> Checks<'a> {
                     let ring = &self.rings[f as usize];
                     let g = e.shape.iter().filter_map(|s| ring.gap(&fill.ring, &b.pool, s, far)).fold(f64::MAX, f64::min);
                     if g < f64::MAX {
-                        let met = g == 0.0 && e.shape.iter().any(|s| ring.meets(&fill.ring, &b.pool, s));
+                        let deep = |q: P| ring.holds(&fill.ring, q) && ring.off_border(&fill.ring, &b.pool, &Prim::disc(q, 0), slack).is_none();
+                        let met = g == 0.0 && e.shape.iter().any(|s| if e.play > PLAY { deep(s.a) } else { ring.meets(&fill.ring, &b.pool, s) });
                         match near.iter_mut().find(|n| n.0 == fill.zone) {
                             Some(n) => (n.1, n.2) = (n.1.min(g), n.2 || met),
                             None => near.push((fill.zone, g, met)),
@@ -748,10 +751,19 @@ impl<'a> Checks<'a> {
         // outwards from the hole's border all round until there is no copper
         let along = (h.b.y as f64 - h.a.y as f64).atan2(h.b.x as f64 - h.a.x as f64);
         let mut least = far;
-        for k in 0..144 {
+        let round = (0..144).map(|k| {
             let t = along + std::f64::consts::TAU * k as f64 / 144.0;
             let from = if (t - along).cos() > 0.0 { h.b } else { h.a };
-            let at = |d: f64| is(from.x as f64 + (h.r as f64 + d) * t.cos(), from.y as f64 + (h.r as f64 + d) * t.sin());
+            (from.x as f64, from.y as f64, t)
+        });
+        // (and from the straight sides of a slot)
+        let straight = (0..if h.round() { 0 } else { 64 }).map(|k| {
+            let u = (k / 2) as f64 / 32.0;
+            let t = along + std::f64::consts::FRAC_PI_2 * if k % 2 == 0 { 1.0 } else { -1.0 };
+            (h.a.x as f64 + u * (h.b.x as f64 - h.a.x as f64), h.a.y as f64 + u * (h.b.y as f64 - h.a.y as f64), t)
+        });
+        for (x, y, t) in round.chain(straight) {
+            let at = |d: f64| is(x + (h.r as f64 + d) * t.cos(), y + (h.r as f64 + d) * t.sin());
             let (mut ok, mut d) = (0.0, 0.0);
             while d < least && at(d) {
                 ok = d;
@@ -930,7 +942,8 @@ impl<'a> Checks<'a> {
                     let y = &b.fills[g as usize];
                     let z = &b.zones[y.zone as usize];
                     let same = z.net == net;
-                    let most = if same { 0.0 } else { of.max(self.r.reach_of(z.net)).max(z.clr as f64) };
+                    // (two of one net whose borders are cut by one line meet but for the rounding)
+                    let most = if same { 1.0 } else { of.max(self.r.reach_of(z.net)).max(z.clr as f64) };
                     if x.zone == y.zone || same && net == 0 || !x.bx.grown(most.ceil() as i32).meets(&y.bx) {
                         continue;
                     }
@@ -955,7 +968,7 @@ impl<'a> Checks<'a> {
                             }
                         }
                     }
-                    if same && least == 0.0 {
+                    if same && least < 0.75 {
                         self.met.push((n + f, n + g));
                     } else if !same && least < f64::MAX {
                         let (p, q) = (x.zone.min(y.zone), x.zone.max(y.zone));
@@ -1057,7 +1070,7 @@ impl<'a> Checks<'a> {
                             }
                         }
                     }
-                    if x.net == 0 && y.net == 0 && x.kind == Kind::Drawn && y.kind == Kind::Drawn || me.tied(x, y) || pads && me.tie_allows(x, y, cu) {
+                    if x.net == 0 && y.net == 0 && x.kind == Kind::Drawn && y.kind == Kind::Drawn || me.tied(x, y) || me.tied_to(x, y) || me.tied_to(y, x) {
                         return;
                     }
                     // (round a bare hole no web is asked for)
@@ -1130,6 +1143,19 @@ impl<'a> Checks<'a> {
         })
     }
 
+    /// Is X a pad that its part ties to one of Y's net
+    fn tied_to(&self, x: &Item, y: &Item) -> bool {
+        let b = self.b;
+        x.kind == Kind::Pad && x.fp != NONE && y.net != 0 && {
+            let n = &b.pads[x.of as usize].number;
+            let of = |q: &&u32| (&b.items[**q as usize], &b.pads[b.items[**q as usize].of as usize].number);
+            b.fps[x.fp as usize].ties.iter().filter(|g| g.contains(n)).any(|g| self.parts[x.fp as usize].iter().any(|q| {
+                let (i, m) = of(&q);
+                i.net == y.net && g.contains(m)
+            }))
+        }
+    }
+
     fn bridge(&mut self, side: usize, x: Who, y: Who, at: P, l: u8) {
         let words = format!("{} solder mask aperture bridges items with different nets", ["Front", "Rear"][side]);
         self.say("solder_mask_bridge", words, vec![x, y], at, l, From::Board);
@@ -1162,7 +1188,7 @@ fn within(pool: &[P], pad: &[Prim], line: &[Prim]) -> Option<f64> {
 }
 
 /// Does an opening round S lay bare copper of T: nearer than LEAST, and than LOOKS. An opening smaller than what it opens
-/// (LEAST below 0) lays nothing bare; KiCad compares squares there, and so names a track beside a pad with corners all the same.
+/// (LEAST below 0) still lays bare what lies on that.
 fn bares(pool: &[P], s: &[Prim], t: &[Prim], least: f64, looks: f64) -> bool {
     s.iter().any(|a| {
         t.iter().any(|c| {
@@ -1171,21 +1197,8 @@ fn bares(pool: &[P], s: &[Prim], t: &[Prim], least: f64, looks: f64) -> bool {
             }
             let d = cores_off2(pool, a, c).sqrt();
             let (ra, rc) = (a.r as f64, c.r as f64);
-            if d == 0.0 || d < ra + rc && least >= 0.0 {
-                return true;
-            }
-            if (d - ra - rc).max(0.0).round() >= looks {
-                return false;
-            }
-            if least >= 0.0 {
-                return (d - ra - rc).max(0.0).round() < least;
-            }
-            match (a.core, c.core) {
-                (Core::Poly, Core::Poly) => false,
-                (Core::Poly, _) => d < (least + rc).abs(),
-                (_, Core::Poly) => d < (least + ra).abs(),
-                _ => d < (least + ra + rc).abs(),
-            }
+            let g = (d - ra - rc).max(0.0).round();
+            d == 0.0 || d < ra + rc || g < looks && g < least
         })
     })
 }
