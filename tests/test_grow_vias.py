@@ -57,6 +57,10 @@ THE CHAIN.
 18. at the end the run names the vias that are finer still than the fab's standard class drills, none of the given board's, and none that is as
     fine as it was asked for;
 22. --holes-only: every via gets the class's hole with the least copper round it, by a step aside too, and none more.
+
+THE BOARD'S OWN LEAST VIA larger than any size of the fab's (--escalation board).
+
+24. that one is the standard class and the finest at once, and the step runs.
 """
 import contextlib
 import io
@@ -546,6 +550,16 @@ def main():
         for step in (autoroute.grow_small_vias, autoroute.grow_rings):
             step(ch, dict(via=0.5, drill=0.3), '/in.kicad_pcb', was)
     check('17. the holes first, the rings the second time', [('--holes-only' in args, tag) for _w, args, tag in ch.asked] == [(True, 'vias'), (False, 'rings')], f'{ch.asked}')
+    import fab_tiers
+    import grow_vias
+    from types import SimpleNamespace as Its
+    was = fab_tiers._ESCALATION, dict(fab_tiers._BOARD_FLOORS)
+    try:
+        fab_tiers.set_escalation_policy('board', {'via_diameter': 0.8, 'via_drill': 0.4})
+        two = Its(board_info=Its(board_thickness=1.6, copper_layers=['F.Cu', 'B.Cu']))
+        check("24. the board's own least via is larger than the fab's: that one alone", grow_vias.standard_class(two) == ((0.8, 0.4), 0.2), f'{grow_vias.standard_class(two)}')
+    finally:
+        fab_tiers.set_escalation_policy(*was)
     print(f'\n{N[0]} checks, {len(BAD)} failed' + (': ' + '; '.join(BAD) if BAD else ''))
     return 1 if BAD else 0
 

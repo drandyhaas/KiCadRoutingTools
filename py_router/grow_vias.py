@@ -86,7 +86,8 @@ def standard_class(pcb):
     """((the via of the fab's standard class, its hole), the narrowest ring of its finest class), for as many layers as PCB has"""
     import fab_tiers
     fab_tiers.set_board_thickness(pcb.board_info.board_thickness)
-    first, *_rest, last = fab_tiers.fab_floor_ladder(len(pcb.board_info.copper_layers), 'auto')
+    sizes = fab_tiers.fab_floor_ladder(len(pcb.board_info.copper_layers), 'auto')           # (one alone where the board's own least via is larger than both)
+    first, last = sizes[0], sizes[-1]
     return (first['via_diameter'], first['via_drill']), (last['via_diameter'] - last['via_drill']) / 2
 
 
