@@ -62,7 +62,7 @@ def main():
         json.dump(d, open(intent, 'w'))
         groups = os.path.join(td, 'groups.json')
         json.dump(GROUPS, open(groups, 'w'))
-        for seed, kept in ((10, True), (5, False)):
+        for seed, kept in ((4, True), (5, False)):
             r = run(os.path.join(ROOT, 'py_placer', 'place_simple.py'), fixed,
                     os.path.join(td, f's{seed}.kicad_pcb'), '--groups', groups,
                     '--intent', intent, '--seed', str(seed))

@@ -257,15 +257,16 @@ lowers the cost, or uphill with a probability that falls as the run cools. An
 overlap penalty (courtyards, the board's real outline with its cutouts and
 notches, the intent's keep-outs and zones, and the board's rule-area keep-out
 bands) rises from soft to hard over the run, so parts may pass through each other
-early and a group can cross a crowded board. The run is 500 moves per movable
-part (`--moves` sets the total) from `--seed`. At the end every part is checked
-by the exact legality gate, and a part that fails it moves to the nearest legal
-pose. A run that leaves a part with no legal pose anneals again from a fresh
-start, up to two more times; the first legal run is kept. A run that got stuck
-is a worse arrangement than a fresh one that did not, so the fresh start pays
-for itself; but if the last run never comes clean either -- a big part wedged
-among its neighbours, which no move of one part frees -- it is mended where it
-stands: each part still overlapping is shoved one straight step out of what it
+early and a group can cross a crowded board. The run is 4000 moves per movable
+part (`--moves` sets the total) from `--seed`: about 0.2 s for 25 parts, 2 s
+for 90, half a minute for 240. At the end every part is checked by the exact
+legality gate, and a part that fails it moves to the nearest legal pose. A run
+that leaves a part with no legal pose anneals again from a fresh start, up to
+two more times; the first legal run is kept. A run that got stuck is a worse
+arrangement than a fresh one that did not, so the fresh start pays for itself;
+but if the last run never comes clean either -- a big part wedged among its
+neighbours, which no move of one part frees -- it is mended where it stands:
+each part still overlapping is shoved one straight step out of what it
 overlaps, the movable parts in its way pushed aside in turn.
 
 ## Judging seeds by routing
@@ -521,8 +522,9 @@ after a QFN fanout, as tigard's does. See
 | `../place_simple.py` | The placer CLI: groups, one objective, annealed |
 | `../place_movie.py` | `place_simple` with a camera: a movie of the run |
 | `../placement_story.py` | The movie's story, shared by `place_movie` and the 3D movie (`movie3d/`): the hooks into `place_simple`, the piles, the fixed parts' flights, the scatter, the anneal's frame schedule and the captions; each movie only draws it |
-| `simple.py` | The objective: every term above, priced locally per move (spatial index, cached breakdowns, Rust kernels) |
-| `simple_anneal.py` | The simulated annealing: moves, schedule, overlap penalty, the final legality pass |
+| `simple.py` | The objective, gathered: which nets, claims, decaps, groups, hints and limits the cost is made of, and at what weight |
+| `compiled.py` | Hands the board and the objective to `grid_router.Placement`, which weighs every term above and makes every move in Rust (`rust_router/src/place_model.rs`, `place_anneal.rs`) |
+| `simple_anneal.py` | The simulated annealing's rules and schedule, the start, the final legality pass |
 | `grouping.py` | The groups file: schema, rails, cohesion and decap checks, folding claims into groups (`check_groups.py`) |
 | `crystals.py` | Crystal claims: each passive crystal at its IC's oscillator pins (link by link through a series resistor), each load cap at its crystal |
 | `quench.py` | `QuenchState`: the parts, their poses and geometry at every quarter turn, the board, the intent's keep-outs and zones, the seat gate (`candidate_valid`) and `wire_metrics` (length, crossings, hpwl) |

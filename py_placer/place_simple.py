@@ -65,8 +65,7 @@ the same way.
    never comes clean, is mended where it stands instead
    (`simple_anneal.Annealer.repair`: its overlaps shoved apart), so no part
    is left illegal that a shove frees; when no run is legal, the one that
-   left the fewest parts illegal is kept, the earlier on a tie. On
-   ch32v003_usb (22 movable parts) the whole run takes about 2.5 s.
+   left the fewest parts illegal is kept, the earlier on a tie.
    The intent's decap limits are a soft term, so a seed can end a fraction
    of a mm past one: each limit still broken is WARNED (rail, cap, pin, the
    distance against the limit; none with `--decap-limit-weight 0`, which
@@ -139,10 +138,10 @@ KRT_TOOL = {'scope': ['placement', 'combined'], 'kind': 'actor'}
 
 import _path  # noqa: F401  (py_placer -> py_router/py_tools on sys.path)
 
-#: The anneal's default length per movable part, set by the time budget:
-#: ch32v003_usb (22 movable parts) anneals in about 2 s. More moves still pay
-#: (`--moves`); fewer leave the run cooling too fast.
-MOVES_PER_PART = 500
+#: The anneal's default length per movable part: about 0.2 s for 25 parts,
+#: 2 s for 90, half a minute for 240. More moves still pay (`--moves`); fewer
+#: leave the run cooling too fast.
+MOVES_PER_PART = 4000
 #: Further anneals, each from a fresh start, when one leaves parts illegal.
 RESTARTS = 2
 #: mm a part's courtyard may come within of a neighbour's when no run gives it
