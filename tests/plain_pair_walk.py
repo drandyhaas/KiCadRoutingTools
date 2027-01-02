@@ -8,6 +8,11 @@ import numpy as np
 SHUT, WAYS = 1e5, ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
+def whole(x):
+    """prices in whole steps of 2 ** -30 of a via, as both compiled parts have them"""
+    return np.round(x * 2.0 ** 30) / 2.0 ** 30
+
+
 def off(x, a, b):
     """table x [i, j] read at (i + a, j + b), SHUT where that is no point"""
     out, (ni, nj) = np.full(x.shape, SHUT), x.shape
@@ -26,11 +31,12 @@ def settle(W, one, two, r, hands=(1, -1)):
     """{hand: (D, first, along, turns)} on row r: D [offset] [i, j] the least the two legs cost together, P there and N its offset from it; `first` where they stand beside each other first; `along` [offset]
     [(way, what the step to each point costs)], `turns` [(offset before, after, where P stood before, from here, what it costs, P's steps, N's)]: what D is made of"""
     s, shape, here = W.s, (W.s.ni, W.s.nj), (0, 0)
-    P, N = ([s.into[k][r] + q.T[r].reshape(shape) + (0.0 if q.E is None else q.E[0][k][r].reshape(shape)) for k in range(4)] for q in (one, two))
+    P, N = ([whole(s.into[k][r] + q.T[r].reshape(shape) + (0.0 if q.E is None else q.E[0][k][r].reshape(shape))) for k in range(4)] for q in (one, two))
+    by = [whole(x) for x in W.by]
     dP, dN = (q.D[r].reshape(shape) for q in (one, two))
 
     def least(x, y, at, more=0.0, unfit=None):
-        z = summed(x, here, y, at)
+        z = whole(summed(x, here, y, at))
         z = np.minimum(z + more if more else z, SHUT)
         return z if unfit is None else np.where(unfit, SHUT, z)
 
@@ -46,7 +52,7 @@ def settle(W, one, two, r, hands=(1, -1)):
     out = {}
     for g in hands:
         h = g * W.turned
-        along = [[(k, least(P[k], N[k], o, 2 * by)) for k in ks if left(k, o) * h > 0] for o, by, ks in zip(W.off, W.by, sides)]
+        along = [[(k, least(P[k], N[k], o, 2 * by)) for k in ks if left(k, o) * h > 0] for o, by, ks in zip(W.off, by, sides)]
         turns = []
         for q, ((u, v), ks) in enumerate(zip(W.off, sides)):
             n, w, m = abs(u) + abs(v), WAYS.index((np.sign(u), np.sign(v))), sum(map(abs, W.off[2 if v == 0 else 0]))
@@ -57,36 +63,26 @@ def settle(W, one, two, r, hands=(1, -1)):
                 # (toward N: N stands, P goes past it and round behind; away from it: P stands, N goes round)
                 q2 = W.off.index((-m * a, -m * b))
                 if W.ok[q2]:
-                    c = summed(steps(P, w, n), here, steps(P, k, m), (-u, -v)) + (m + n) * max(W.by[q], W.by[q2])
+                    c = summed(steps(P, w, n), here, steps(P, k, m), (-u, -v)) + (m + n) * max(by[q], by[q2])
                     turns.append((q, q2, (-u - m * a, -v - m * b), np.where(W.unfit[q2], SHUT, c), ((k, m), (w, n)), ()))
                 q2 = W.off.index((m * a, m * b))
                 if W.ok[q2]:
-                    c = summed(steps(N, w ^ 1, n), (m * a, m * b), steps(N, k, m), (u + m * a, v + m * b)) + (m + n) * max(W.by[q], W.by[q2])
+                    c = summed(steps(N, w ^ 1, n), (m * a, m * b), steps(N, k, m), (u + m * a, v + m * b)) + (m + n) * max(by[q], by[q2])
                     turns.append((q, q2, (0, 0), np.where(W.unfit[q2], SHUT, c), (), ((k, m), (w ^ 1, n))))
         out[g] = walked(W, first, along, turns), first, along, turns
     return out
 
 
 def walked(W, first, along, turns):
-    """[offset] [i, j] the least from `first` on, the offset with the least of what is new walked on from first"""
-    D, todo = [d.copy() for d in first], {q: float(first[q].min()) for q in range(4) if W.ok[q]}
-    while todo:
-        q = min(todo, key=todo.get)
-        todo.pop(q)
-        for k, c in along[q]:
-            ax, turned = (0 if WAYS[k][0] else 1), slice(None, None, sum(WAYS[k]))
-            at = (turned, slice(None)) if ax == 0 else (slice(None), turned)
-            c = c[at].copy()
-            c[(slice(None),) * ax + (0,)] = 0.0
-            c, d = np.cumsum(c, axis=ax), D[q][at]
-            d[...] = np.minimum(d, np.minimum.accumulate(d - c, axis=ax) + c)
-        for q0, q2, at, c, _p, _n in turns:
-            if q0 == q:
-                d = np.minimum(D[q2], off(D[q], *at) + c)
-                new = D[q2] - d >= 1e-6
-                if new.any():
-                    todo[q2] = min(todo.get(q2, SHUT), float(d[new].min()))
-                D[q2] = d
+    """[offset] [i, j] the least from `first` on, a step or a turn at a time until nothing costs less: each price the sum along its way"""
+    D, was = [d.copy() for d in first], None
+    while was is None or not all(np.array_equal(a, b) for a, b in zip(D, was)):
+        was = [d.copy() for d in D]
+        for q in range(4):
+            for k, c in along[q] if W.ok[q] else ():
+                D[q] = np.minimum(D[q], off(D[q], -WAYS[k][0], -WAYS[k][1]) + c)
+        for q, q2, at, c, _p, _n in turns:
+            D[q2] = np.minimum(D[q2], off(D[q], *at) + c)
     return D
 
 

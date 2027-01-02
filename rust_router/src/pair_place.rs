@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::pair_walk::{PairWalk, Turn, WAYS};
+use crate::pair_walk::{whole, PairWalk, Turn, WAYS};
 
 /// two prices so near are one
 const SAME: f64 = 1e-5;
@@ -195,10 +195,10 @@ impl Search<'_, '_> {
             return self.g.w.shut;
         }
         let x = self.g.go[z][k][a] + if m & OWN != 0 { leg.t[z][b] } else { leg.t[z][b] + self.g.lone };
-        match &leg.e {
+        whole(match &leg.e {
             Some(e) => x + e[z][k][b],
             None => x,
-        }
+        })
     }
 
     /// what a via at p costs leg l
@@ -209,7 +209,7 @@ impl Search<'_, '_> {
         if rim || marks[2 * l * self.n + c] & NO_VIA != 0 {
             return w.shut;
         }
-        self.legs[l].v[c]
+        whole(self.legs[l].v[c])
     }
 
     /// what a step by way k to point c costs leg l beside the other
@@ -220,10 +220,10 @@ impl Search<'_, '_> {
             return self.g.w.shut;
         }
         let x = self.g.into[k][c] + leg.t[1][c];
-        match &leg.e {
+        whole(match &leg.e {
             Some(e) => x + e[1][k][c],
             None => x,
-        }
+        })
     }
 
     /// what a step of the two along way k costs to P at p, N at offset q

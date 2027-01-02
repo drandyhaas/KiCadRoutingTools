@@ -1,11 +1,9 @@
 //! Two legs of a pair side by side on a part's lattice (awx/one_pairs.py's `Walk`): what it costs them at the least to come to
 //! every point together; and the way to one of them (pair_place.rs).
 //!
-//! N stands one of four offsets from P. From where the two first stand so, each come there by itself, they go on along their
-//! way a step at a time, or round a turn, the one past the other. One table of prices an offset; the sums of the steps along a
-//! way are run up once, so that one pass settles a whole straight, and a turn is asked again only of the lines that have
-//! changed since it was asked last. The sums are those the tables of them in numpy were, value by value in the same order (no
-//! fused multiply-add), so that the prices and the ways are the same to the last bit.
+//! N stands one of four offsets from P. From where the two first stand so, each come there by itself, they go on along their way a step at a time, or round a turn, the one past the other. One table of
+//! prices an offset. A price is the sum along its way, from its beginning on, and the least of all ways' (no fused multiply-add): whatever is settled first, the tables are the same to the last bit, and
+//! so only what has changed is gone on from, a few columns at a time.
 
 use numpy::ndarray::{s, Array2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
@@ -17,12 +15,19 @@ use crate::pair_place::{place, Ground, Leg as Alone};
 
 /// (the ways a step goes: one_search.WAYS)
 pub const WAYS: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-/// (columns gone down side by side, told apart where nothing has changed)
+/// (columns gone over side by side, and looked at again only where something has changed)
 const BLOCK: usize = 16;
 
 thread_local! {
     /// what a question works in, kept from one to the next
     static ROOM: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// a price in whole steps of a billionth of a via: so sums of them are the same in whatever order they are made, and two ways as dear cost the same
+#[inline(always)]
+pub fn whole(x: f64) -> f64 {
+    const FINE: f64 = (1u64 << 30) as f64;
+    (x * FINE).round_ties_even() / FINE
 }
 
 #[inline(always)]
@@ -220,7 +225,7 @@ impl PairWalk {
                 no[q] = Some(u.as_array().iter().copied().collect());
             }
         }
-        Ok(PairWalk { ni, nj, off, ok, unfit: no, by, turned, into, edge, shut })
+        Ok(PairWalk { ni, nj, off, ok, unfit: no, by: by.map(whole), turned, into, edge, shut })
     }
 
     /// WHAT THE TWO COST AT THE LEAST ON ROW r, P there and N its offset from it, by each of `hands` (1, -1: on which side of the way out N is): ([offset, edge point] that, [offset, c] the same of every
@@ -240,7 +245,7 @@ impl PairWalk {
             go.push(&a.as_slice()?[r * n..(r + 1) * n]);
         }
         let mut room = ROOM.with(|room| std::mem::take(&mut *room.borrow_mut()));
-        let need = 16 * n + 13 * n + nj.max(ni);
+        let need = 16 * n + 12 * n + nj;
         if room.len() < need {
             room.resize(need, 0.0);
         }
@@ -255,16 +260,20 @@ impl PairWalk {
                 }
                 for k in 0..4 {
                     let a = &mut step[(l * 4 + k) * n..(l * 4 + k + 1) * n];
-                    for ((a, g), t) in a.iter_mut().zip(go[k]).zip(t) {
-                        *a = g + t;
-                    }
-                    if let Some(e) = &leg.1 {
-                        let e = e[k].as_slice()?;
-                        if e.len() != n {
-                            return Err(bad());
+                    match &leg.1 {
+                        Some(e) => {
+                            let e = e[k].as_slice()?;
+                            if e.len() != n {
+                                return Err(bad());
+                            }
+                            for (((a, g), t), e) in a.iter_mut().zip(go[k]).zip(t).zip(e) {
+                                *a = whole(g + t + e);
+                            }
                         }
-                        for (a, e) in a.iter_mut().zip(e) {
-                            *a += e;
+                        None => {
+                            for ((a, g), t) in a.iter_mut().zip(go[k]).zip(t) {
+                                *a = whole(g + t);
+                            }
                         }
                     }
                     let x = &step[(l * 4 + k) * n..(l * 4 + k + 1) * n];
@@ -309,7 +318,7 @@ impl PairWalk {
             }
             self.summed(dp, dn, self.off[q], z);
             for z in z.iter_mut() {
-                *z = least(*z, self.shut);
+                *z = least(whole(*z), self.shut);
             }
             if let Some(no) = &self.unfit[q] {
                 for (z, no) in z.iter_mut().zip(no) {
@@ -325,14 +334,14 @@ impl PairWalk {
             let hand = (g * self.turned) as isize;
             let (d, rest) = rest.split_at_mut(4 * n);
             let (along, rest) = rest.split_at_mut(4 * n);
-            let (low, line) = rest.split_at_mut(nj.max(ni));
+            let line = &mut rest[..nj];
             d.copy_from_slice(init);
             let ways = [0, 1, 2, 3].map(|q| self.along(q, hand));
             let turns = self.turns(hand);
             for q in (0..4).filter(|&q| self.ok[q]) {
-                self.run_up(&t, q, ways[q], &mut along[q * n..(q + 1) * n]);
+                self.steps(&t, q, ways[q], &mut along[q * n..(q + 1) * n]);
             }
-            self.walked(&t, d, along, &ways, &turns, low, line);
+            self.walked(&t, d, along, &ways, &turns, line);
             let d = &*d;
             let rim = Array2::from_shape_fn((4, self.edge.len()), |(q, e)| d[q * n + self.edge[e]]).into_pyarray(py);
             out.push((rim, PyArray1::from_slice(py, d).reshape([4, n])?));
@@ -378,7 +387,7 @@ impl PairWalk {
             if v.len() != n || found.iter().any(|f| f.len() != n) || l.4.iter().map(|b| b.0).chain(l.7.iter().copied()).chain(shut[2].iter().copied()).any(|c| c >= n) {
                 return Err(bad());
             }
-            its.push(Alone { t: [t(0)?, t(r)?], e: if l.1.is_some() { Some([e(0)?, e(r)?]) } else { None }, v, found, begins: l.4.clone(), stands: l.5, less: l.6, own: l.7.clone(), shut });
+            its.push(Alone { t: [t(0)?, t(r)?], e: if l.1.is_some() { Some([e(0)?, e(r)?]) } else { None }, v, found, begins: l.4.iter().map(|b| (b.0, whole(b.1))).collect(), stands: l.5, less: l.6, own: l.7.clone(), shut });
         }
         let [one, two] = <[Alone; 2]>::try_from(its).map_err(|_| bad())?;
         let (sure, got) = place(&g, &[one, two], (hand * self.turned) as isize, q, c, most, far, enough).map_err(PyRuntimeError::new_err)?;
@@ -387,167 +396,130 @@ impl PairWalk {
 }
 
 impl PairWalk {
-    /// what a step of the two costs them that go along at offset q by way k, run up from the way's first point
-    fn run_up(&self, t: &Tables, q: usize, k: usize, sum: &mut [f64]) {
-        let (ni, nj, more) = (self.ni, self.nj, 2.0 * self.by[q]);
-        let (p, n) = (t.step[0][k], t.step[1][k]);
-        // (each point's own first, then the sums)
-        self.summed(p, n, self.off[q], sum);
-        if more != 0.0 {
-            for z in sum.iter_mut() {
-                *z += more;
-            }
-        }
-        for z in sum.iter_mut() {
-            *z = least(*z, self.shut);
-        }
-        let back = WAYS[k].0 + WAYS[k].1 < 0;
-        if k < 2 {
-            let nth = |i: usize| if back { ni - 1 - i } else { i };
-            sum[nth(0) * nj..(nth(0) + 1) * nj].fill(0.0);
-            for i in 1..ni {
-                let (to, from) = (nth(i), nth(i - 1));
-                let (lo, hi) = sum.split_at_mut(to.max(from) * nj);
-                let (to, from) = if back { (&mut lo[to * nj..(to + 1) * nj], &hi[..nj]) } else { (&mut hi[..nj], &lo[from * nj..(from + 1) * nj]) };
-                for (s, f) in to.iter_mut().zip(from) {
-                    *s += f;
-                }
-            }
-        } else {
-            for s in sum.chunks_exact_mut(nj) {
-                let mut so_far = 0.0;
-                for m in 0..nj {
-                    let j = if back { nj - 1 - m } else { m };
-                    if m > 0 {
-                        so_far += s[j];
-                    }
-                    s[j] = so_far;
-                }
-            }
+    /// what a step of the two costs them that go along at offset q by way k, by the point that P comes to
+    fn steps(&self, t: &Tables, q: usize, k: usize, c: &mut [f64]) {
+        self.summed(t.step[0][k], t.step[1][k], self.off[q], c);
+        let more = 2.0 * self.by[q];
+        for z in c.iter_mut() {
+            *z = least(*z + more, self.shut);
         }
     }
 
-    /// one_pairs.Walk.walked: the prices `d` of each offset settled along their ways and round the turns: the offsets something new has come to are walked on from, the one with the least of it first
-    #[allow(clippy::too_many_arguments)]
-    fn walked(&self, t: &Tables, d: &mut [f64], along: &[f64], ways: &[usize; 4], turns: &[Turn], low: &mut [f64], cost: &mut [f64]) {
+    /// the prices `d` of each offset settled along their ways (`along`: what a step costs) and round the turns: from the offset that the least of what is new has come to, first its way on from there, then
+    /// its turns, until nothing is new
+    fn walked(&self, t: &Tables, d: &mut [f64], along: &[f64], ways: &[usize; 4], turns: &[Turn], cost: &mut [f64]) {
         let (ni, nj) = (self.ni, self.nj);
-        let n = ni * nj;
-        let blocks = nj.div_ceil(BLOCK);
-        // (of each offset: the lines on which something has changed since its turns were asked last; and those, or the blocks of columns, that its own way would leave as they are)
-        let mut fresh = vec![true; 4 * ni];
-        let mut still = vec![false; 4 * ni.max(blocks)];
-        let wide = ni.max(blocks);
-        let mut todo: Vec<(usize, f64)> = (0..4).filter(|&q| self.ok[q]).map(|q| (q, d[q * n..(q + 1) * n].iter().fold(f64::INFINITY, |a, b| least(a, *b)))).collect();
+        let (n, blocks) = (ni * nj, nj.div_ceil(BLOCK));
         let within: Vec<_> = turns.iter().map(|u| t.turn_within(u)).collect();
-        for _ in 0..400 {
-            let Some(b) = (0..todo.len()).reduce(|a, b| if todo[b].1 < todo[a].1 { b } else { a }) else { break };
-            let (q, _) = todo.remove(b);
-            let (x, s) = (&mut d[q * n..(q + 1) * n], &along[q * n..(q + 1) * n]);
+        // (of each offset, line and block of columns: is something new there; and what the least of it costs)
+        let mut new = vec![true; 4 * ni * blocks];
+        let mut low = [0, 1, 2, 3].map(|q| if self.ok[q] { d[q * n..(q + 1) * n].iter().fold(f64::INFINITY, |a, b| least(a, *b)) } else { f64::INFINITY });
+        loop {
+            let q = (1..4).fold(0, |a, b| if low[b] < low[a] { b } else { a });
+            if low[q] >= self.shut {
+                break;
+            }
+            low[q] = f64::INFINITY;
+            let (x, c, its) = (&mut d[q * n..(q + 1) * n], &along[q * n..(q + 1) * n], &mut new[q * ni * blocks..(q + 1) * ni * blocks]);
             let back = WAYS[ways[q]].0 + WAYS[ways[q]].1 < 0;
             if ways[q] < 2 {
+                // ---- down the lines, a block of columns at a time: on from each line that something is new on
                 for b in 0..blocks {
-                    if still[q * wide + b] {
-                        continue;
-                    }
-                    let js = b * BLOCK..((b + 1) * BLOCK).min(nj);
-                    let low = &mut low[..js.len()];
-                    low.fill(f64::INFINITY);
-                    let mut any = false;
+                    let (from, to) = (b * BLOCK, ((b + 1) * BLOCK).min(nj));
+                    let mut came = false;
                     for m in 0..ni {
                         let i = if back { ni - 1 - m } else { m };
-                        let (x, s) = (&mut x[i * nj + js.start..i * nj + js.end], &s[i * nj + js.start..i * nj + js.end]);
-                        let mut changed = false;
-                        for ((x, s), m) in x.iter_mut().zip(s).zip(low.iter_mut()) {
-                            *m = least(*m, *x - s);
-                            let v = least(*x, *m + s);
-                            changed |= v != *x;
-                            *x = v;
+                        if came {
+                            let (one, two) = x.split_at_mut(if back { (i + 1) * nj } else { i * nj });
+                            let (x, before) = if back { (&mut one[i * nj + from..i * nj + to], &two[from..to]) } else { (&mut two[from..to], &one[(i - 1) * nj + from..(i - 1) * nj + to]) };
+                            let mut less = false;
+                            for ((x, p), c) in x.iter_mut().zip(before).zip(&c[i * nj + from..i * nj + to]) {
+                                let v = least(*x, p + c);
+                                less |= v != *x;
+                                *x = v;
+                            }
+                            its[i * blocks + b] |= less;
                         }
-                        if changed {
-                            any = true;
-                            fresh[q * ni + i] = true;
-                        }
+                        came = its[i * blocks + b];
                     }
-                    still[q * wide + b] = !any;
                 }
             } else {
+                // ---- along each line, from block to block
                 for i in 0..ni {
-                    if still[q * wide + i] {
-                        continue;
+                    let (x, c, its) = (&mut x[i * nj..(i + 1) * nj], &c[i * nj..(i + 1) * nj], &mut its[i * blocks..(i + 1) * blocks]);
+                    let mut came = false;
+                    for m in 0..blocks {
+                        let b = if back { blocks - 1 - m } else { m };
+                        if !came && !its[b] {
+                            continue;
+                        }
+                        let (from, to) = (b * BLOCK, ((b + 1) * BLOCK).min(nj));
+                        let mut before = match back {
+                            true if came => x[to],
+                            false if came => x[from - 1],
+                            _ => f64::INFINITY,
+                        };
+                        let mut less = false;
+                        let mut point = |(x, c): (&mut f64, &f64)| {
+                            let v = least(*x, before + c);
+                            less |= v != *x;
+                            (*x, before) = (v, v);
+                        };
+                        if back {
+                            x[from..to].iter_mut().zip(&c[from..to]).rev().for_each(&mut point);
+                        } else {
+                            x[from..to].iter_mut().zip(&c[from..to]).for_each(&mut point);
+                        }
+                        its[b] |= less;
+                        came = its[b];
                     }
-                    let (x, s) = (&mut x[i * nj..(i + 1) * nj], &s[i * nj..(i + 1) * nj]);
-                    let (mut m, mut changed) = (f64::INFINITY, false);
-                    let mut point = |(x, s): (&mut f64, &f64)| {
-                        m = least(m, *x - s);
-                        let v = least(*x, m + s);
-                        changed |= v != *x;
-                        *x = v;
-                    };
-                    if back {
-                        x.iter_mut().zip(s).rev().for_each(&mut point);
-                    } else {
-                        x.iter_mut().zip(s).for_each(&mut point);
-                    }
-                    still[q * wide + i] = !changed;
-                    fresh[q * ni + i] |= changed;
                 }
             }
+            // ---- round the turns from there, block by block that something is new in
             for (u, (is, js)) in turns.iter().zip(&within).filter(|(u, _)| u.from == q) {
-                if js.is_empty() {
-                    continue;
-                }
-                let (from, to) = if q < u.to {
-                    let (a, b) = d.split_at_mut(u.to * n);
-                    (&a[q * n..(q + 1) * n], &mut b[..n])
-                } else {
-                    let (a, b) = d.split_at_mut(q * n);
-                    (&b[..n], &mut a[u.to * n..(u.to + 1) * n])
-                };
-                let (mut lowest, c) = (f64::INFINITY, &mut cost[..js.len()]);
                 for i in is.clone() {
                     let i0 = (i as isize + u.at.0) as usize;
-                    if !fresh[q * ni + i0] {
-                        continue;
-                    }
-                    t.turn_cost(u, i, js, c);
-                    let f = (i0 * nj) as isize + u.at.1;
-                    let w = &from[(f + js.start as isize) as usize..(f + js.end as isize) as usize];
-                    let x = &mut to[i * nj + js.start..i * nj + js.end];
-                    let mut changed = false;
-                    for (b, ((x, w), c)) in x.chunks_mut(BLOCK).zip(w.chunks(BLOCK)).zip(c.chunks(BLOCK)).enumerate() {
-                        let (mut less, mut at) = (false, f64::INFINITY);
-                        for ((x, w), c) in x.iter_mut().zip(w).zip(c) {
-                            let v = least(*x, w + c);
-                            less |= v != *x;
-                            at = least(at, if *x - v >= 1e-6 { v } else { f64::INFINITY });
-                            *x = v;
+                    let mut b = 0;
+                    while b < blocks {
+                        if !new[(q * ni + i0) * blocks + b] {
+                            b += 1;
+                            continue;
                         }
-                        lowest = least(lowest, at);
-                        if less {
-                            changed = true;
-                            if ways[u.to] < 2 {
-                                let first = js.start + b * BLOCK;
-                                for k in first / BLOCK..=(first + BLOCK - 1).min(nj - 1) / BLOCK {
-                                    still[u.to * wide + k] = false;
-                                }
+                        let first = b;
+                        while b < blocks && new[(q * ni + i0) * blocks + b] {
+                            b += 1;
+                        }
+                        // (the columns it leads to from there)
+                        let from = (((first * BLOCK) as isize - u.at.1).max(js.start as isize)) as usize;
+                        let to = (((b * BLOCK).min(nj) as isize - u.at.1).min(js.end as isize)).max(from as isize) as usize;
+                        if from == to {
+                            continue;
+                        }
+                        let cost = &mut cost[..to - from];
+                        t.turn_cost(u, i, &(from..to), cost);
+                        let (one, two) = d.split_at_mut(q.max(u.to) * n);
+                        let (w, x) = if q < u.to { (&one[q * n..(q + 1) * n], &mut two[i * nj..(i + 1) * nj]) } else { (&two[..n], &mut one[u.to * n + i * nj..u.to * n + (i + 1) * nj]) };
+                        let a = ((i0 * nj) as isize + u.at.1 + from as isize) as usize;
+                        let (w, mut j) = (&w[a..a + to - from], from);
+                        while j < to {
+                            let end = ((j / BLOCK + 1) * BLOCK).min(to);
+                            let (mut less, mut least_) = (false, f64::INFINITY);
+                            for ((x, w), c) in x[j..end].iter_mut().zip(&w[j - from..end - from]).zip(&cost[j - from..end - from]) {
+                                let v = least(*x, w + c);
+                                less |= v != *x;
+                                least_ = least(least_, if v != *x { v } else { f64::INFINITY });
+                                *x = v;
                             }
+                            if less {
+                                new[(u.to * ni + i) * blocks + j / BLOCK] = true;
+                                low[u.to] = least(low[u.to], least_);
+                            }
+                            j = end;
                         }
-                    }
-                    if changed {
-                        fresh[u.to * ni + i] = true;
-                        if ways[u.to] >= 2 {
-                            still[u.to * wide + i] = false;
-                        }
-                    }
-                }
-                if lowest < f64::INFINITY {
-                    match todo.iter_mut().find(|t| t.0 == u.to) {
-                        Some(t) => t.1 = least(t.1, lowest),
-                        None => todo.push((u.to, least(self.shut, lowest))),
                     }
                 }
             }
-            fresh[q * ni..(q + 1) * ni].fill(false);
+            new[q * ni * blocks..(q + 1) * ni * blocks].fill(false);
         }
     }
 }
