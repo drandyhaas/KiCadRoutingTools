@@ -52,6 +52,7 @@ import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import lattice_group as LG  # noqa: E402
 import lattice_plan as LP  # noqa: E402
+import grid_router as _rt  # noqa: E402
 
 TIE = 0.005             # (exits nearer than this round the boundary are one place: whole_frame.TIE_MM)
 NEAR_EXITS = 16.0       # (group_ends.NEAR_EXITS: two buses' lanes meet on one layer with their exits this near)
@@ -152,31 +153,14 @@ PROG_LAY = (0.4, 0.8, 0.9)
 
 def runs_cross(P, sa, da, ra, sb, db, rb, lane):
     """two runs beyond the boundary (P mm round it) on one layer -- each from its exit s, d mm round (signed), to a
-    destination rho past the boundary -- CROSS (arrays broadcast). They leave in one order and arrive in the other
+    destination rho past the boundary -- CROSS: of each of the runs a (the rows) and each of the runs b, arrays (lane_runs.rs). They leave in one order and arrive in the other
     (o: read on the runs unrolled), or their stretches interleave (i):
       o and i -- one runs back past the other's exit: they cross;
       o alone -- one stretch inside the other (nested): the outer passes beyond the inner's destination where its own
                  is a lane deeper, else they cross;
       i alone -- side by side, one overtaking: the overtaken passes beneath the front one's destination where that is
                  a lane deep, else they cross"""
-    sa, da, ra, sb, db, rb = (np.asarray(v, float) for v in (sa, da, ra, sb, db, rb))
-    dl = np.mod(sa - sb, P)
-    D = da - db
-    o = (D < -dl - TIE) | (D > P - dl + TIE)
-    la, lb = np.mod(np.minimum(sa, sa + da), P), np.mod(np.minimum(sb, sb + db), P)
-    na, nb = np.abs(da), np.abs(db)
-
-    def inside(x, lo, ln):
-        u = np.mod(x - lo, P)
-        return (u > TIE) & (u < ln - TIE)
-    i = inside(lb, la, na) ^ inside(np.mod(lb + nb, P), la, na)
-    i = i | (inside(la, lb, nb) ^ inside(np.mod(la + na, P), lb, nb))
-    a_out = na >= nb
-    nest_ok = np.where(a_out, ra >= rb + lane, rb >= ra + lane)
-    # (side by side: the front one is the one whose destination stands inside the other's stretch)
-    a_front = inside(np.mod(sa + da, P), lb, nb)
-    co_ok = np.where(a_front, ra >= lane, rb >= lane)
-    return (o & i) | (o & ~i & ~nest_ok) | (i & ~o & ~co_ok)
+    return _rt.runs_cross(P, *(np.asarray(v, float) for v in (sa, da, ra, sb, db, rb)), lane, TIE)
 
 
 def interleaved(P, sa, da, sb, db):
@@ -469,6 +453,7 @@ class QfnLanes:
             R.dear = {l_: FL.PLANE for l_ in pour_}
         self.edge_pts = list(R.s)
         R.at = {n: i_ for i_, n in enumerate(self.edge_pts)}
+        self.edge_ix = np.array([i_ * R.nj + j_ for i_, j_ in self.edge_pts], dtype=np.int64)
         R.s_row = np.array([R.s[n] for n in self.edge_pts])
         self.lays = [R.pad_layer] + list(R.inner)
         self.lay_ix = {L: i_ for i_, L in enumerate(self.lays)}
@@ -500,10 +485,9 @@ class QfnLanes:
         self.short = {k: bool(SHORT) and self.rho[k] < FL.short_len(rules) for k in self.lanes}
         # ---- the room in front of each face, a layer (lattice_ends.Rooms): the lanes it holds
         self.RM = FL.Rooms(pcb, rules, {ref})
-        self.cap = {L: np.array([self.RM.cap(R, R.face_of[n], L) for n in self.edge_pts]) for L in self.lays}
         order_ = np.argsort(R.s_row, kind='stable')
-        self.ord = order_
         self.s_sorted = R.s_row[order_]
+        self.cap_sorted = {L: np.array([self.RM.cap(R, R.face_of[n], L) for n in self.edge_pts], float)[order_] for L in self.lays}
         # (a lane's own corridor is its alone: every other lane is kept off it)
         # (...a pin served on the pads' layer's too: FRONT_FLAT)
         self.corr = {k: set(R.corridor.get(self.pad[k].pad_number, ())) for k in list(self.lanes) + list(self.flat)}
@@ -613,8 +597,8 @@ class QfnLanes:
         self.step_mm = R.step / min(R.sx, R.sy)            # (a lattice step's price, a mm)
         self.name = {k: 'L:' + k for k in self.lanes}
         self.key_of = {v: k for k, v in self.name.items()}
-        self.EXIT_MEMO = {}
-        self._routed, self._canon = {}, {}           # (route_k's answers, by the state and the asking)
+        self.EXIT_MEMO, self._straight, self._against = {}, {}, {}      # (make_exit's, `against`'s)
+        self._routed, self._canon, self._ways = {}, {}, {}           # (route_k's answers, by the state and the asking)
         self._held = {}                               # (held_by's, by the sites kept and the way)
 
     def rail_stops(self, key):
@@ -1495,44 +1479,10 @@ class QfnLanes:
                 out[k] = (r['exit'][0], R.s[r['exit'][1]], 1 if r['via'] is not None else 0)
         return out
 
-    def coverage(self, runs):
-        """how many of `runs` [(s, d)] pass each edge point round the boundary (in self.ord's order)"""
-        R = self.R
-        n = len(self.s_sorted)
-        diff = np.zeros(n + 1)
-        for s, d in runs:
-            if abs(d) <= TIE:
-                continue
-            a, b = (s, s + d) if d > 0 else (s + d, s)
-            a, b = a % R.P, b % R.P
-            ia, ib = np.searchsorted(self.s_sorted, a), np.searchsorted(self.s_sorted, b, side='right')
-            if a <= b:
-                diff[ia] += 1
-                diff[ib] -= 1
-            else:
-                diff[ia] += 1
-                diff[n] -= 1
-                diff[0] += 1
-                diff[ib] -= 1
-        return np.cumsum(diff)[:n]
-
-    def over_runs(self, L, s_all, d_all, cov_sorted):
-        """for each run (s, d) on layer L: whether the room in front holds it -- at some place of it the lanes running
-        along there (cov_sorted, without it) and it are more than the room holds"""
-        R = self.R
-        cap_sorted = self.cap[L][self.ord]
-        bad = (cov_sorted + 1 > cap_sorted + 1e-9).astype(np.int64)
-        pre = np.concatenate([[0], np.cumsum(bad)])
-        n = len(bad)
-        # (every run at once: its stretch [a, b] round the boundary, the places along it the room does not hold counted
-        # off the prefix sums -- a stretch past the start of the ring read in its two pieces)
-        s = np.asarray(s_all, dtype=float)
-        d = np.asarray(d_all, dtype=float)
-        fwd = d > 0
-        a, b = np.where(fwd, s, s + d) % R.P, np.where(fwd, s + d, s) % R.P
-        ia, ib = np.searchsorted(self.s_sorted, a), np.searchsorted(self.s_sorted, b, side='right')
-        cnt = np.where(a <= b, pre[ib] - pre[ia], (pre[n] - pre[ia]) + pre[ib])
-        return (np.abs(d) > TIE) & (cnt > 0)
+    def over_runs(self, L, on, s_all, d_all, among=False):
+        """for each run (s, d) of S_ALL, D_ALL on layer L: whether the room in front does not hold it -- at some place of it the runs ON the layer, [(s, d)], and it are
+        more than the room holds (AMONG: it is one of them). lane_runs.rs"""
+        return _rt.runs_over(self.R.P, TIE, self.s_sorted, self.cap_sorted[L], on, np.asarray(s_all, float), np.asarray(d_all, float), among)
 
     def run_price(self, L):
         """a mm of a run beyond the boundary the room cannot hold, on L: what a mm inside the lattice costs there"""
@@ -1541,69 +1491,67 @@ class QfnLanes:
 
     # ---------------------------------------------------------------- a lane's exit's price
     def make_exit(self, k):
-        R = self.R
-        E = self.exits()
+        """what it costs lane k to leave the lattice, as the other lanes' exits stand: cost(L, p) at the edge point p of layer L, cost.table(L) at all of them (R.s_row's order)"""
+        R, E = self.R, self.exits()
+        P, hP, s_all = R.P, R.P / 2, R.s_row
         oth = [(j, E[j]) for j in self.lanes if j != k and j in E]
-        key = (k, tuple((j, e) for j, e in oth), self.only.get(k))
-        had = self.EXIT_MEMO.get(key)
-        if had is not None:
-            return had
-        if len(self.EXIT_MEMO) > 20000:
-            self.EXIT_MEMO.clear()
-        P, hP = R.P, R.P / 2
-        s_all = R.s_row
-        d_k = LG.sweep(P, s_all, self.run_tgt[k], self.run_cut[self.bus[k]])
-        base = LG.ALIGN_MM * np.abs(((s_all - self.tgt[k] + hP) % P) - hP)
-        base = base + np.where(np.abs(((s_all - self.far[k] + hP) % P) - hP) < P / 8, 100.0, 0.0)
+        if k not in self._straight:
+            d_k = LG.sweep(P, s_all, self.run_tgt[k], self.run_cut[self.bus[k]])
+            base = LG.ALIGN_MM * np.abs(((s_all - self.tgt[k] + hP) % P) - hP)
+            self._straight[k] = d_k, base + np.where(np.abs(((s_all - self.far[k] + hP) % P) - hP) < P / 8, 100.0, 0.0)
+        d_k, base = self._straight[k]
         tables = {}
 
-        def table(L):
-            t_ = tables.get(L)
-            if t_ is not None:
-                return t_
+        def on_layer(L):
+            """...of the lanes out on L alone"""
+            same = [(j, e[1]) for j, e in oth if e[0] == L]
+            key = (k, L, tuple(same))
+            had = self.EXIT_MEMO.get(key)
+            if had is not None:
+                return had
+            if len(self.EXIT_MEMO) > 4000:
+                self.EXIT_MEMO.clear()
             c = base.copy()
             if self.want[k] is not None and L != self.want[k]:
                 c += LG.CHANGE
-            same = [(j, e) for j, e in oth if e[0] == L]
             if self.in_place(k, L):
                 # (THE ORDER ALONE between two lanes at places of one layer: crossing where their exits stand in the
                 # other order than their places)
-                mates = [(j, e) for j, e in same if self.in_place(j, L)]
-                same = [(j, e) for j, e in same if not self.in_place(j, L)]
+                mates = [(j, s) for j, s in same if self.in_place(j, L)]
+                same = [(j, s) for j, s in same if not self.in_place(j, L)]
                 if mates:
-                    x2 = self.disorder(s_all[:, None], self.place[k][1], np.array([e[1] for _j, e in mates])[None, :],
-                                       np.array([self.place[j][1] for j, _e in mates])[None, :])
+                    x2 = self.disorder(s_all[:, None], self.place[k][1], np.array([s for _j, s in mates])[None, :],
+                                       np.array([self.place[j][1] for j, _s in mates])[None, :])
                     c += LG.CROSS * x2.sum(axis=1)
                     if SHORT:
-                        sh2 = np.array([self.short[j] for j, _e in mates])
+                        sh2 = np.array([self.short[j] for j, _s in mates])
                         c += FL.TIGHT * (x2.sum(axis=1) if self.short[k] else (x2 & sh2[None, :]).sum(axis=1))
             if same:
-                sb = np.array([e[1] for _j, e in same])
-                db = np.array([self.sweep_of(j, e[1]) for j, e in same])
-                rb = np.array([self.rho[j] for j, _e in same])
-                x = runs_cross(P, s_all[:, None], d_k[:, None], self.rho[k], sb[None, :], db[None, :], rb[None, :], self.lane_w)
-                c += LG.CROSS * x.sum(axis=1)
+                x = self.against(k, same)[:, 0]
+                c += LG.CROSS * x.sum(axis=0)
                 if SHORT:
-                    sh = np.array([self.short[j] for j, _e in same])
-                    c += FL.TIGHT * (x.sum(axis=1) if self.short[k] else (x & sh[None, :]).sum(axis=1))
-                cov = self.coverage(list(zip(sb.tolist(), db.tolist())))
-            else:
-                cov = np.zeros(len(self.s_sorted))
-            ov = self.over_runs(L, s_all, d_k, cov)
+                    sh = np.array([self.short[j] for j, _s in same])
+                    c += FL.TIGHT * (x.sum(axis=0) if self.short[k] else x[sh].sum(axis=0))
+            ov = self.over_runs(L, [(s, self.sweep_of(j, s)) for j, s in same], s_all, d_k)
             c += np.where(ov, ROOM_RIGID + (self.run_price(L) - LG.ALIGN_MM) * np.abs(d_k), 0.0)
+            self.EXIT_MEMO[key] = c
+            return c
+
+        def table(L):
+            if L in tables:
+                return tables[L]
+            c = on_layer(L).copy()
             # (THE OTHER BUSES' LANES IT WOULD MEET round the boundary, as lattice_group prices them: FL.MEET each;
             # on its layer with the exits near, FL.TIGHT more; on the pads' layer where neither has a via, FL.FRONT2)
             ob = [(j, e) for j, e in oth if self.bus[j] != self.bus[k]]
-            if ob and len(set(self.bus.values())) > 1:
-                so = np.array([e[1] for _j, e in ob])
-                do_ = np.array([self.sweep_of(j, e[1]) for j, e in ob])
-                mt = LG.meets(P, s_all, d_k, so, do_, TIE)
-                nr = mt & LG.near(P, s_all, so, NEAR_EXITS)
-                lo = np.array([e[0] == L for _j, e in ob])
-                c += FL.MEET * mt.sum(axis=1) + FL.TIGHT * (nr & lo[None, :]).sum(axis=1)
+            if ob:
+                if None not in tables:
+                    its = self.against(k, [(j, e[1]) for j, e in ob])
+                    tables[None] = its[:, 1].sum(axis=0), its[:, 2]
+                met, nr = tables[None]
+                c += FL.MEET * met + FL.TIGHT * nr[[e[0] == L for _j, e in ob]].sum(axis=0)
                 if L == R.pad_layer:
-                    rig = np.array([e[0] == R.pad_layer and not e[2] for _j, e in ob])
-                    c += (FL.FRONT2 - FL.TIGHT) * (nr & rig[None, :]).sum(axis=1)
+                    c += (FL.FRONT2 - FL.TIGHT) * nr[[e[0] == L and not e[2] for _j, e in ob]].sum(axis=0)
             if self.pairs:
                 c += self.pair_price(k, L, dict(oth))
             lim = self.only.get(k) if self.only.get(k) is not None else self.hold.get(k)
@@ -1611,12 +1559,28 @@ class QfnLanes:
                 c += 200.0
             tables[L] = c
             return c
-        at = R.at
 
         def cost(L, p):
-            return float(table(L)[at[p]])
-        self.EXIT_MEMO[key] = cost
+            return float(table(L)[R.at[p]])
+        cost.table = table
         return cost
+
+    def against(self, k, those):
+        """lane k's run from each edge point (R.s_row's order) against each of THOSE, [(another lane, where round the boundary it is out)]: 0 or 1, whether the two
+        cross on one layer, meet round the boundary, and meet with their exits near -- [the lane, those three, the edge point]. Kept: a lane out at a place is
+        asked about again and again while others are moved"""
+        R, new = self.R, [q for q, (j, s) in enumerate(those) if (k, j, s) not in self._against]
+        if new:
+            if len(self._against) > 20000:
+                self._against.clear()
+                new = range(len(those))
+            s_all, d_k = R.s_row, self._straight[k][0]
+            sb, db, rb = (np.array(its) for its in zip(*((s, self.sweep_of(j, s), self.rho[j]) for j, s in (those[q] for q in new))))
+            x = runs_cross(R.P, s_all, d_k, np.full(len(s_all), self.rho[k]), sb, db, rb, self.lane_w)
+            mt = LG.meets(R.P, s_all, d_k, sb, db, TIE)
+            its = np.stack([x, mt, mt & LG.near(R.P, s_all, sb, NEAR_EXITS)]).astype(np.uint8)
+            self._against.update(((k, *those[q]), its[:, :, i].copy()) for i, q in enumerate(new))
+        return np.array([self._against[(k, j, s)] for j, s in those])
 
     # ---------------------------------------------------------------- the state's worth
     def est(self):
@@ -1638,7 +1602,7 @@ class QfnLanes:
             r_ = np.array([self.rho[k] for k in ks])
             l_ = np.array([self.lay_ix[E[k][0]] for k in ks])
             b_ = np.array([self.bus[k] for k in ks])
-            xm = runs_cross(P, s_[:, None], d_[:, None], r_[:, None], s_[None, :], d_[None, :], r_[None, :], self.lane_w)
+            xm = runs_cross(P, s_, d_, r_, s_, d_, r_, self.lane_w)
             xm = xm & (l_[:, None] == l_[None, :])
             if self.place:
                 pl_ = np.array([self.in_place(k, E[k][0]) for k in ks])
@@ -1665,8 +1629,7 @@ class QfnLanes:
             for L in sorted(set(E[k][0] for k in ks)):
                 on = [i_ for i_, k in enumerate(ks) if E[k][0] == L]
                 # (each run against the others: within its own stretch the coverage less itself)
-                cov = self.coverage([(s_[i_], d_[i_]) for i_ in on])
-                ov = self.over_runs(L, s_[on], d_[on], cov - 1)
+                ov = self.over_runs(L, [(s_[i_], d_[i_]) for i_ in on], s_[on], d_[on], among=True)
                 for i_, o_ in zip(on, ov):
                     if o_:
                         v += ROOM_RIGID + (self.run_price(L) - LG.ALIGN_MM) * abs(d_[i_])
@@ -1782,8 +1745,9 @@ class QfnLanes:
         R, canon = self.R, self._canon
         ways = []
         for n_, r in R.routes.items():
-            w_ = (n_, tuple(r['pts']), r['via'])
-            ways.append(canon.setdefault(w_, w_))
+            if 'way' not in r:              # (a number for each way, the same for the same: a way once laid is not changed)
+                r['way'] = self._ways.setdefault((n_, tuple(r['pts']), r['via']), len(self._ways))
+            ways.append(r['way'])
         ways.sort()
         fb = frozenset(forbid)
         fb = canon.setdefault(fb, fb)
@@ -1810,12 +1774,13 @@ class QfnLanes:
                     want |= {q[0] * R.nj + q[1] for q in z_}
             if want:
                 held_idx = np.array(sorted(want), dtype=np.int64)
+        pl, lay = R.pad_layer, [R.pad_layer] + list(inn)
+        # (what each exit costs, a layer at a time, where it is read off a table: then the search goes only where a way as cheap as the best can go)
+        prices = (self.edge_ix, [exit_cost.table(L) for L in lay]) if hasattr(exit_cost, 'table') else None
         if open_idx is None and held_idx is None and tube is None and self.flat_idx is None:
-            return FL.route(R, name, pad, net, self.layers, R.pad_layer, inn, exit_cost, forbid, push=push, keep=keep)
+            return FL.route(R, name, pad, net, self.layers, R.pad_layer, inn, exit_cost, forbid, push=push, keep=keep, prices=prices)
         FL.N_ROUTE[0] += 1
-        pl = R.pad_layer
         ball = R.ball[pad.pad_number]
-        lay = [pl] + list(inn)
         dear = getattr(R, 'dear', None) or {}
         lr = FL._route_static(R, list(dict.fromkeys(list(self.layers) + lay)))
         vc = lr['via'].get(net)
@@ -1846,7 +1811,7 @@ class QfnLanes:
         got = R.lat.route(R.ver, R.occ, R.vias, ball, lay, list(self.layers), free, lr['cut'], lr['pat'], vc, valid, net,
                           R.resv.match, forbid, keep, name, push, R.step,
                           [dear.get(L, 0.0) / R.m for L in lay], FL.RING / R.m, FL.SOFT, FL.RIP, FL.SITEC, FL.VIA, FL.INPAD, FL.PAT,
-                          FL.pat_site(R, ball), FL.VIA_BESIDE, exit_cost)
+                          FL.pat_site(R, ball), FL.VIA_BESIDE, exit_cost, prices)
         if got is None:
             return None
         cost, pts, via, (xl, xi, xj) = got
@@ -2148,7 +2113,7 @@ class QfnLanes:
             s_ = np.array([E[k][1] for k in kk])
             d_ = np.array([self.sweep_of(k, E[k][1]) for k in kk])
             r_ = np.array([self.rho[k] for k in kk])
-            xm = np.triu(runs_cross(P, s_[:, None], d_[:, None], r_[:, None], s_[None, :], d_[None, :], r_[None, :], self.lane_w), 1)
+            xm = np.triu(runs_cross(P, s_, d_, r_, s_, d_, r_, self.lane_w), 1)
             xi = np.triu(interleaved(P, s_[:, None], d_[:, None], s_[None, :], d_[None, :]), 1)
             per[L] = {'n': len(ks), 'seq': ''.join('AB'[b_] if b_ < 2 else str(b_) for b_ in labs), 'runs': dict(runs),
                       'cross': int(xm.sum()), 'cross_interleave': int(xi.sum()),

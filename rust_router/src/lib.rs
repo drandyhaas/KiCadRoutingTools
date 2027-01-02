@@ -31,6 +31,7 @@ mod escape_search;
 mod geometry_kernels;
 mod ground;
 mod copper_ways;
+mod lane_runs;
 mod room;
 mod joins;
 mod pour_ways;
@@ -202,6 +203,7 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ground::ground_between, m)?)?;
     m.add_class::<copper_ways::CopperWays>()?;
     escape_search::register(m)?;
+    lane_runs::register(m)?;
     room::register(m)?;
     joins::register(m)?;
     pour_ways::register(m)?;

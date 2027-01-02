@@ -26,6 +26,12 @@
 //! each lane's last search with all it read (`Tree`), and a lane laid again with all of that as it was -- as every lane
 //! is by a pass that moves nothing -- has that search's exits priced in their order, and is searched again only where
 //! the prices send it past where the kept search stopped.
+//!
+//! A SEARCH THAT KNOWS WHAT THE EXITS COST. Where the caller gives the prices of all of them at once (`Ahead`), the least
+//! that any way on from a point can cost is known before the search: as if nothing stood in its way. So it is asked first
+//! what the best way out costs, going by what each point has before it, and then searched as above, but only on the points
+//! that a way as cheap as that can pass. The ways to those are made in the same order from the same points, and the same
+//! way comes back; on the half-pitch lattice of a part with eighty pins one search came to forty thousand points before.
 
 use numpy::{PyReadonlyArray1, PyReadwriteArray1};
 use pyo3::exceptions::PyValueError;
@@ -536,13 +542,135 @@ impl Ask {
 
 /// What a search found: the best exit (its cost, layer index, i, j); every exit it priced, in the order it came to
 /// them (the cost of the way there, the place: layer index * points + point); the cost of the way at which it
-/// stopped -- every point cheaper it had gone on from (infinite: it ran out of points); and each point's way back:
-/// 0 none, k + 1 by the step DIR8[k] on its layer, 9 by a via from the pads' layer.
+/// stopped -- every point cheaper it had gone on from (infinite: it ran out of points). Each point's way back stands on the
+/// slate (`Slate::prev`): 0 none, k + 1 by the step DIR8[k] on its layer, 9 by a via from the pads' layer.
 struct Found {
     best: Option<(f64, usize, i32, i32)>,
     exits: Vec<(f64, u32)>,
     stop: f64,
+}
+
+/// WHAT LIES BEFORE A POINT: the least that any way on from it to the edge can cost with the price of the exit there, its steps and its via bare, as if
+/// nothing stood in its way. So it is never more than what a way costs, and from a point to the next it falls by no more than the step between them. A way
+/// of steps along the rows and the columns to a side goes straight to it and along it: what lies along each side is worked out once (`sides`), and a
+/// point asks the four.
+struct Ahead {
+    g: Grid,
+    /// what an exit costs at each point, a layer of the route's
+    price: Vec<Vec<f64>>,
+    /// (the layer, what a step costs, the via's price, along the first row's points, the last's, the first column's, the last's): a layer by itself,
+    /// and from the pads' layer by a via to each other
+    sides: Vec<(usize, f64, f64, [Vec<f64>; 4])>,
+}
+
+impl Ahead {
+    /// `edge`: the flat points of the edge, `prices`: of each of the route's layers what the exits cost there, in that order
+    fn new(g: Grid, q: &Ask, edge: &[i64], prices: &[PyReadonlyArray1<'_, f64>]) -> PyResult<Ahead> {
+        let (ni, nj, nl) = (g.ni as usize, g.nj as usize, q.lay.len());
+        let round = 2 * (ni + nj) - 4;
+        if prices.len() != nl || edge.len() != round || prices.iter().any(|p| p.len().ok() != Some(round)) {
+            return Err(PyValueError::new_err("lattice_route: not a price a layer for each point of the edge"));
+        }
+        let (mut price, mut sides) = (Vec::with_capacity(nl), Vec::with_capacity(2 * nl));
+        for its in prices {
+            // (a layer's as its four sides, one after the other; a corner is in two)
+            let mut at = vec![f64::NAN; 2 * (ni + nj)];
+            for (&f, &x) in edge.iter().zip(its.as_slice()?) {
+                let (i, j) = (f as usize / nj, f as usize % nj);
+                if f < 0 || i >= ni {
+                    return Err(PyValueError::new_err("lattice_route: an exit off the lattice"));
+                }
+                for (on, k) in [(i == 0, j), (i + 1 == ni, nj + j), (j == 0, 2 * nj + i), (j + 1 == nj, 2 * nj + ni + i)] {
+                    if on {
+                        at[k] = x;
+                    }
+                }
+            }
+            if at.iter().any(|x| x.is_nan()) {
+                return Err(PyValueError::new_err("lattice_route: a point of the edge without a price"));
+            }
+            price.push(at);
+        }
+        let along = |its: &[f64], w: f64| {
+            let mut v = its.to_vec();
+            for k in 1..v.len() {
+                v[k] = v[k].min(v[k - 1] + w);
+            }
+            for k in (1..v.len()).rev() {
+                v[k - 1] = v[k - 1].min(v[k] + w);
+            }
+            v
+        };
+        let step = |li: usize| q.step + q.dear[li];
+        for li in 0..nl {
+            // (a way that goes on by a via to another layer costs the less of the two a step)
+            for (of, w, via) in [(li, step(li), 0.0), (0, step(li).min(step(0)), q.via_c)].into_iter().take(if li == 0 { 1 } else { 2 }) {
+                let a = &price[li];
+                sides.push((of, w, via, [along(&a[..nj], w), along(&a[nj..2 * nj], w), along(&a[2 * nj..2 * nj + ni], w), along(&a[2 * nj + ni..], w)]));
+            }
+        }
+        Ok(Ahead { g, price, sides })
+    }
+
+    /// what the exit costs at (i, j), a point of the edge
+    #[inline]
+    fn exit(&self, li: usize, i: i32, j: i32) -> f64 {
+        let (ni, nj, a) = (self.g.ni as usize, self.g.nj as usize, &self.price[li]);
+        let (i, j) = (i as usize, j as usize);
+        if i == 0 { a[j] } else if i + 1 == ni { a[nj + j] } else if j == 0 { a[2 * nj + i] } else { a[2 * nj + ni + i] }
+    }
+
+    /// what lies before (i, j) on layer li
+    #[inline]
+    fn from(&self, li: usize, i: i32, j: i32) -> f64 {
+        let (ni1, nj1) = (self.g.ni - 1, self.g.nj - 1);
+        if i == 0 || i == ni1 || j == 0 || j == nj1 {
+            return self.exit(li, i, j);
+        }
+        let mut least = f64::INFINITY;
+        for (of, w, via, v) in &self.sides {
+            if *of == li {
+                let rows = (i as f64 * w + v[0][j as usize]).min((ni1 - i) as f64 * w + v[1][j as usize]);
+                let cols = (j as f64 * w + v[2][i as usize]).min((nj1 - j) as f64 * w + v[3][i as usize]);
+                least = least.min(rows.min(cols) + via);
+            }
+        }
+        least
+    }
+}
+
+/// What a search writes as it goes, kept from one to the next: an array's points times its layers, of which most searches come to some hundreds. What was
+/// written is cleared, no more.
+#[derive(Default)]
+struct Slate {
+    /// the cost of the way to each point of each layer, 1e18 none yet; and the points that have one
+    dist: Vec<f64>,
+    came: Vec<u32>,
+    /// each point's way back (Found), of those the last search came to
     prev: Vec<u8>,
+    /// (`search`: what standing on a point costs more, on a layer and beside two vias) and the points asked
+    cell_x: Vec<f64>,
+    asked: Vec<u32>,
+    sq_st: Vec<u8>,
+    sq_x: Vec<[f64; 2]>,
+    sq: Vec<u32>,
+}
+
+impl Slate {
+    fn ready(&mut self, ncell: usize, nl: usize, tight: bool) {
+        self.came.drain(..).for_each(|s| self.dist[s as usize] = 1e18);
+        self.asked.drain(..).for_each(|s| self.cell_x[s as usize] = f64::NAN);
+        self.sq.drain(..).for_each(|f| self.sq_st[f as usize] = 0);
+        if self.dist.len() < nl * ncell {
+            self.dist.resize(nl * ncell, 1e18);
+            self.cell_x.resize(nl * ncell, f64::NAN);
+            self.prev.resize(nl * ncell, 0);
+        }
+        if tight && self.sq_st.len() < ncell {
+            self.sq_st.resize(ncell, 0);
+            self.sq_x.resize(ncell, [f64::NAN; 2]);
+        }
+    }
 }
 
 type Way = (f64, Vec<(usize, i32, i32)>, Option<(i32, i32)>, (usize, i32, i32));
@@ -594,7 +722,8 @@ fn way(g: Grid, ncell: usize, prev: &[u8], best: Option<(f64, usize, i32, i32)>,
 
 /// One lane's cheapest way out of the array on the state `m` (lattice_ends.route), searched. `seen`: the prices of
 /// the first exits it will come to, where they were asked already (a kept search gone over again that did not reach
-/// far enough: the same exits in the same order, not asked twice).
+/// far enough: the same exits in the same order, not asked twice). `ahead`: what the exits cost, where it is known of all
+/// (then none is asked of `exit_cost`, and what is found has the best way alone, no other exits).
 #[allow(clippy::too_many_arguments)]
 fn search<'py>(
     py: Python<'py>,
@@ -607,6 +736,8 @@ fn search<'py>(
     valid: &Bound<'py, PyAny>,
     exit_cost: &Bound<'py, PyAny>,
     seen: &[f64],
+    ahead: Option<&Ahead>,
+    slate: &mut Slate,
 ) -> PyResult<Found> {
     let g = m.g;
     let (ni, nj) = (g.ni, g.nj);
@@ -702,10 +833,9 @@ fn search<'py>(
     // (where the rules leave no room beside a via: the point between two vias or kept sites, along the row and along the
     // column -- no layer's matter: 1 no track of this lane stands there; 2 with what each of the two costs more, NaN
     // nothing)
-    let mut sq_st: Vec<u8> = vec![0; if tight { ncell } else { 0 }];
-    let mut sq_x: Vec<[f64; 2]> = vec![[f64::NAN; 2]; if tight { ncell } else { 0 }];
-    // (a layer's: NaN not asked yet, infinite where no track of this lane stands there)
-    let mut cell_x: Vec<f64> = vec![f64::NAN; nl * ncell];
+    slate.ready(ncell, nl, tight);
+    let Slate { dist, came, prev, cell_x, asked, sq_st, sq_x, sq } = slate;
+    // (`cell_x`, a layer's: NaN not asked yet, infinite where no track of this lane stands there)
     let mut cell = |li: usize, mi: i32, mj: i32, f: usize| -> Option<f64> {
         let had = cell_x[li * ncell + f];
         if !had.is_nan() {
@@ -756,6 +886,7 @@ fn search<'py>(
                         }
                     }
                     sq_st[f] = if shut { 1 } else { 2 };
+                    sq.push(f as u32);
                     sq_x[f] = more;
                 }
                 if sq_st[f] == 1 {
@@ -851,22 +982,44 @@ fn search<'py>(
             Some(x)
         })();
         cell_x[li * ncell + f] = got.unwrap_or(f64::INFINITY);
+        asked.push((li * ncell + f) as u32);
         got
     };
 
-    let mut dist: Vec<f64> = vec![1e18; nl * ncell];
-    let mut prev: Vec<u8> = vec![0; nl * ncell];
     let mut exits: Vec<(f64, u32)> = Vec::new();
     let mut stop = f64::INFINITY;
     let mut hq: BinaryHeap<Entry> = BinaryHeap::new();
-    dist[fball] = 0.0;
-    hq.push(entry(0.0, 0, ball.0, ball.1));
     let mut best: Option<(f64, usize, i32, i32)> = None;
     let (ni1, nj1) = (ni - 1, nj - 1);
+    // (with what lies before each point: first by that, for what the best way costs; then as without it, where a way can cost that)
+    let mut most = f64::INFINITY;
+    for first in if ahead.is_some() { &[true, false][..] } else { &[false][..] } {
+    let first = *first;
+    if let (false, Some(b)) = (first, best) {
+        most = b.0 + 1e-6;
+        came.drain(..).for_each(|s| dist[s as usize] = 1e18);
+        hq.clear();
+        best = None;
+    } else if !first && ahead.is_some() {
+        break; // (no way at all)
+    }
+    dist[fball] = 0.0;
+    prev[fball] = 0;
+    came.push(fball as u32);
+    hq.push(entry(0.0, 0, ball.0, ball.1));
     while let Some(Reverse((db, at))) = hq.pop() {
-        let d = f64::from_bits(db);
         let (li, i, j) = ((at >> 42) as usize, ((at >> 21) & 0x1f_ffff) as i32, (at & 0x1f_ffff) as i32);
         let f = (i * nj + j) as usize;
+        let d = match ahead {
+            Some(h) if first => {
+                let d = dist[li * ncell + f];
+                if f64::from_bits(db) > d + h.from(li, i, j) {
+                    continue;
+                }
+                d
+            }
+            _ => f64::from_bits(db),
+        };
         if d > dist[li * ncell + f] + 1e-12 {
             continue;
         }
@@ -877,14 +1030,18 @@ fn search<'py>(
             }
         }
         if i == 0 || i == ni1 || j == 0 || j == nj1 {
-            let x = match seen.get(exits.len()) {
-                Some(&x) => x,
-                None => exit_cost.call1((&lay_py[li], (i, j)))?.extract::<f64>()?,
+            let x = match (ahead, seen.get(exits.len())) {
+                (Some(h), _) => h.exit(li, i, j),
+                (None, Some(&x)) => x,
+                (None, None) => exit_cost.call1((&lay_py[li], (i, j)))?.extract::<f64>()?,
             };
             exits.push((d, (li * ncell + f) as u32));
             let c = d + x;
             if best.map_or(true, |b| c < b.0) {
                 best = Some((c, li, i, j));
+            }
+            if first {
+                break;
             }
             continue;
         }
@@ -979,9 +1136,16 @@ fn search<'py>(
             }
             let w = w0 + cx;
             if d + w < dist[s] {
+                let on = ahead.map_or(0.0, |h| h.from(lj, mi, mj));
+                if d + w + on > most {
+                    continue;
+                }
+                if dist[s] == 1e18 {
+                    came.push(s as u32);
+                }
                 dist[s] = d + w;
                 prev[s] = if long_o { 17 + k as u8 } else { k as u8 + 1 };
-                hq.push(entry(d + w, lj, mi, mj));
+                hq.push(entry(if first { d + w + on } else { d + w }, lj, mi, mj));
             }
         }
         // (a via costs its bare price at the least: where every other layer is reached here as cheaply as that, it
@@ -1109,15 +1273,23 @@ fn search<'py>(
                 for lj in 1..nl {
                     let s = lj * ncell + f;
                     if d + w < dist[s] {
+                        let on = ahead.map_or(0.0, |h| h.from(lj, i, j));
+                        if d + w + on > most {
+                            continue;
+                        }
+                        if dist[s] == 1e18 {
+                            came.push(s as u32);
+                        }
                         dist[s] = d + w;
                         prev[s] = 9; // (from the pads' layer at this point)
-                        hq.push(entry(d + w, lj, i, j));
+                        hq.push(entry(if first { d + w + on } else { d + w }, lj, i, j));
                     }
                 }
             }
         }
     }
-    Ok(Found { best, exits, stop, prev })
+    }
+    Ok(Found { best, exits, stop })
 }
 
 /// One lane's cheapest way out of the array, the array's state read off the Python's dicts for this one call
@@ -1192,8 +1364,9 @@ pub fn lattice_route<'py>(
         pat_c, pat_site, via_beside,
     )?;
     let mut vcache = vcache;
-    let got = search(py, &m, &q, free, cut, pat.as_slice()?, vcache.as_slice_mut()?, valid, exit_cost, &[])?;
-    Ok(way(m.g, m.ncell, &got.prev, got.best, m.fm))
+    let mut slate = Slate::default();
+    let got = search(py, &m, &q, free, cut, pat.as_slice()?, vcache.as_slice_mut()?, valid, exit_cost, &[], None, &mut slate)?;
+    Ok(way(m.g, m.ncell, &slate.prev, got.best, m.fm))
 }
 
 /// What the plan of the other balls' copper reads that never changes once an array is prepared (lattice_ends.serve):
@@ -1503,6 +1676,7 @@ struct Tree {
     /// test's place: the test is the array's own, and a state that held it would never be let go of)
     fixed: [Py<PyAny>; 4],
     found: Found,
+    prev: Vec<u8>,
 }
 
 /// a kept search's name: the lane, pushing or not, its ball, how many layers, how many points are forbidden
@@ -1530,6 +1704,7 @@ pub struct LatticeState {
     balls: Option<Balls>,
     /// how often the arrays were read off the dicts
     loads: u64,
+    slate: Slate,
 }
 
 impl LatticeState {
@@ -1613,6 +1788,7 @@ impl LatticeState {
             marks: Vec::new(),
             balls: None,
             loads: 0,
+            slate: Slate::default(),
         })
     }
 
@@ -1725,10 +1901,11 @@ impl LatticeState {
     }
 
     /// lattice_ends.route on the routes at version `ver` (`occ`, `vias`: their dicts, read where the arrays are not
-    /// at it); the rest as `lattice_route`
+    /// at it); the rest as `lattice_route`. `prices`: what all the exits cost, where the caller has it at once -- (the flat
+    /// points of the edge, [what an exit costs at each, a layer of `lay`]) -- as `exit_cost` would say it of each (Ahead)
     #[pyo3(signature = (ver, occ, vias, ball, lay, layers, free, cut, pat, vcache, valid, net, matched, forbid, keep,
                         leg, push, step, dear, ring, soft_c, rip, sitec, via_c, inpad, pat_c, pat_site, via_beside,
-                        exit_cost))]
+                        exit_cost, prices=None))]
     #[allow(clippy::too_many_arguments)]
     fn route<'py>(
         &mut self,
@@ -1762,6 +1939,7 @@ impl LatticeState {
         pat_site: (i32, i32),
         via_beside: bool,
         exit_cost: &Bound<'py, PyAny>,
+        prices: Option<(PyReadonlyArray1<'py, i64>, Vec<PyReadonlyArray1<'py, f64>>)>,
     ) -> PyResult<Option<Way>> {
         self.sync(ver, occ, vias)?;
         self.asked += 1;
@@ -1771,6 +1949,12 @@ impl LatticeState {
             m, ball, lay, layers, net, matched, forbid, keep, leg, push, step, dear, ring, soft_c, rip, sitec, via_c,
             inpad, pat_c, pat_site, via_beside,
         )?;
+        if let Some((edge, its)) = prices {
+            // (no other asking is answered off such a search: it is not kept)
+            let (h, mut vcache) = (Ahead::new(g, &q, edge.as_slice()?, &its)?, vcache);
+            let found = search(py, m, &q, free, cut, pat.as_slice()?, vcache.as_slice_mut()?, valid, exit_cost, &[], Some(&h), &mut self.slate)?;
+            return Ok(way(g, ncell, &self.slate.prev, found.best, m.fm));
+        }
         let fball = g.at(ball.0, ball.1).ok_or_else(|| PyValueError::new_err("lattice_route: the ball off the lattice"))?;
         let key: TreeKey =
             (q.leg_id, push, fball as u32, q.lay.len() as u8, q.forb.iter().filter(|&&x| x).count() as u32);
@@ -1801,20 +1985,21 @@ impl LatticeState {
                 // costs no less than the best -- no farther than the kept one went, or the kept one ran out)
                 if done || t.found.stop.is_infinite() || best.map_or(false, |b| b.0 <= t.found.stop) {
                     self.kept_hits += 1;
-                    return Ok(way(g, ncell, &t.found.prev, best, self.m.fm));
+                    return Ok(way(g, ncell, &t.prev, best, self.m.fm));
                 }
             }
         }
         let mut vcache = vcache;
-        let found = search(py, m, &q, free, cut, pat.as_slice()?, vcache.as_slice_mut()?, valid, exit_cost, &seen)?;
-        let got = way(g, ncell, &found.prev, found.best, self.m.fm);
+        let found = search(py, m, &q, free, cut, pat.as_slice()?, vcache.as_slice_mut()?, valid, exit_cost, &seen, None, &mut self.slate)?;
+        let prev = self.slate.prev[..q.lay.len() * ncell].to_vec();
+        let got = way(g, ncell, &prev, found.best, self.m.fm);
         // ---- kept, in the place of the one of its name
-        let size = m.c16.len() * 2 + 2 * ncell + found.prev.len() + 16 * found.exits.len() + 256;
+        let size = m.c16.len() * 2 + 2 * ncell + prev.len() + 16 * found.exits.len() + 256;
         if self.trees_size + size > TREES_MAX {
             self.trees.clear();
             self.trees_size = 0;
         }
-        let t = Tree { cells: m.c16.clone(), q, fixed: fixed.map(|o| o.clone().unbind()), found };
+        let t = Tree { cells: m.c16.clone(), q, fixed: fixed.map(|o| o.clone().unbind()), found, prev };
         if self.trees.insert(key, t).is_none() {
             self.trees_size += size;
         }

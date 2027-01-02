@@ -16,7 +16,8 @@ back by undoing them, so nothing is read off the dicts again; and it answers, ex
    (LatticeState.taken_of);
 4. a lane's way out: the same way, with the same exits priced in the same order, as the route that reads the dicts at
    the call (grid_router.lattice_route) -- also where it is answered off a search kept from an earlier call on the
-   same state, which a lane laid again on a state that has not moved is;
+   same state, which a lane laid again on a state that has not moved is; and the same way where the prices of all
+   exits are handed over at once, so that the search goes only where a way as cheap as the best can go;
 5. the walk goes as the search goes -- lanes put and taken off, and a state gone back to that the state it stands in
    came from -- so the arrays are read off the dicts once an array;
 6. a state the arrays cannot go back to by undoing -- one they had gone back past, or one from elsewhere (no version
@@ -54,6 +55,8 @@ import random
 import sys
 import tempfile
 import weakref
+
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
@@ -238,7 +241,10 @@ def run(pitch, pad_d, tag, rules=None):
         r = FL.route(R, name, pad, pad.net_id, LAYERS, pl, inner if inn is None else inn, price(a2), set(forbid),
                      push=push)
         n['route'] += 1
-        if r != want or a1 != a2:
+        edge = [(i, j) for i in range(R.ni) for j in range(R.nj) if i in (0, R.ni - 1) or j in (0, R.nj - 1)]
+        prices = np.array([i * R.nj + j for i, j in edge]), [np.array([price([])(L, p) for p in edge]) for L in [pl, *(inner if inn is None else inn)]]
+        at_once = FL.route(R, name, pad, pad.net_id, LAYERS, pl, inner if inn is None else inn, None, set(forbid), push=push, prices=prices)
+        if r != want or a1 != a2 or at_once != want:
             bad['route'].append(where)
         if r is None:
             return

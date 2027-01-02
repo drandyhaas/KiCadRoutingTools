@@ -1931,14 +1931,14 @@ def _route_static(R, layers):
     return lr
 
 
-def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, keep=()):
+def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, keep=(), prices=None):
     """the cheapest path of `leg` from its ball to the array's edge under exit_cost(layer, edge point); None, or
     {'cost', 'pts': [(layer, point)..], 'via': point or None, 'exit': (layer, point)}. The search is grid_router's
     (Rust: LatticeState.route), on the array's live state as it stands: a step along a row or column, the ball's first also
     on the diagonal, a via from the pads' layer to each other; what another lane's or another net's copper in the way
     costs -- a lane's own way out of `keep` never moved; with `push`, another bus lane moved at a price; another net's
     escape always gives way to a bus lane -- a track between two vias, a pattern's site another ball wants, the ring
-    and a layer's dearness"""
+    and a layer's dearness. `prices`: (the flat points of the edge, [what exit_cost says of each, a layer of the route's]), where the caller has them"""
     N_ROUTE[0] += 1
     if R.coupled:
         # (a pair left coupled is never moved by another lane: it is laid again only with its mate)
@@ -1957,7 +1957,7 @@ def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, ke
     got = R.lat.route(R.ver, R.occ, R.vias, ball, lay, list(layers), lr['free'], lr['cut'], lr['pat'], vc, R.valid, net,
                       R.resv.match, forbid, keep, leg, push, R.step,
                       [dear.get(L, 0.0) / R.m for L in lay], RING / R.m, SOFT, RIP, SITEC, VIA, INPAD, PAT, pat_site(R, ball),
-                      VIA_BESIDE, exit_cost)
+                      VIA_BESIDE, exit_cost, prices)
     if got is None:
         return None
     cost, pts, via, (xl, xi, xj) = got
