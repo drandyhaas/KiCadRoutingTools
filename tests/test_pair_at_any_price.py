@@ -11,6 +11,8 @@ much more track than two single lines would is refused, and who stands in the wa
 3. A WALL THAT NOBODY MAY TAKE UP (locked), one layer: a way round its end that asks for too much is not laid where two single lines find a gap
    each, too narrow for the pair; by the hybrid (a coupled middle with single legs) neither, and the two are laid as single lines, which the run
    says. Where they would have to go round the wall too the pair is laid, and round a shorter one at once
+4. ENDS THAT NEED OPPOSITE HANDS, each in a passage closed behind it but for a way of 18 mm: led out by its back, either end gives the other hand, and
+   a way of some 75 mm for 30. The pair crosses at a layer change on the way instead; with the passages open behind the ends it goes out by the back
 """
 import contextlib
 import io
@@ -44,22 +46,24 @@ def read(path):
 
 
 def board(path, pairs, wall=(), width=40):
-    """PAIRS {name: [(x, y, whether the two pads stand side by side across the board), ..]}; WALL: locked tracks at y = 15, each from here to there"""
+    """PAIRS {name: [(x, y, whether the two pads stand side by side across the board, and P after N where given), ..]}; WALL: locked tracks at y = 15, or
+    where a third number says, each from here to there"""
     b = RoutingBoard(w=width, h=30)
     for name, ends in pairs.items():
-        for k, (x, y, flat) in enumerate(ends):
-            for s, n in ((-PITCH / 2, '_P'), (PITCH / 2, '_N')):
+        for k, (x, y, flat, *back) in enumerate(ends):
+            for s, n in ((-PITCH / 2, '_P'), (PITCH / 2, '_N')) if not back else ((-PITCH / 2, '_N'), (PITCH / 2, '_P')):
                 b.pad(f'{name}{k}{n[1]}', x + (s if flat else 0), y + (0 if flat else s), name + n, sx=0.5, sy=0.5)
-    for k, (x0, x1) in enumerate(wall):
-        b.pad(f'W{k}', x0, 15, 'WALL', sx=0.3, sy=0.3)
-        b.pad(f'W{k}e', x1, 15, 'WALL', sx=0.3, sy=0.3)
-        b.seg(x0, 15, x1, 15, 'WALL', locked=True)
+    for k, (x0, x1, *at) in enumerate(wall):
+        y = at[0] if at else 15
+        b.pad(f'W{k}', x0, y, 'WALL', sx=0.3, sy=0.3)
+        b.pad(f'W{k}e', x1, y, 'WALL', sx=0.3, sy=0.3)
+        b.seg(x0, y, x1, y, 'WALL', locked=True)
     with open(path, 'w', encoding='utf-8') as fh:
         fh.write(b.text())
     return path
 
 
-def laid(td, tag, names, pairs, wall=(), hybrid=False, width=40):
+def laid(td, tag, names, pairs, wall=(), hybrid=False, width=40, layers=('F.Cu',)):
     """({pair: mm of its longer line, 0 without one}, what the step said, {pair: its outcome}); HYBRID: every route of a whole pair refused"""
     src, dst = board(os.path.join(td, tag + '.kicad_pcb'), pairs, wall, width), os.path.join(td, tag + '_o.kicad_pcb')
     run = [os.path.join(REPO, 'py_router', 'route_diff.py')]
@@ -71,7 +75,7 @@ def laid(td, tag, names, pairs, wall=(), hybrid=False, width=40):
                      "'blocked_cells_backward': []}\n"
                      f"sys.argv[0] = {os.path.join(REPO, 'py_router', 'route_diff.py')!r}\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
     r = subprocess.run([sys.executable, '-X', 'utf8', *run, src, dst, '--nets', *(n + e for n in names for e in ('_P', '_N')), '--ordering', 'original',
-                        '--layers', 'F.Cu', '--track-width', str(TRACK), '--diff-pair-gap', str(GAP), '--clearance', str(CLEARANCE), '--via-size', '0.5',
+                        '--layers', *layers, '--track-width', str(TRACK), '--diff-pair-gap', str(GAP), '--clearance', str(CLEARANCE), '--via-size', '0.5',
                         '--via-drill', '0.3', '--no-gnd-vias'], capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=REPO)
     said = re.findall(r'^JSON_SUMMARY: (\{.*\})', r.stdout, re.M)
     if r.returncode or not said:
@@ -128,6 +132,14 @@ def main():
         check('on one layer two single lines would go round it too: the pair is laid', got['SHORT'] == 'coupled' and 34 < mm['SHORT'] < 50, (got, mm))
         mm, said, got = laid(td, 'short', ['SHORT'], alone, [(16, 24)])
         check('round a shorter wall it is laid at once', got['SHORT'] == 'coupled' and 9 < mm['SHORT'] < 18 and 'not laid at that price' not in said, (got, mm))
+
+        print('4. ends that need opposite hands')
+        turned = {'TURN': [(20, 15, False), (50, 15, False, True)]}
+        for tag, walls, crosses in (('shut', [(2, 21, 13.2), (2, 21, 16.8), (49, 68, 13.2), (49, 68, 16.8)], True), ('free', (), False)):
+            mm, said, got = laid(td, tag, ['TURN'], turned, walls, width=70, layers=('F.Cu', 'B.Cu'))
+            # Mutation: the crossover only where nothing else has a way -- about 75 mm.
+            check('each end in its passage: it crosses on the way' if crosses else '...in the open: out by the back of one of them',
+                  got['TURN'] == 'coupled' and mm['TURN'] < 38 and ('Crossover: routed' in said) == crosses, (got, mm, 'Crossover: routed' in said))
     print('FAILED ' + '; '.join(BAD) if BAD else 'ALL PASS')
     return 1 if BAD else 0
 

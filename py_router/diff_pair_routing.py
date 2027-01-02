@@ -6879,6 +6879,25 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                 not_made.extend((f'flipped {e}', 'not possible (only a bare-pad end can flip)')
                                 for e in fixed_ends)
 
+            # The last rung: cross the legs at a layer change, the way a
+            # designer does (#1055), on a site along the centreline the
+            # rejected no-swap route found. Where a rung above has a way it is
+            # asked only if that one costs more than the no-swap route would
+            # with a layer there and back to cross at (2 of 127 pairs: one was
+            # led 270 mm round for 22).
+            own = p_net_id, n_net_id
+            xo_nat = no_swap.get('xo_natural') if isinstance(no_swap, dict) else None
+            line = (xo_nat or {}).get('centerline') or ()
+            cross = None
+            if xo_nat and (not candidates or min(pair_way_costs(c[1], own, config, config.diff_pair_gap)[0] for c in candidates) > 2 * (
+                    sum(math.dist(a[:2], b[:2]) for a, b in zip(line, line[1:]))
+                    + config.via_cost * REFERENCE_GRID_STEP * (2 + sum(a[2] != b[2] for a, b in zip(line, line[1:]))))):
+                from diff_pair_crossover import try_crossover
+                cross = try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles,
+                                      unrouted_stubs, xo_nat, route_diff_pair_with_obstacles)
+                if cross is not None and candidates and pair_way_costs(cross, own, config, config.diff_pair_gap)[0] < min(
+                        pair_way_costs(c[1], own, config, config.diff_pair_gap)[0] for c in candidates):
+                    candidates = []
             if candidates:
                 best_name, best = min(candidates, key=lambda c: _routed_length(c[1]))
                 if len(candidates) > 1:
@@ -6893,22 +6912,11 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                 best['refused_at'] = sorted(refused - {None})
                 return best
 
-            # The last rung: cross the legs at a layer change, the way a
-            # designer does (#1055), on a site along the centreline the
-            # rejected no-swap route found. It runs only when every rung above
-            # failed, so a pair that routes today routes the same way.
-            xo_nat = no_swap.get('xo_natural') if isinstance(no_swap, dict) else None
-            if xo_nat:
-                from diff_pair_crossover import try_crossover
-                xo = try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles,
-                                   unrouted_stubs, xo_nat, route_diff_pair_with_obstacles)
-                if xo is not None:
-                    xo['iterations'] = spent_iterations + xo.get('iterations', 0)
-                    xo['refused_at'] = sorted(refused - {None})
-                    return xo
-                not_made.append(('crossover', 'no site along the path routed'))
-            else:
-                not_made.append(('crossover', 'no centreline to place one on'))
+            if cross is not None:
+                cross['iterations'] = spent_iterations + cross.get('iterations', 0)
+                cross['refused_at'] = sorted(refused - {None})
+                return cross
+            not_made.append(('crossover', 'no site along the path routed' if xo_nat else 'no centreline to place one on'))
 
             if policy_denied and swap_end in swap_allowed_ends:
                 # Every candidate the policy allows failed. Whether the
