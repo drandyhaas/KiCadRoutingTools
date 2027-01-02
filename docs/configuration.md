@@ -1436,7 +1436,7 @@ See [Rip-Up and Reroute](rip-up-reroute.md) for how failed routes trigger rip-up
 | `--direction` / `-d` | forward | Direction: `forward` or `backward` |
 | `--layers` / `-l` | all copper layers | Routing layers. For `route.py` the default is all of the board's copper layers; `route_diff.py` and `bga_fanout.py` default to `F.Cu B.Cu` |
 | `--layer-costs` | (see below) | Per-layer cost multipliers (1.0-1000; a negative value forbids track on that layer, which stays an obstacle vias may span), one per `--layers` entry (any other count is refused, see [Layer Costs](#layer-costs)). `route.py` default: 1.0 when routing 4+ layers but on an inner layer that is a plane, else F.Cu=1.0 and the others 3.0; `route_diff.py` default: all 1.0 |
-| `--no-bga-zones [REFS...]` | (auto-detect) | Disable BGA exclusion zones. No args = all. With refs (U1 U3) = only those |
+| `--no-bga-zones [REFS...]` | (auto-detect) | Disable BGA exclusion zones. No args = all. With refs (U1 U3) = only those. A part that got no fan-out has no zone where a net of the run ends in it, nor has one with a bare ball deep inside: the zone would shut them in |
 | `--no-crossing-layer-check` | off | Count crossings between routes whatever their layers (by default only same-layer crossings count) |
 | `--mps-reverse-rounds` | off | Route the most-conflicting MPS groups first (instead of least) |
 | `--mps-layer-swap` | off | MPS-aware layer swaps to reduce crossing conflicts |
