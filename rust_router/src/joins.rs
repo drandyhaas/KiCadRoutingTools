@@ -319,7 +319,7 @@ struct Point {
     of: u32,
 }
 
-/// Things at a point by cells of a size, as check_connected.SpatialIndex: `near` hands them over column by column, cell by cell, and in a cell as they were put in
+/// Things at a point by cells of a size: `near` hands them over column by column, cell by cell, and in a cell as they were put in
 struct Cells {
     size: f64,
     at: Vec<(usize, i64, i64, u32)>,
@@ -352,7 +352,7 @@ impl Cells {
     }
 }
 
-/// The tracks by the cells their lines go through; `in_order` puts those that were found in the order in which the boxes round them come, as check_connected.SegmentIndex
+/// The tracks by the cells their lines go through; `in_order` puts those that were found in the order in which the boxes round them come
 struct Lines {
     size: f64,
     /// of each track the lowest cell of its box and its highest
