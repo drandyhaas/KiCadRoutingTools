@@ -23,9 +23,8 @@ kicad-cli 10.0.6, and re-measured here when it is installed):
   front   insideFrontCourtyard                             2
 
 Since #1832 a courtyard term is read by where each pad stands, so the
-`court` and `front` rules price U1's pairs before the census sees them
-(`front` was published as "up to 4" while the term was not read). The
-walk below still decides a `(severity ignore)` rule.
+`court` and `front` rules price U1's pairs, and a pair that a rule with
+`(severity ignore)` binds is no gap at all: the check reads it as KiCad does.
 
     python3 tests/test_1706_library_gap_rule.py
 """
@@ -169,16 +168,11 @@ def main():
                     if tagged else 'KiCad will report %d pair(s)' % n)
             ok(f'{arm}: board_score says "{said}"', said in s,
                [l for l in s.splitlines() if 'LIBRARY PAD GAPS' in l])
-            if arm == 'ignore':
-                ok(f'{arm}: check_drc names the rule and the pairs it clears',
-                   "2 of those pair(s) are cleared by a .kicad_dru rule KiCad applies "
-                   "to them ('U1 quiet' 2" in out, out[-1500:])
             if arm in ('court', 'front'):
                 # #1832: the courtyard rule prices the pairs by where the pads
                 # stand, so the ones it clears are no gap at all
                 ok(f'{arm}: the rule is graded by position, not asked afterwards',
-                   'cleared by a .kicad_dru rule' not in out
-                   and 'Courtyard-scoped clearance rules' in out, out[-1500:])
+                   'Courtyard-scoped clearance rules' in out, out[-1500:])
             if cli:
                 kd = os.path.join(tmp, arm + '_kicad')
                 os.makedirs(kd, exist_ok=True)

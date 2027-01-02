@@ -430,9 +430,10 @@ with tempfile.TemporaryDirectory() as td:
     leak = part_hole_checks(td, 'leakboard', waiver=lambda c, k: bool(getattr(c, 'graphic', False) and not c.net_id))
     check('7. a waiver leaking to board-level art fails its check',
           not leak['a board-level shape there: still a violation'], f'{leak}')
+    # ...and routed copper is not asked about: no waiver can let it pass
     leak = part_hole_checks(td, 'leakany', waiver=lambda c, k: True)
-    check('7. a waiver leaking to any copper fails the routed-track check',
-          not leak["a routed track of another net inside the hole clearance: still a violation, the part's own row kept"],
+    check('7. a waiver that says yes to any copper lets no routed track pass',
+          leak["a routed track of another net inside the hole clearance: still a violation, the part's own row kept"],
           f'{leak}')
 
 

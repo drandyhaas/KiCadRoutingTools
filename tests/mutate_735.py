@@ -51,8 +51,7 @@ _ROOT = os.path.dirname(_TESTS)
 FC = os.path.join(_ROOT, 'py_placer', 'placement', 'fanout_clearance.py')
 LEG = os.path.join(_ROOT, 'py_placer', 'placement', 'legality.py')
 DRU = os.path.join(_ROOT, 'py_router', 'kicad_dru.py')
-DRC = os.path.join(_ROOT, 'py_router', 'check_drc.py')
-TARGETS = {'fc': FC, 'leg': LEG, 'dru': DRU, 'drc': DRC}
+TARGETS = {'fc': FC, 'leg': LEG, 'dru': DRU}
 
 T735 = os.path.join(_TESTS, 'test_735_fanout_clearance_track_rules.py')
 T735E = os.path.join(_TESTS, 'test_735_fanout_clearance_track_rules_e2e.py')
@@ -207,14 +206,6 @@ ROWS = [
      '    return rules, {nid: frozenset(cls) for nid, cls in raw.items()}',
      '    return rules, {}',
      (T735, T735E), 'KILLED'),
-
-    # --- the grader's delegation ------------------------------------------
-    ('check_drc-stops-delegating', 'drc',
-     '        return track_pair_clearance(_track_rules, _cls_of.get(net_a, ()),\n'
-     '                                    _cls_of.get(net_b, ()), eff,\n'
-     '                                    coupled=coupled, layer=layer)',
-     '        return eff, None',
-     (T735, TDRUC), 'KILLED'),
 ]
 
 # Every anchor must match its target exactly once BEFORE anything is

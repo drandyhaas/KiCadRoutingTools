@@ -13,7 +13,7 @@ shipped rather than the landing being refused.
 
 THE FIX has three parts and this file pins each separately, because they fail
 for different reasons: `kicad_dru.track_pair_clearance` is the one binding
-predicate (check_drc delegates to it), `PadClearanceModel` carries the rules
+predicate, `PadClearanceModel` carries the rules
 and the class memberships, and `_Repair.track_required` is the resolver the
 nudger reads through `getattr` like every other.
 
@@ -51,7 +51,7 @@ mis-measured and internally inconsistent -- that interval is 0.07 wide, not the
 the wrong ones were.)
 
 WHAT `tests/mutate_735.py` MEASURES AGAINST THIS FILE AND ITS `_e2e` SIBLING --
-23 rows, 21 killed, 2 survived (both expected), 0 broken. FROM THE RUN:
+22 rows, 20 killed, 2 survived (both expected), 0 broken. FROM THE RUN:
 
      1 revert the s2 arm ........................... 6 killers
      2 swap the pair's two nets .................... SURVIVED, and must
@@ -75,7 +75,6 @@ WHAT `tests/mutate_735.py` MEASURES AGAINST THIS FILE AND ITS `_e2e` SIBLING --
     20 other_only stops exempting siblings ......... 2
     21 the rule identity is not reported ........... 6
     22 board_track_rules hands back no memberships . 10
-    23 check_drc stops delegating .................. 4
 
 ROW 2 IS A DELIBERATE SURVIVOR: the binding predicate is symmetric in its two
 nets today, so swapping them at the call site cannot change an answer. Kept as
@@ -138,8 +137,6 @@ if _TESTS not in sys.path:
     sys.path.insert(0, _TESTS)
 
 import run_utils
-import check_drc
-import kicad_dru
 from copy_board import copy_board
 from kicad_dru import TrackRule, board_track_rules, track_pair_clearance
 from kicad_parser import Net, parse_kicad_pcb
@@ -373,34 +370,6 @@ class TestTheBindingPredicateIsOneFunction(unittest.TestCase):
                                               self.NONE, CLEAR),
                          (RULE, self.R_BOTH))
     # MUTATION: `eff, rule = r.clearance_mm, r` without the `>` test.
-
-    def test_check_drc_calls_it_rather_than_carrying_a_second_copy(self):
-        """The delegation is the whole point of extracting it, and a source
-        arm is the only thing that catches a re-inlining."""
-        src = [l.split('#')[0] for l in
-               inspect.getsource(check_drc).splitlines()]
-        # ONE, not two: the import spells the name without the paren, so it is
-        # counted separately below. An earlier draft of this arm expected 2 and
-        # the run said 1 -- recorded rather than quietly re-fitted, because an
-        # expectation edited to match its result measures nothing.
-        hits = [i + 1 for i, l in enumerate(src)
-                if 'track_pair_clearance(' in l]
-        self.assertEqual(len(hits), 1, 'expected exactly ONE call site; '
-                                       'lines %r' % hits)
-        self.assertEqual(len([l for l in src
-                              if 'import' in l and 'track_pair_clearance' in l]),
-                         1, 'check_drc no longer imports the shared resolver')
-        # ANTI-VACUITY: the predicate's own text must NOT be back in check_drc.
-        # The needle is the ASSIGNMENT, not `r.other_only` -- that field is
-        # also named by the announce line three lines above, so the obvious
-        # needle reports a re-inlining that has not happened. Caught by this
-        # arm failing on its own first run.
-        self.assertEqual([i + 1 for i, l in enumerate(src) if 'binds = (' in l],
-                         [], 'the binding predicate has been re-inlined')
-        self.assertIn('def track_pair_clearance', inspect.getsource(kicad_dru),
-                      'the resolver was renamed; every count arm above is now '
-                      'searching for a dead string')
-    # MUTATION: paste the loop back into `_track_pair_cl`.
 
 
 # ---------------------------------------------------------------------------

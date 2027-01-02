@@ -1117,10 +1117,10 @@ class GridRouteConfig:
 
         * 'layer' -- the two items meet on one layer (track vs track, track
           vs via): the #498 rule for `layer` REPLACES the value, as
-          check_drc's `_pair_cl(a, b, layer)` does. A pad is
+          check_drc grades it. A pad is
           `pad_pair_clearance`, which also applies the pad's override;
         * 'track' -- track vs track: 'layer', then the #735 track rule raises
-          it (check_drc's `_track_pair_cl`). The router side reads the
+          it. The router side reads the
           per-obstacle-net map, an over-approximation of check_drc's
           pair-exact rule. Net-0 copper is in no class and missing from that
           map, so it is priced at the widest track rule. A diff pair's P
@@ -1180,9 +1180,9 @@ class GridRouteConfig:
                            layer: Optional[str] = None, *, other_pad=None,
                            base: Optional[float] = None,
                            other_type: Optional[str] = None) -> float:
-        """check_drc's clearance between `pad` and copper of `other_net`
-        (`_pad_pair_cl`): `pad_pair_clearance_before_override`, then a pad /
-        footprint clearance OVERRIDE, which replaces the value."""
+        """check_drc's clearance between `pad` and copper of `other_net`:
+        `pad_pair_clearance_before_override`, then a pad / footprint clearance
+        OVERRIDE, which replaces the value."""
         return self.pad_override_clearance(
             self.pad_pair_clearance_before_override(
                 pad, other_net, layer, other_pad=other_pad, base=base,

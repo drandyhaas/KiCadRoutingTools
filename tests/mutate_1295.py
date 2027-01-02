@@ -41,7 +41,6 @@ TARGETS = {
     'kd': os.path.join(_PR, 'kicad_dru.py'),
     'dr': os.path.join(_PR, 'design_rules.py'),
     'rc': os.path.join(_PR, 'routing_config.py'),
-    'cd': os.path.join(_PR, 'check_drc.py'),
     'rd': os.path.join(_PR, 'route_diff.py'),
     'lg': os.path.join(_ROOT, 'py_placer', 'placement', 'legality.py'),
 }
@@ -80,10 +79,6 @@ ROWS = [
      '            if tp is not None:\n',
      '            if False:\n',
      (T1295,), 'KILLED', 'pair_clearance: P<->N stays at the base'),
-    ('check-drc-binds-the-partner', 'cd',
-     '        coupled = (_track_names is not None\n',
-     '        coupled = False and (_track_names is not None\n',
-     (T1295,), 'KILLED', 'check_drc grades it clean'),
     ('gap-floor-binds-the-partner', 'rd',
      "            coupled=nets_coupled(getattr(_pn, 'name', None),\n",
      "            coupled=False and nets_coupled(getattr(_pn, 'name', None),\n",

@@ -18,7 +18,7 @@ import types
 import numpy as np
 from collections import defaultdict, namedtuple
 from typing import List, Tuple, Set, Optional, Dict, Any
-from kicad_parser import parse_kicad_pcb, pad_on_layer, pad_is_bare_hole, Segment, Via, Pad, PCBData
+from kicad_parser import parse_kicad_pcb, pad_on_layer, Segment, Via, Pad, PCBData
 from geometry_utils import (
     point_to_segment_distance,
     closest_point_on_segment,
@@ -31,6 +31,10 @@ from geometry_utils import (
     via_copper_layers,
 )
 from net_queries import expand_pad_layers
+
+if __name__ == '__main__':
+    # (run as a program it is this module that others import, not a second copy of it)
+    sys.modules['check_drc'] = sys.modules['__main__']
 
 
 # A grading tolerance is a FRACTION of the clearance (--clearance-margin), which
@@ -98,8 +102,8 @@ _WITHIN_MARGIN = contextvars.ContextVar('check_drc_within_margin', default=None)
 def _within_margin(overlap: float, tolerance: float) -> float:
     """A pair check's overlap for its NO-violation return: the shortfall
     itself when a run is counting (#1803) and it lies in KiCad's band
-    (KICAD_DRC_EPSILON_MM, tolerance], else 0.0 as before. Only run_drc's
-    graded pair sites read it, after their own waivers."""
+    (KICAD_DRC_EPSILON_MM, tolerance], else 0.0. drc_rows reads it, after
+    the waivers."""
     if overlap > KICAD_DRC_EPSILON_MM and _WITHIN_MARGIN.get() is not None:
         return overlap
     return 0.0
@@ -192,17 +196,6 @@ def pads_shared_layer_clearance(eff: float, layer_rules, layers_a, layers_b=None
     return max([eff] + vals)
 
 
-#: a pair of tracks' rule types, as `PairRuleChannels.pair` takes them
-_TRACK_TRACK = (('track', None), ('track', None))
-
-
-def _seg_rule_type(seg) -> str:
-    """What a `.kicad_dru` rule's `Type` reads for a segment: a footprint's
-    or the board's copper graphic is a `Graphic` to KiCad, never a `Track`
-    (#1931; `design_rules.DesignRules.track_item` types it the same way)."""
-    return 'graphic' if getattr(seg, 'graphic', False) else 'track'
-
-
 def _grouped_types(types, groups_a, groups_b):
     """`types` ((type_a, pad_type_a), (type_b, pad_type_b)) with each item's
     KiCad groups (`kicad_parser.copper_groups_of`) as a third member, for the
@@ -215,29 +208,12 @@ def _grouped_types(types, groups_a, groups_b):
     return ((ta, pta, frozenset(groups_a)), (tb, ptb, frozenset(groups_b)))
 
 
-def _track_track(types) -> bool:
-    """Are both items of `types` tracks (`_TRACK_TRACK`, or the same with
-    their groups, `_grouped_types`)?"""
-    return types is _TRACK_TRACK or (
-        types is not None and all(t[0] == 'track' and t[1] is None for t in types))
-
-
-def _seg_pair_types(a, b):
-    """Two segments' rule types for `PairRuleChannels.pair`; the shared
-    `_TRACK_TRACK` when both are tracks, which a track rule (#735) tests by
-    identity."""
-    if not (getattr(a, 'graphic', False) or getattr(b, 'graphic', False)):
-        return _TRACK_TRACK
-    return ((_seg_rule_type(a), None), (_seg_rule_type(b), None))
-
-
 class PairRuleChannels:
     """The two pair-exact clearance channels this grader applies beyond the
-    net-class and per-layer maps, as ONE object that `run_drc` and the
-    placement side's `PadClearanceModel` both build with `for_board` and
-    price through `pair`, so the grader and the placement gate cannot drift
-    (#1575; #697 calls `pad_copper_layers` / `pads_shared_layer_clearance` for
-    the same reason):
+    net-class and per-layer maps, as ONE object that the placement side's
+    `PadClearanceModel` builds with `for_board` and prices through `pair`
+    (#1575; `run_drc` names the rules by it, and is given its rows by the
+    compiled check):
 
     - the `.kicad_dru` clearance rules scoped by net class, item type or net
       name (#1491, `kicad_dru.ScopedClearanceRules`): the rule binding two
@@ -420,242 +396,6 @@ def _expand_cu(pad_layers: List[str], routing_layers: List[str]) -> List[str]:
         cached = expand_pad_layers(pad_layers, routing_layers)
         _EXPAND_CACHE[key] = cached
     return cached
-
-
-class SpatialIndex:
-    """Grid-based spatial index for fast proximity queries.
-
-    Why a query finds every pair (#1838): a segment is indexed in EVERY cell
-    its centreline touches, a pad in every cell its copper box spans, a via
-    in its centre's cell, and every query reads the cells its own item is in
-    plus the eight around each. Two points less than one cell apart lie in
-    the same or adjacent cells, so a pair is found whenever its reach -- the
-    clearance plus what each item's copper adds to its indexed shape (a
-    track's half-width, a via's radius, nothing for a pad) -- is under the
-    cell size. `reach_cell_size` sizes the cell from that reach."""
-
-    #: The cell size when nothing on the board reaches further (mm)
-    DEFAULT_CELL = 2.0
-
-    def __init__(self, cell_size: float = DEFAULT_CELL, reach: Optional[float] = None):
-        """Initialize with given cell size in mm. ``reach`` (at most the cell
-        size, the default) is the furthest two items' indexed shapes stand
-        apart when they are a pair to check; `get_nearby_segments` leaves out
-        a segment past it."""
-        self.cell_size = cell_size
-        self.inv_cell_size = 1.0 / cell_size
-        self.reach = cell_size if reach is None else min(cell_size, reach)
-        # Dict[layer][cell_key] -> list of (object, net_id)
-        self.cells_by_layer: Dict[str, Dict[Tuple[int, int], List[Tuple[Any, int]]]] = defaultdict(lambda: defaultdict(list))
-        # For objects that span all layers (vias)
-        self.all_layer_cells: Dict[Tuple[int, int], List[Tuple[Any, int]]] = defaultdict(list)
-
-    @staticmethod
-    def pair_reach(max_clearance: float, max_track_width: float,
-                   max_via_size: float) -> float:
-        """#1838: how far apart two items' indexed shapes can stand and still
-        be a pair to check: the largest clearance plus the largest track
-        width or via diameter (two half-widths, a radius and a half-width, or
-        two radii), with a margin for rounding."""
-        reach = (max_clearance or 0.0) + max(max_track_width or 0.0, max_via_size or 0.0)
-        return reach * 1.01 + 1e-6
-
-    @classmethod
-    def reach_cell_size(cls, max_clearance: float, max_track_width: float,
-                        max_via_size: float) -> float:
-        """#1838: a cell larger than any pair's reach (`pair_reach`), so the
-        one-cell neighbourhood every query reads is enough: the default
-        unless that reach exceeds it."""
-        return max(cls.DEFAULT_CELL, cls.pair_reach(max_clearance, max_track_width,
-                                                    max_via_size))
-
-    def _get_cell(self, x: float, y: float) -> Tuple[int, int]:
-        """Get cell coordinates for a point (floor, so every cell has the
-        same width on both sides of 0)."""
-        return (math.floor(x * self.inv_cell_size), math.floor(y * self.inv_cell_size))
-
-    def _get_segment_cells(self, seg: Segment) -> Set[Tuple[int, int]]:
-        """Every cell the segment's centreline touches, exactly (#1838): per
-        column of cells, the span of y the line has there. Sampling the line
-        every half cell could step over a corner the line clips."""
-        x1, y1 = seg.start_x, seg.start_y
-        x2, y2 = seg.end_x, seg.end_y
-        if x2 < x1:
-            x1, y1, x2, y2 = x2, y2, x1, y1
-        c, inv = self.cell_size, self.inv_cell_size
-        dx = x2 - x1
-        cells = set()
-        for cx in range(math.floor(x1 * inv), math.floor(x2 * inv) + 1):
-            xa, xb = max(x1, cx * c), min(x2, (cx + 1) * c)
-            if dx > 0:
-                ya = y1 + (y2 - y1) * (xa - x1) / dx
-                yb = y1 + (y2 - y1) * (xb - x1) / dx
-            else:
-                ya, yb = y1, y2
-            for cy in range(math.floor(min(ya, yb) * inv), math.floor(max(ya, yb) * inv) + 1):
-                cells.add((cx, cy))
-        return cells
-
-    def add_segment(self, seg: Segment, net_id: int):
-        """Add a segment to the index."""
-        cells = self._get_segment_cells(seg)
-        layer_cells = self.cells_by_layer[seg.layer]
-        for cell in cells:
-            layer_cells[cell].append((seg, net_id))
-
-    def add_via(self, via: Via, net_id: int):
-        """Add a via to the index (spans all layers)."""
-        cell = self._get_cell(via.x, via.y)
-        self.all_layer_cells[cell].append((via, net_id))
-
-    @staticmethod
-    def _pad_half_extents(pad: Pad) -> Tuple[float, float]:
-        """Axis-aligned half-extents of the pad's REAL copper. A rotated pad's
-        corners protrude past the unrotated size_x/size_y bbox (a long pad at
-        30 deg bulges by up to half its length), and a custom pad's polygons can
-        extend past the anchor size -- under-indexing either lets copper sit in
-        cells the broad phase never registered, so a real violation is missed
-        (false clean)."""
-        half_x = pad.size_x / 2
-        half_y = pad.size_y / 2
-        rr = getattr(pad, 'rect_rotation', 0.0) or 0.0
-        if rr:
-            rad = math.radians(rr)
-            c, s = abs(math.cos(rad)), abs(math.sin(rad))
-            half_x, half_y = half_x * c + half_y * s, half_x * s + half_y * c
-        # pad.polygons are ABSOLUTE board coordinates (the exact checks feed
-        # board-space query points straight into _point_to_polys_distance) --
-        # measure their extent from the pad centre. Treating them as pad-local
-        # offsets gave ~board-sized half-extents and indexed every custom pad
-        # into every cell (sofle_pico: 266 custom pads -> a 40-minute grade).
-        for poly in (getattr(pad, 'polygons', None) or []):
-            for px, py in poly:
-                half_x = max(half_x, abs(px - pad.global_x))
-                half_y = max(half_y, abs(py - pad.global_y))
-        return half_x, half_y
-
-    def add_pad(self, pad: Pad, net_id: int, expanded_layers: List[str]):
-        """Add a pad to the index."""
-        # Pad covers a rectangular area (rotation/polygon-aware)
-        half_x, half_y = self._pad_half_extents(pad)
-        min_cell = self._get_cell(pad.global_x - half_x, pad.global_y - half_y)
-        max_cell = self._get_cell(pad.global_x + half_x, pad.global_y + half_y)
-
-        for layer in expanded_layers:
-            if not layer.endswith('.Cu'):
-                continue
-            layer_cells = self.cells_by_layer[layer]
-            for cx in range(min_cell[0], max_cell[0] + 1):
-                for cy in range(min_cell[1], max_cell[1] + 1):
-                    layer_cells[(cx, cy)].append((pad, net_id))
-
-    def get_nearby_segments(self, seg: Segment) -> List[Tuple[Segment, int]]:
-        """Get segments that might be near the given segment (same layer):
-        those in the cells it touches and the eight around each (#1838: the
-        cells it touches alone parted two tracks either side of a cell line,
-        however close). A segment whose box stands `reach` or more off the
-        query's box is out of every pair's reach and is left out."""
-        layer_cells = self.cells_by_layer[seg.layer]
-        c = self.reach
-        x0, x1 = min(seg.start_x, seg.end_x) - c, max(seg.start_x, seg.end_x) + c
-        y0, y1 = min(seg.start_y, seg.end_y) - c, max(seg.start_y, seg.end_y) + c
-        seen = set()
-        result = []
-        for cx, cy in self._get_segment_cells(seg):
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    for obj, net_id in layer_cells.get((cx + dx, cy + dy), []):
-                        if id(obj) in seen or not isinstance(obj, Segment):
-                            continue
-                        seen.add(id(obj))
-                        if (max(obj.start_x, obj.end_x) <= x0 or min(obj.start_x, obj.end_x) >= x1
-                                or max(obj.start_y, obj.end_y) <= y0
-                                or min(obj.start_y, obj.end_y) >= y1):
-                            continue
-                        result.append((obj, net_id))
-        return result
-
-    def get_nearby_for_via(self, via: Via, layer: str) -> List[Tuple[Any, int]]:
-        """Get objects near a via on a specific layer."""
-        cell = self._get_cell(via.x, via.y)
-        # Check neighboring cells too (via has size)
-        result = []
-        seen = set()
-        layer_cells = self.cells_by_layer[layer]
-        for dx in [-1, 0, 1]:
-            for dy in [-1, 0, 1]:
-                neighbor = (cell[0] + dx, cell[1] + dy)
-                for obj, net_id in layer_cells.get(neighbor, []):
-                    if id(obj) not in seen:
-                        seen.add(id(obj))
-                        result.append((obj, net_id))
-        return result
-
-    def get_nearby_vias(self, via: Via) -> List[Tuple[Via, int]]:
-        """Get vias near the given via."""
-        cell = self._get_cell(via.x, via.y)
-        result = []
-        seen = set()
-        for dx in [-1, 0, 1]:
-            for dy in [-1, 0, 1]:
-                neighbor = (cell[0] + dx, cell[1] + dy)
-                for obj, net_id in self.all_layer_cells.get(neighbor, []):
-                    if isinstance(obj, Via) and id(obj) not in seen:
-                        seen.add(id(obj))
-                        result.append((obj, net_id))
-        return result
-
-    def get_nearby_pads(self, x: float, y: float, layer: str) -> List[Tuple[Pad, int]]:
-        """Get pads near a point on a specific layer."""
-        cell = self._get_cell(x, y)
-        result = []
-        seen = set()
-        layer_cells = self.cells_by_layer[layer]
-        for dx in [-1, 0, 1]:
-            for dy in [-1, 0, 1]:
-                neighbor = (cell[0] + dx, cell[1] + dy)
-                for obj, net_id in layer_cells.get(neighbor, []):
-                    if isinstance(obj, Pad) and id(obj) not in seen:
-                        seen.add(id(obj))
-                        result.append((obj, net_id))
-        return result
-
-    def get_nearby_pads_for_pad(self, pad: "Pad", layer: str) -> List[Tuple["Pad", int]]:
-        """Get pads near another pad on a layer. Unlike get_nearby_pads (which
-        keys off a single point), this scans every cell the query pad spans plus
-        a one-cell margin, so a large pad does not miss a neighbour sitting near
-        its edge rather than its center (pad-pad check, #234)."""
-        half_x, half_y = self._pad_half_extents(pad)
-        min_cell = self._get_cell(pad.global_x - half_x, pad.global_y - half_y)
-        max_cell = self._get_cell(pad.global_x + half_x, pad.global_y + half_y)
-        layer_cells = self.cells_by_layer[layer]
-        seen = set()
-        result = []
-        for cx in range(min_cell[0] - 1, max_cell[0] + 2):
-            for cy in range(min_cell[1] - 1, max_cell[1] + 2):
-                for obj, net_id in layer_cells.get((cx, cy), []):
-                    if isinstance(obj, Pad) and id(obj) not in seen:
-                        seen.add(id(obj))
-                        result.append((obj, net_id))
-        return result
-
-    def get_nearby_pads_for_segment(self, seg: Segment) -> List[Tuple[Pad, int]]:
-        """Get pads near ANY point of a segment (its layer), not just its
-        endpoints. The pad-segment check used to query around the two endpoints
-        only, so a long straight segment grazing a pad mid-run (a few mm from
-        both ends) never saw that pad as a candidate -- a missed violation
-        (false clean)."""
-        layer_cells = self.cells_by_layer[seg.layer]
-        seen = set()
-        result = []
-        for (cx, cy) in self._get_segment_cells(seg):
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    for obj, net_id in layer_cells.get((cx + dx, cy + dy), []):
-                        if isinstance(obj, Pad) and id(obj) not in seen:
-                            seen.add(id(obj))
-                            result.append((obj, net_id))
-        return result
 
 
 def matches_any_pattern(name: str, patterns: List[str]) -> bool:
@@ -1780,7 +1520,7 @@ class FilledCopperGate:
     shape's perimeter strokes passes a via wholly inside it.
 
     It answers what the map stamps (`obstacle_map.build_base_obstacle_map`) and
-    check_drc grades (`run_drc`'s inside-filled pass): a shape is foreign to
+    check_drc grades: a shape is foreign to
     every net but the one it is tagged with and the nets its own pads lift it
     for, and a via's drill is never lifted on a net tie -- the map's
     `_own_pad_via_rows` rule, since a drill cuts the bridge. The own nets are
@@ -2310,44 +2050,33 @@ def _own_pad_box(pad):
             pad.global_x + hx, pad.global_y + hy)
 
 
-def footprint_own_pad_census(pcb_data, clearance: float = 0.0,
-                             routing_layers=None, clearance_of=None,
-                             contacts_only: bool = False,
-                             clearance_margin: float = 0.05,
-                             reach: float = None) -> Dict[str, Any]:
-    """Pairs of ONE footprint's pads that touch, or sit within clearance,
-    on two different nets (#1306). `{'rows', 'basis'}`.
+def footprint_own_pad_census(pcb_data, routing_layers=None) -> Dict[str, Any]:
+    """Pairs of ONE footprint's pads that touch, on two different nets
+    (#1306). `{'rows', 'basis'}`.
 
-    check_drc's pad-to-pad pass grades two DIFFERENT parts. A footprint's
-    own pads were skipped on the premise that they are library geometry
-    nothing changes -- which the placement writer broke (#1305 left pads
-    carrying KiCad 6's `locked` token at their old angle, and steppenprobe
-    U1 shipped 164 shorting pad pairs while check_drc, check_assembly and
-    place_pose all read clean). This is the one measurement; check_drc,
-    `legality.grade_pad_legality` (place_pose) and check_assembly read it.
+    A footprint's own pads were once skipped on the premise that they are
+    library geometry nothing changes -- which the placement writer broke
+    (#1305 left pads carrying KiCad 6's `locked` token at their old angle,
+    and a part shipped 164 shorting pad pairs while check_drc,
+    check_assembly and place_pose all read clean). check_drc has such a pair
+    from the compiled check; this is what `legality.grade_pad_legality`
+    (place_pose) and check_assembly read, and what check_drc asks of the
+    `--baseline` board.
 
     One row per pair, in footprint and pad order::
 
         {'ref': 'U1', 'pad_a': '1', 'pad_b': '2', 'index_a': 0,
          'index_b': 1, 'net_a': 'GND', 'net_b': '/OSCI', 'net_id_a': 1,
-         'net_id_b': 7, 'layer': 'F.Cu', 'contact': True, 'short': True,
-         'no_net': False, 'overlap_mm': 0.15, 'required_mm': 0.15,
-         'pad_loc_a': (x, y), 'pad_loc_b': (x, y), 'closest_pt': (x, y)}
+         'net_id_b': 7, 'layer': 'F.Cu', 'short': True, 'no_net': False}
 
-    `contact` is copper touching (check_pad_pad_overlap's distance 0, as
-    `legality._exact_pad_stack` asks it); `short` a contact between two real
-    nets. `index_a/b` index `footprint.pads`, so a pair can be found again
-    on another board. `contacts_only` measures contact alone (the placement
-    graders); otherwise a pair within `clearance_of(pad_a, pad_b)` (else the
-    flat `clearance`) is a row too, `contact` False. `reach` bounds the
-    sweep: the largest requirement a pair can have (default `clearance`).
-    """
+    They touch as `legality._exact_pad_stack` asks it (check_pad_pad_overlap's
+    distance 0); `short` is a contact between two real nets. `index_a/b` index
+    `footprint.pads`, so a pair can be found again on another board."""
     if routing_layers is None:
         routing_layers = list(getattr(pcb_data.board_info, 'copper_layers',
                                       None) or ['F.Cu', 'B.Cu'])
     nets = getattr(pcb_data, 'nets', None) or {}
     eps = 1e-3
-    m = eps if contacts_only else max(clearance, reach or 0.0) + 1e-6
     rows: List[Dict[str, Any]] = []
     for key, fp in (getattr(pcb_data, 'footprints', None) or {}).items():
         items = [(i, pd, _own_pad_box(pd)) for i, pd in enumerate(fp.pads or ())
@@ -2360,33 +2089,17 @@ def footprint_own_pad_census(pcb_data, clearance: float = 0.0,
         found = []
         for s, (ia, pa, ba) in enumerate(items):
             for ib, pb, bb in items[s + 1:]:
-                if bb[0] > ba[2] + m:
+                if bb[0] > ba[2] + eps:
                     break
-                if bb[1] > ba[3] + m or bb[3] < ba[1] - m or bb[2] < ba[0] - m:
+                if bb[1] > ba[3] + eps or bb[3] < ba[1] - eps or bb[2] < ba[0] - eps:
                     continue
                 if own_pad_pair_exemption(pa, pb, ties):
                     continue
-                if contacts_only:
-                    eff = 0.0
-                    hit, over, pt = check_pad_pad_overlap(
-                        pa, pb, eps, routing_layers, clearance_margin=0.0)
-                    contact = bool(hit and over >= eps - 1e-9)
-                    if not contact:
-                        continue
-                    over = 0.0
-                else:
-                    eff = (clearance_of(pa, pb) if clearance_of is not None
-                           else clearance)
-                    hit, over, pt = check_pad_pad_overlap(
-                        pa, pb, eff, routing_layers, clearance_margin)
-                    if not hit:
-                        continue
-                    contact = over >= eff - 1e-9
-                found.append((ia, ib, pa, pb, eff, over, pt, contact)
-                             if ia < ib else
-                             (ib, ia, pb, pa, eff, over, pt, contact))
-        for ia, ib, pa, pb, eff, over, pt, contact in sorted(
-                found, key=lambda t: (t[0], t[1])):
+                hit, over, _pt = check_pad_pad_overlap(
+                    pa, pb, eps, routing_layers, clearance_margin=0.0)
+                if hit and over >= eps - 1e-9:
+                    found.append((ia, ib, pa, pb) if ia < ib else (ib, ia, pb, pa))
+        for ia, ib, pa, pb in sorted(found, key=lambda t: t[:2]):
             shared = [l for l in _expand_cu(pa.layers, routing_layers)
                       if l.endswith('.Cu')
                       and l in _expand_cu(pb.layers, routing_layers)]
@@ -2398,12 +2111,7 @@ def footprint_own_pad_census(pcb_data, clearance: float = 0.0,
                 'net_a': na.name if na else '', 'net_b': nb.name if nb else '',
                 'net_id_a': pa.net_id, 'net_id_b': pb.net_id,
                 'layer': shared[0] if shared else '',
-                'contact': contact, 'short': contact and not no_net,
-                'no_net': no_net, 'overlap_mm': round(over, 4),
-                'required_mm': eff,
-                'pad_loc_a': (pa.global_x, pa.global_y),
-                'pad_loc_b': (pb.global_x, pb.global_y),
-                'closest_pt': pt})
+                'short': not no_net, 'no_net': no_net})
     return {'rows': rows, 'basis': OWN_PAD_BASIS}
 
 
@@ -2989,19 +2697,6 @@ def _pad_has_no_copper(pad: Pad) -> bool:
     return not any(l == '*.Cu' or l.endswith('.Cu') for l in pad.layers)
 
 
-def _pad_land_is_clear(pad: Pad) -> bool:
-    """True when the copper passes (pad to track, pad to via, pad to pad) have
-    nothing of this pad to grade. `_pad_has_no_copper` takes every unplated
-    hole for a bare one; an unplated hole whose land is wider than its drill
-    has a copper ring, and KiCad holds other nets' tracks, vias and pads off it
-    by the copper clearance (asked of kicad-cli 10.0.6: a ring on both faces
-    or on one, a square land). `kicad_parser.pad_is_bare_hole` is the router's
-    test for it (#2304). The hole's own floors stay with `_pad_has_no_copper`."""
-    if getattr(pad, 'pad_type', '') == 'np_thru_hole':
-        return pad_is_bare_hole(pad)
-    return _pad_has_no_copper(pad)
-
-
 # Sweep item 5 (#625 follow-up): the pad-pad and pad-touch passes ran 64
 # scalar point_to_pad_distance calls per candidate pair (~2.5M per grade).
 # Perimeter samples are memoized per pad (built by the SAME scalar sampler,
@@ -3555,15 +3250,8 @@ def check_via_hole_overlap(x: float, y: float, via_size: float, hole,
 #: clearance. Measured on kicad-cli 10.0.6, copper 0.05 apart under a 0.1
 #: class: a track against a via's or a PTH's hole, a via against another
 #: via's hole and an SMD pad against a PTH's hole report the clearance row
-#: alone; a pad against a via's hole reports both. A track or a via stops at
-#: its first error there; with ``--all-track-errors`` their hole rows stand
-#: beside the clearance row, and only `_HOLE_ROW_YIELDS_TO_CLEARANCE` yields.
+#: alone; a pad against a via's hole reports both.
 _HOLE_ROW_BESIDE_CLEARANCE = frozenset({('pad', 'via')})
-#: (copper item, hole owner) kinds whose hole_clearance row KiCad drops beside
-#: a failing clearance row in every report: a pad's copper against a plated
-#: pad's hole (measured on kicad-cli 10.0.6 with ``--all-track-errors``, an
-#: SMD pad and a PTH against a PTH, with and without a pad override).
-_HOLE_ROW_YIELDS_TO_CLEARANCE = frozenset({('pad', 'pad')})
 
 
 class HoleRuleBinder:
@@ -3753,55 +3441,33 @@ _OWN_HOLE_KICAD_REPORT = ('hole_clearance; behind a failing copper row of the sa
 def own_part_hole(copper, hole_part_key) -> bool:
     """Is `copper` a part's own net-less graphic copper and the hole one of a pad of that SAME part
     (`hole_part_key`, the key of the hole pad's part)? The pair is then the part's drawing, which no pose can create
-    or remove: hole_rule_grade publishes it accepted ('own-part-hole') rather than as a violation, whatever nets the
+    or remove: check_drc publishes it accepted ('own-part-hole') rather than as a violation, whatever nets the
     shape touches. Board-level art (no owner), another part's copper and routed copper are not."""
     owner = getattr(copper, 'owner_ref', '') or ''
     return bool(getattr(copper, 'graphic', False) and not copper.net_id and owner
                 and hole_part_key is not None and owner == hole_part_key)
 
 
-def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
-                    clearance_margin: float = 0.05, matching_net_ids=None,
-                    board_min=None, no_copper_floor=None, pad_pair_clearance=None,
-                    area_board=None):
-    """The copper-to-hole rows KiCad's hole_clearance makes, graded as
-    kicad-cli 10.0.6 grades them (measured on probe boards: every via drill,
-    plated and NPTH hole against the copper of every track, via and pad of
-    ANOTHER net -- two net-less items are one net -- on each copper layer both
-    occupy, a via's hole on its own span only). One row per pair of items:
-    where both have a hole, the worse direction.
+def hole_rule_grade(pcb_data, dr, board_copper, net_ids=None, area_board=None):
+    """The copper-to-hole rows that the `hole_clearance` rules of `dr` (the
+    board's `design_rules.DesignRules`) make, as KiCad has them: every via
+    drill, plated and NPTH hole against the copper of every track, via and pad
+    of ANOTHER net, on each copper layer both occupy (a via's hole on its own
+    span only). One row per pair of items: where both have a hole, the worse
+    direction. ``net_ids``: only pairs with one of these nets in them.
 
-    Which value binds a pair is KiCad's: a pad clearance override on either
-    item first, floored at the board minimum; else the LAST hole_clearance
-    rule in `dr` (the board's `design_rules.DesignRules`, None without a
-    rules file) whose condition and layer clause match the pair either way
-    round, below the board minimum too; else the board minimum. A rule of
-    severity ignore decides its pairs and reports nothing; a warning rule's
-    row carries `rule` and is demoted by the severity pass.
+    This is what the steps that lay copper ask (`hole_rule_refusal`,
+    `hole_rule_step_rows`): the pairs a rule binds and nothing else, for they
+    keep the board's own minimum by their keep-outs; what a part or the board
+    has drawn is not looked at. check_drc's grade of a whole board is the
+    compiled check's (drc_rows.py).
 
-    ``board_min`` is KiCad's own minimum, the project's ``min_hole_clearance``
-    (or an explicit ``--hole-clearance``; 0 when nothing declares one). None
-    grades the pairs a rule binds and nothing else -- what a generator's gate
-    asks (`hole_rule_refusal`, `hole_rule_step_rows`), which price the board
-    minimum through their own keep-outs. With ``board_min`` the grade is
-    check_drc's, reported as with kicad-cli's ``--all-track-errors``: KiCad
-    drops the hole row of a pair whose copper clearance also fails only for a
-    pad's copper against a plated pad's hole (`_HOLE_ROW_YIELDS_TO_CLEARANCE`);
-    a track's or a via's row stands beside its clearance row, which a default
-    kicad-cli report hides because it stops at a track's first error. Copper
-    that overlaps the hole item's own copper (a short) keeps its hole row, as
-    kicad-cli reports a via in another net's pad both ways.
-
-    ``no_copper_floor``: this tool's own floor at a hole with no copper around
-    it (an NPTH hole, a plated hole whose ring does not cover its drill, #441,
-    and a net-less peg whose copper is its drill, #1753): the declared
-    copper-to-hole value the router held those walls at (the fab-floor origin
-    included, #1038), raised for a track to the NPTH fab floor and for a track
-    or a via to the copper ``clearance``. Where a rule decides the pair, the
-    rule replaces the declared value and the fab floor and ``clearance`` stay.
-    None: no floor. ``pad_pair_clearance(hole_pad, copper_pad, layer)`` is the
-    copper clearance of a pad pair, which decides the pad-vs-pad-hole yield
-    (else the rules' own resolver, else no yield).
+    The LAST rule whose condition and layer clause match the pair either way
+    round binds it; one of severity ignore decides its pairs and reports
+    nothing. A pad with a clearance of its own is bound by that and by no
+    rule. KiCad reports the clearance row alone where the two items' copper
+    also fails its clearance, but of a pad beside a via's hole
+    (`_HOLE_ROW_BESIDE_CLEARANCE`).
 
     A rule scoped by a rule area binds by where each item stands
     (`HoleRuleBinder`); ``area_board`` is the board whose rule areas are
@@ -3812,129 +3478,29 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
     on as the board is given (PCBData.overlaid_pads) has no row here: that
     contact is one, named by the copper grade (`forced-contact`).
 
-    A part's own net-less copper graphic against the hole of a pad of the
-    SAME part, whatever nets the shape touches, is the part's drawing: its row
-    is published `accepted: 'own-part-hole'` rather than as a violation.
-    kicad-cli reports it as hole_clearance (behind a failing copper row of the
-    same pair only under ``--all-track-errors``), and no pose can create or
-    remove it (both items move with the part), so it needs no baseline.
-    Otherwise a part's net-less copper touching the pads of ONE net (#995) is
-    that net's copper against a hole of that net -- a via, another part's pad:
-    its row is published `accepted: 'footprint-own-copper'`, beside the same
-    pair's copper row, where KiCad reports both. Another part's copper,
-    board-level art and routed copper beside a hole stay graded. Only a
-    grading call reads graphic copper, so a generator's gate never sees such a
-    row.
-
     Returns (rows, unread): unread maps a rule whose condition is not read
     here, and that may bind a pair close enough to be flagged, to why. A pair
-    such a rule may bind is graded at the board minimum (None: not graded)."""
-    from kicad_parser import flush_drill_peg, hole_ring_on, pad_drill_capsule, plated_drill_exposed
-    from design_rules import override_clearance
+    such a rule may bind is not graded."""
+    from kicad_parser import pad_drill_capsule
     binder = HoleRuleBinder(dr, area_board if area_board is not None else pcb_data)
-    grading = board_min is not None
-    if not binder.walk and not grading:
+    if not binder.walk:
         return [], {}
-    bm = float(board_min or 0.0)
-    ncf = None if no_copper_floor is None else float(no_copper_floor)
     reach = binder.reach
-    max_ovr = 0.0
-    if grading:
-        for fp in pcb_data.footprints.values():
-            for pad in fp.pads:
-                lc = max(getattr(pad, 'local_clearance', 0.0) or 0.0, getattr(pad, 'ring_in_pad', 0.0) or 0.0)
-                if lc > max_ovr:
-                    max_ovr = lc
-        reach = max(reach, bm, max_ovr)
-        if ncf is not None:
-            reach = max(reach, ncf, clearance, defaults.NPTH_TO_TRACK_CLEARANCE)
     if reach <= 0.0:
         return [], binder.unread
     copper = list(board_copper)
-    if not copper and grading:
-        # a board that declares no layer table: the copper its items name
-        named = {'F.Cu', 'B.Cu'} | {s.layer for s in pcb_data.segments
-                                    if str(s.layer).endswith('.Cu')}
-        for v in pcb_data.vias:
-            named.update(l for l in (getattr(v, 'layers', None) or ())
-                         if str(l).endswith('.Cu'))
-        copper = (['F.Cu'] + sorted(named - {'F.Cu', 'B.Cu'},
-                                    key=lambda l: (len(l), l)) + ['B.Cu'])
     copper_set = set(copper)
     all_copper = frozenset(copper)
-    unread = binder.unread
-    _item, _bind = binder.item, binder.bind
-    walk = bool(binder.walk)
 
     def _name(nid):
         n = pcb_data.nets.get(nid)
         return n.name if n is not None and n.name else f"net_{nid}"
 
-    def _pad_ref(p):
-        return f"{p.component_ref}.{p.pad_number}"
-
     def _ovr(p):
         return (getattr(p, 'local_clearance', 0.0) or 0.0) > 0.0
 
-    # a filled graphic's perimeter segment -> its shape, whose interior is
-    # copper too: a hole inside it is a hole in copper (#1952)
-    shape_of = {}
-    if grading or walk:
-        for _fsh in filled_graphic_shapes(pcb_data):
-            for _fm in _fsh.members:
-                shape_of[id(_fm)] = _fsh
-
-    def _inside(cobj, x1, y1, x2, y2):
-        """How deep (mm) the deeper end of a hole's axis lies inside the
-        filled shape `cobj` bounds, or None when neither end is inside."""
-        sh = shape_of.get(id(cobj)) if shape_of else None
-        if sh is None:
-            return None
-        depth = None
-        for x, y in ((x1, y1), (x2, y2)):
-            if sh.contains(x, y):
-                d = sh.boundary_distance(x, y)
-                depth = d if depth is None else max(depth, d)
-        return depth
-
-    _fps = getattr(pcb_data, 'footprints', None) or {}
-    # a part's net-less copper and the one net its own pads give it (#995):
-    # a hole of that net in or beside it is the part's own copper, which the
-    # clearance grade publishes as accepted, not graded
-    own_copper = footprint_own_copper_nets(pcb_data) if shape_of or any(
-        getattr(s, 'graphic', False) for s in pcb_data.segments) else {}
-
-    def _tie_excluded(hnet, cobj, h1x, h1y, h2x, h2y):
-        """KiCad's net-tie exclusion (DRC_ENGINE::IsNetTieExclusion) for a
-        hole of net `hnet` against a net tie's copper `cobj`: waived where
-        the collision lies on a tied pad of `hnet` of that footprint -- a via
-        on the tie's own pad (#1952; kicad-cli 10.0.6 reports none)."""
-        from types import SimpleNamespace
-        fp = _fps.get(getattr(cobj, 'owner_ref', '') or '')
-        groups = getattr(fp, 'net_tie_groups', None) if fp is not None else None
-        if not groups or not hnet:
-            return False
-        tied = {n for g in groups for n in g}
-        own = [p for p in fp.pads if p.net_id == hnet and p.pad_number in tied
-               and cobj.layer in expand_pad_layers(p.layers or [], [cobj.layer])]
-        if not own:
-            return False
-        sh = shape_of.get(id(cobj)) if shape_of else None
-        pts = [(x, y) for x, y in ((h1x, h1y), (h2x, h2y))
-               if sh is not None and sh.contains(x, y)]
-        if not pts:
-            _d, _ph, pc = segment_to_segment_closest_points(
-                SimpleNamespace(start_x=h1x, start_y=h1y, end_x=h2x, end_y=h2y),
-                cobj)
-            pts = [pc]
-        return all(any(point_to_pad_distance(x, y, p) <= NET_TIE_CONTACT_EPS
-                       for p in own) for x, y in pts)
-
     def _gap(ckind, cobj, h1x, h1y, h2x, h2y, hr):
         if ckind == 'track':
-            depth = _inside(cobj, h1x, h1y, h2x, h2y)
-            if depth is not None:
-                return -hr - depth
             return (_seg_seg_dist_coords(h1x, h1y, h2x, h2y, cobj.start_x, cobj.start_y,
                                          cobj.end_x, cobj.end_y)
                     - hr - copper_width(cobj) / 2.0)
@@ -3947,9 +3513,6 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
         """The gap between the two items' copper."""
         if hkind == 'via':
             if ckind == 'track':
-                depth = _inside(cobj, hobj.x, hobj.y, hobj.x, hobj.y)
-                if depth is not None:
-                    return -hobj.size / 2.0 - depth
                 return (point_to_segment_distance(hobj.x, hobj.y, cobj.start_x,
                                                   cobj.start_y, cobj.end_x, cobj.end_y)
                         - hobj.size / 2.0 - copper_width(cobj) / 2.0)
@@ -3965,32 +3528,15 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
         return pad_copper_gap(hobj, cobj)
 
     via_layers = {id(v): frozenset(via_copper_layers(v, copper)) for v in pcb_data.vias}
-    # (kind, item, p1, p2, radius, net, ref, layers, no-copper class): the
-    # class is 'bare' for an NPTH or ring-uncovered hole, 'peg' for #1753's
-    # flush peg, None for a hole in copper
-    holes = []
-    for via in pcb_data.vias:
-        if (via.drill or 0.0) > 0.0:
-            holes.append(('via', via, (via.x, via.y), (via.x, via.y),
-                          via.drill / 2.0, via.net_id, 'via', via_layers[id(via)], None))
-    hole_part = {}      # id(pad) -> the key of the part whose pad it is
-    rings = {}          # id(a bare hole) -> the pads of its part it stands in, which ask its ring now (Pad.ring_in_pad)
-    for fp_key, fp in pcb_data.footprints.items():
+    # (kind, item, p1, p2, radius, net, ref, layers)
+    holes = [('via', v, (v.x, v.y), (v.x, v.y), v.drill / 2.0, v.net_id, 'via', via_layers[id(v)])
+             for v in pcb_data.vias if (v.drill or 0.0) > 0.0]
+    for fp in pcb_data.footprints.values():
         for pad in fp.pads:
-            if (pad.drill or 0.0) > 0.0:
-                hole_part[id(pad)] = fp_key
-                if grading and getattr(pad, 'ring_in_pad', 0.0):
-                    rings[id(pad)] = [q for q in fp.pads if q is not pad and q.net_id and point_to_pad_distance(
-                        pad.global_x, pad.global_y, q) <= 0.0]
-                p1, p2, hr = pad_drill_capsule(pad)
-                if _pad_has_no_copper(pad) or plated_drill_exposed(pad):
-                    bare = 'bare'
-                elif flush_drill_peg(pad):
-                    bare = 'peg'
-                else:
-                    bare = None
-                holes.append(('pad', pad, p1, p2, hr, pad.net_id, _pad_ref(pad), all_copper,
-                              bare))
+            # (of a pad with a clearance of its own that binds, not a rule)
+            if (pad.drill or 0.0) > 0.0 and not _ovr(pad):
+                holes.append(('pad', pad, *pad_drill_capsule(pad), pad.net_id,
+                              f"{pad.component_ref}.{pad.pad_number}", all_copper))
 
     # copper items on a 1 mm grid, by bounding box, in the cells that a hole
     # looks into: a gate asks of the few holes at one via site, and each long
@@ -4007,25 +3553,18 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                 grid[(gx, gy)].append(entry)
 
     for seg in pcb_data.segments:
-        if seg.layer not in copper_set:
-            continue
-        if getattr(seg, 'graphic', False) and not grading:
+        if seg.layer not in copper_set or getattr(seg, 'graphic', False):
             continue
         hw = (seg.width or 0.0) / 2.0
-        x0, y0 = min(seg.start_x, seg.end_x) - hw, min(seg.start_y, seg.end_y) - hw
-        x1, y1 = max(seg.start_x, seg.end_x) + hw, max(seg.start_y, seg.end_y) + hw
-        _fsh = shape_of.get(id(seg)) if shape_of else None
-        if _fsh is not None and _fsh.members[0] is seg:
-            # the shape's first member stands for its interior
-            bx0, by0, bx1, by1 = _fsh._bbox
-            x0, y0, x1, y1 = min(x0, bx0), min(y0, by0), max(x1, bx1), max(y1, by1)
-        _put(('track', seg, frozenset((seg.layer,))), x0, y0, x1, y1)
+        _put(('track', seg, frozenset((seg.layer,))),
+             min(seg.start_x, seg.end_x) - hw, min(seg.start_y, seg.end_y) - hw,
+             max(seg.start_x, seg.end_x) + hw, max(seg.start_y, seg.end_y) + hw)
     for via in pcb_data.vias:
         hs = via.size / 2.0
         _put(('via', via, via_layers[id(via)]), via.x - hs, via.y - hs, via.x + hs, via.y + hs)
     for fp in pcb_data.footprints.values():
         for pad in fp.pads:
-            if _pad_has_no_copper(pad):
+            if _pad_has_no_copper(pad) or _ovr(pad):
                 continue
             ls = frozenset(pad_copper_layers(pad, copper))
             if not ls:
@@ -4035,9 +3574,7 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                  pad.global_x + pr, pad.global_y + pr)
 
     rows_by_pair: Dict[frozenset, dict] = {}
-    for hkind, hobj, (h1x, h1y), (h2x, h2y), hr, hnet, href, hlayers, bare in holes:
-        if not grading and hkind == 'pad' and _ovr(hobj):
-            continue                    # a pad override binds, not a rule
+    for hkind, hobj, (h1x, h1y), (h2x, h2y), hr, hnet, href, hlayers in holes:
         span = hr + reach
         seen = set()
         cands = []
@@ -4052,171 +3589,54 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
         for ckind, cobj, clayers in cands:
             if cobj is hobj or cobj.net_id == hnet:
                 continue
-            if matching_net_ids is not None and not (
-                    cobj.net_id in matching_net_ids or hnet in matching_net_ids):
+            if net_ids is not None and not (cobj.net_id in net_ids or hnet in net_ids):
                 continue
-            if not grading and ckind == 'pad' and _ovr(cobj):
-                continue                # a pad override binds, not a rule
             shared = sorted(clayers & hlayers)
             if not shared:
                 continue
             gap = _gap(ckind, cobj, h1x, h1y, h2x, h2y, hr)
             if gap >= reach:
                 continue
-            if ckind == 'track' and getattr(cobj, 'graphic', False) and _tie_excluded(
-                    hnet, cobj, h1x, h1y, h2x, h2y):
-                continue
-            # a hole in the middle of a pad of its own part, its ring covering it: KiCad reports no pad of that net in the
-            # ring, every other net's copper, and the pad's own net's tracks and vias as well, which no copper
-            # that comes to the pad can keep (accepted below, once it keeps the floor of any hole)
-            ring = getattr(hobj, 'ring_in_pad', 0.0) if id(hobj) in rings else 0.0
-            if ring and ckind == 'pad' and any(q.net_id == cobj.net_id for q in rings[id(hobj)]):
-                continue
-            # (on a layer where no such pad has copper nothing comes to one: the ring is the hole's own there, against that net too)
-            to_pad = [q for q in rings[id(hobj)] if q.net_id == cobj.net_id] if ring and not any(hole_ring_on(hobj, l) for l in shared) else ()
             # a track on the pad that one of its net's own lies on as the board
             # is given: the copper grade names that contact, this hole with it
             if ckind == 'track' and hkind == 'pad' and id(hobj) in getattr(
                     pcb_data, 'overlaid_pads', lambda _n: ())(cobj.net_id):
                 continue
-            # the part's own drawing: its net-less copper against its own pad's
-            # hole, whatever nets the copper touches (published accepted below,
-            # graded as KiCad grades it)
-            own_part = (ckind == 'track' and hkind == 'pad'
-                        and own_part_hole(cobj, hole_part.get(id(hobj))))
-            # #995: a part's net-less copper against a hole of the one net its
-            # own pads give it -- a via, another part's pad -- is that net's
-            # copper; KiCad, which gives it no net, reports the pair, and it is
-            # published accepted below beside the same pair's copper row
-            own_net = (not own_part and ckind == 'track' and getattr(cobj, 'graphic', False)
-                       and not cobj.net_id and bool(hnet) and own_copper.get(
-                           getattr(cobj, 'owner_ref', '') or '') == frozenset((hnet,)))
-            # KiCad's value for the pair: an override, a rule, the minimum
-            rule = None
-            by_rule = False
-            ovr_pads = [p for p in ((hobj if hkind == 'pad' else None),
-                                    (cobj if ckind == 'pad' else None))
-                        if p is not None and _ovr(p)]
-            layer = min(shared, key=lambda l: (copper.index(l) if l in copper_set
-                                               else len(copper), l))
-            if grading and ovr_pads:
-                kreq = override_clearance(bm, bm, *ovr_pads)
-                ksrc = ('pad override' if kreq > bm + 1e-12 or bm <= 0.0
-                        else 'declared hole clearance')
-            else:
-                best = None
-                if walk:
-                    # copper graphic is typed a Graphic (`track_item`), as KiCad
-                    # binds a hole rule to it (#1931, #1935)
-                    a, b = _item(hkind, hobj), _item(ckind, cobj)
-                    best = _bind(a, b, shared)
-                if best == 'unknown':
-                    if not grading:
-                        continue
-                    best = None         # named NOT GRADED; the minimum stands
-                if best is not None:
-                    kreq, rule, layer = best
-                    by_rule = True
-                    ksrc = f"rule '{rule.name}'"
-                elif grading:
-                    kreq = bm if bm > 0.0 else None
-                    ksrc = 'declared hole clearance'
-                else:
-                    continue
-                if kreq is None and not (ncf is not None and bare):
-                    continue            # an ignore rule, or no minimum
-            # this tool's own floor at a hole with no copper around it
-            floor, fsrc = 0.0, None
-            if ncf is not None and bare and (bare == 'bare' or ckind != 'pad'):
-                terms = []
-                if not by_rule and (bare == 'bare' or ncf > clearance + 1e-9):
-                    terms.append((ncf, 'declared hole clearance'))
-                if bare == 'bare' and ckind == 'track':
-                    terms.append((defaults.NPTH_TO_TRACK_CLEARANCE, 'NPTH fab floor'))
-                if bare == 'bare' and ckind in ('track', 'via'):
-                    terms.append((clearance, 'clearance'))
-                if terms:
-                    floor, fsrc = max(terms, key=lambda t: t[0])
-                if bare == 'bare' and ckind == 'track':
-                    # the one spelling the placer's NPTH keep-out mirrors
-                    floor = npth_track_clearance(0.0, clearance,
-                                                 0.0 if by_rule else ncf)
-            if ring and not to_pad and ring > (kreq or 0.0):
-                kreq, ksrc, rule = ring, 'pad override', None
-            req = max(kreq or 0.0, floor)
-            forced = to_pad and round(req - gap, 6) <= _grade_tol(req, clearance_margin)
-            if forced:
-                req, kreq, ksrc, rule = ring, ring, 'pad override', None
-            if req <= 0.0:
+            a, b = binder.item(hkind, hobj), binder.item(ckind, cobj)
+            best = binder.bind(a, b, shared)
+            if best is None or best == 'unknown':
                 continue
+            req, rule, layer = best
+            if not req:
+                continue                # a rule that says to ignore the pair
             overlap = round(req - gap, 6)       # KiCad measures in whole nm
-            if overlap <= _grade_tol(req, clearance_margin):
+            if overlap <= FP_EPS_MM:
                 continue
-            if hkind == 'via' or not _pad_has_no_copper(hobj):
-                if (grading and (ckind, hkind) in _HOLE_ROW_YIELDS_TO_CLEARANCE) or (
-                        not grading and (ckind, hkind) not in _HOLE_ROW_BESIDE_CLEARANCE):
-                    cgap = _copper_gap(hkind, hobj, ckind, cobj)
-                    # KiCad reports the clearance row alone where the two
-                    # items' copper also fails its clearance
-                    if pad_pair_clearance is not None and hkind == 'pad' and ckind == 'pad':
-                        creq = pad_pair_clearance(hobj, cobj, layer)
-                    elif dr is not None and walk:
-                        a, b = _item(hkind, hobj), _item(ckind, cobj)
-                        c = dr.resolve('clearance', a, b, layer)
-                        creq = c.kicad_min if c.kicad_min is not None else (c.min or 0.0)
-                    else:
-                        creq = 0.0
-                    # KiCad's own decision, so at its own epsilon (in whole nm)
-                    if creq > 0.0 and creq - cgap > KICAD_DRC_EPSILON_MM + 1e-6:
-                        continue
-            if kreq is not None and kreq >= floor - 1e-9:
-                src = ksrc
-            else:
-                src, rule = fsrc, None
+            if ((ckind, hkind) not in _HOLE_ROW_BESIDE_CLEARANCE
+                    and (hkind == 'via' or not _pad_has_no_copper(hobj))):
+                c = dr.resolve('clearance', a, b, layer)
+                creq = c.kicad_min if c.kicad_min is not None else (c.min or 0.0)
+                # KiCad's own decision, so at its own epsilon (in whole nm)
+                if creq > 0.0 and creq - _copper_gap(hkind, hobj, ckind, cobj) > KICAD_DRC_EPSILON_MM + 1e-6:
+                    continue
             v = {'type': f'{ckind}-hole',
                  'net1': _name(hnet), 'net2': _name(cobj.net_id),
                  'hole_ref': href, 'hole_kind': hkind, 'overlap_mm': float(overlap),
                  'hole_loc': ((h1x + h2x) / 2.0, (h1y + h2y) / 2.0),
-                 'required_mm': req, 'required_source': src}
-            if rule is not None:
-                v['rule'] = rule.name
+                 'required_mm': req, 'required_source': f"rule '{rule.name}'", 'rule': rule.name}
             if ckind == 'track':
                 v['layer'] = cobj.layer
                 v['seg_loc'] = (cobj.start_x, cobj.start_y, cobj.end_x, cobj.end_y)
-                if own_part:
-                    v.update({'accepted': 'own-part-hole', 'owner_ref': cobj.owner_ref,
-                              'item2': graphic_item_label(cobj),
-                              'kicad_class': 'hole_clearance',
-                              'kicad_report': _OWN_HOLE_KICAD_REPORT,
-                              'why': "the part's own copper against its own pad's hole: "
-                                     "no pose can create or remove it"})
-                elif own_net:
-                    _ofp = _fps.get(cobj.owner_ref)
-                    v.update({'accepted': 'footprint-own-copper',
-                              'owner': getattr(_ofp, 'reference', '') or cobj.owner_ref,
-                              'item2': graphic_item_label(cobj),
-                              'kicad_class': 'hole_clearance',
-                              'kicad_report': _OWN_HOLE_KICAD_REPORT,
-                              'why': "the part's copper is the net its own pads give it (#995); "
-                                     "KiCad gives it none"})
             elif ckind == 'via':
                 v['via_loc'] = (cobj.x, cobj.y)
             else:
                 v['layer'] = layer
-                v['pad_ref'] = _pad_ref(cobj)
+                v['pad_ref'] = f"{cobj.component_ref}.{cobj.pad_number}"
                 v['pad_loc'] = (cobj.global_x, cobj.global_y)
-            if forced:
-                v.update({'accepted': 'forced-contact', 'pad_ref': _pad_ref(to_pad[0]), 'ring_mm': ring,
-                          'kicad_class': 'hole_clearance',
-                          'why': "the hole stands in the pad and asks more room round itself than the pad is wide: "
-                                 "no copper reaches the pad without it"})
-            # one row per hole and item, a filled graphic's perimeter being
-            # one item, as KiCad reports it (#1952)
-            _csh = shape_of.get(id(cobj)) if ckind == 'track' else None
-            pk = frozenset((id(hobj), id(_csh if _csh is not None else cobj)))
+            pk = frozenset((id(hobj), id(cobj)))
             if pk not in rows_by_pair or overlap > rows_by_pair[pk]['overlap_mm']:
                 rows_by_pair[pk] = v
-    return list(rows_by_pair.values()), unread
+    return list(rows_by_pair.values()), binder.unread
 
 
 class _HoleGateBoard:
@@ -4309,7 +3729,7 @@ def _hole_gate_verdict(board, pcb_data, dr, segments, vias, later=frozenset()) -
     copper = list(getattr(getattr(pcb_data, 'board_info', None), 'copper_layers', None)
                   or dr.copper_layers)
     nets = {getattr(i, 'net_id', 0) for i in list(segments) + list(vias)}
-    rows, _unread = hole_rule_grade(board, dr, copper, 0.0, 0.0, nets, area_board=pcb_data)
+    rows, _unread = hole_rule_grade(board, dr, copper, nets, area_board=pcb_data)
     via_at = {(round(v.x, 6), round(v.y, 6)) for v in vias}
     seg_at = {(round(s.start_x, 6), round(s.start_y, 6), round(s.end_x, 6),
                round(s.end_y, 6), s.layer) for s in segments}
@@ -4603,7 +4023,7 @@ def hole_rule_step_rows(pcb_data, dr, segments=(), vias=()):
     copper = list(getattr(getattr(pcb_data, 'board_info', None), 'copper_layers', None)
                   or dr.copper_layers)
     nets = {s.net_id for s in segs} | {v.net_id for v in vs}
-    rows, _unread = hole_rule_grade(board, dr, copper, 0.0, 0.0, nets, area_board=pcb_data)
+    rows, _unread = hole_rule_grade(board, dr, copper, nets, area_board=pcb_data)
     name_to_id = {n.name: nid for nid, n in pcb_data.nets.items() if n.name}
     out = []
     for r in rows:
@@ -5973,129 +5393,6 @@ def _unverified_rule_pass(pcb_file, pcb_data, board_copper, unmodelled, violatio
     return moved
 
 
-#: #1706: a pad's courtyard term, read as its footprint (`PadEdgeRules` does too)
-_OWN_GAP_COURTYARD = re.compile(r"\b([AB])\s*\.\s*(?:insideCourtyard|intersectsCourtyard)\s*\(",
-                                re.IGNORECASE)
-
-
-def _own_gap_rule_pass(pcb_file, pcb_data, board_copper, unmodelled, census,
-                       routing_layers, clearance_margin):
-    """#1706: which of one footprint's pad pairs closer than their modelled
-    clearance (`footprint_own_pad_census`, not touching) a `.kicad_dru`
-    clearance rule the channels do not model decides, so the LIBRARY PAD
-    GAPS disclosure says what KiCad reports and not more.
-
-    The modelled channels priced each pair (`required_mm`); a rule they do
-    not read was never asked. Here every clearance rule that sets a `min` is
-    walked as KiCad's EvalRules walks them, from the last in file order, the
-    first that binds the pair winning. A courtyard term,
-    `A.insideCourtyard('X')` / `A.intersectsCourtyard('X')`, is read for a
-    pad as `A.memberOfFootprint('X')`, as `PadEdgeRules` reads it
-    (placement keeps courtyards apart, so the pads in X's courtyard are X's
-    own); any other unmodelled term is three-valued (`rule_may_match`).
-
-    Per shared copper layer (KiCad reports a pair once per layer):
-    - an unmodelled rule binds and the gap meets it, or the binding rule is
-      `(severity ignore)`: KiCad reports nothing;
-    - an unmodelled rule binds and the gap falls short: still reported, at
-      the rule's value;
-    - an undecidable rule comes first and one of the values it may leave
-      clears the gap: KiCad MAY not report it.
-    A modelled binding rule, or none, leaves the pair as priced. A pad
-    clearance override returns before any rule in KiCad, so such a pair is
-    left alone too.
-
-    Returns ``{(ref, index_a, index_b): {'state': 'cleared' | 'maybe' |
-    'priced', 'rule', 'required_mm', 'severity'}}`` for the pairs it changes;
-    {} when the board has no such rule (nothing to ask)."""
-    if not census or not pcb_file \
-            or not os.path.isfile(os.path.splitext(pcb_file)[0] + '.kicad_dru'):
-        return {}
-    from design_rules import DesignRules, parse_condition_maybe, rule_may_match
-    dr = DesignRules.from_project(pcb_data, pcb_file, copper_layers=board_copper)
-    names = {n for n, _mm, _c in unmodelled or ()}
-    walk = []
-    for r in dr.rules:
-        spec = r.constraints.get('clearance') or {}
-        if spec.get('min') is None:
-            continue
-        # measured on kicad-cli 10.0.6: an ignore rule binding the pair hides
-        # it; `(severity exclusion)` hides nothing
-        quiet = r.severity == 'ignore'
-        if (r.unsupported and not quiet
-                and not str(r.unsupported).startswith('condition')):
-            # a value or a layer clause the resolver does not read: it may
-            # bind anything, at a value it states
-            walk.append((r, ('unknown',), float(spec['min']), r.name in names, False))
-            continue
-        src = r.condition_src
-        if src is not None:
-            src = _OWN_GAP_COURTYARD.sub(r'\1.memberOfFootprint(', src)
-        walk.append((r, parse_condition_maybe(src), float(spec['min']),
-                     r.name in names or quiet, quiet))
-    if not any(dec for _r, _a, _v, dec, _q in walk):
-        return {}
-    ctx = ('clearance', dr._net_name_set())
-    fps = getattr(pcb_data, 'footprints', None) or {}
-    out = {}
-    for row in census:
-        if row.get('contact'):
-            continue
-        fp = fps.get(row['ref'])
-        if fp is None:
-            continue
-        pa, pb = fp.pads[row['index_a']], fp.pads[row['index_b']]
-        if (getattr(pa, 'local_clearance', 0) or 0) > 0 \
-                or (getattr(pb, 'local_clearance', 0) or 0) > 0:
-            continue
-        gap = row['required_mm'] - row['overlap_mm']
-        shared = [l for l in _expand_cu(pa.layers, routing_layers)
-                  if l.endswith('.Cu') and l in _expand_cu(pb.layers, routing_layers)]
-        states = []
-        for layer in shared or [row.get('layer') or None]:
-            a, b = dr.item_for_pad(pa, layer), dr.item_for_pad(pb, layer)
-            outcomes = []          # (reported?, rule, value, severity) KiCad may land on
-            decided = None
-            for r, ast, value, unmodelled_rule, quiet in reversed(walk):
-                m = rule_may_match(r, ast, a, b, layer, dr.copper_layers, ctx)
-                if m is False:
-                    continue
-                # reported as the census grades: past the run's tolerance
-                o = (not quiet and value - gap > _grade_tol(value, clearance_margin),
-                     r.name, value, r.severity) if unmodelled_rule else None
-                if m is None:
-                    outcomes.append(o)
-                    continue
-                decided = o
-                break
-            # None stands for "as priced": a modelled rule, or no rule
-            outcomes.append(decided)
-            if all(o is None for o in outcomes):
-                states.append(('priced', None))
-            elif all(o is not None and not o[0] for o in outcomes):
-                states.append(('cleared', next(o for o in outcomes)))
-            elif any(o is not None and not o[0] for o in outcomes):
-                states.append(('maybe', next(o for o in outcomes
-                                             if o is not None and not o[0])))
-            elif decided is not None:
-                states.append(('priced', decided))
-            else:
-                states.append(('priced', None))
-        kinds = {s for s, _o in states}
-        if kinds == {'cleared'}:
-            state, o = 'cleared', states[0][1]
-        elif 'maybe' in kinds or 'cleared' in kinds:
-            state, o = 'maybe', next(o for s, o in states if s in ('maybe', 'cleared'))
-        else:
-            o = next((o for _s, o in states if o is not None), None)
-            if o is None:
-                continue
-            state = 'priced'
-        out[(row['ref'], row['index_a'], row['index_b'])] = {
-            'state': state, 'rule': o[1], 'required_mm': o[2], 'severity': o[3]}
-    return out
-
-
 #: a `disallow` via token -> the Via.via_type values it forbids (None = any)
 
 
@@ -6213,8 +5510,7 @@ def _disallow_rule_pass(pcb_file, pcb_data, routing_layers, matching_net_ids,
                     'via_loc': (it.x, it.y)})
             row.update(net1=_net(it.net_id), area=ko['name'])
             _flag(it, by_name[ko['rule']], row)
-    rows = [row for _r, row in found.values()]
-    violations.extend(rows)
+    rows = [v for v in violations if v['type'] == 'items-not-allowed']
     summary = {'rules': len(rules), 'not_allowed': len(rows),
                'not_graded': {k: {'kind': 'disallow', 'reason': why}
                               for k, why in sorted(not_graded.items())}}
@@ -7452,8 +6748,8 @@ def _keepout_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
                  violations, accepted, tol, quiet)
     _finger_band_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
                       violations, accepted, tol, quiet)
-    rows = keepout_census(pcb_data, routing_layers, tol=tol,
-                          net_ids=matching_net_ids)
+    rows = [v for v in violations if v['type'] == 'keepout']
+    violations[:] = [v for v in violations if v['type'] != 'keepout']
     inherited = set()
     if rows and baseline_pd is not None:
         inherited = {_keepout_key(r) for r in keepout_census(
@@ -7822,42 +7118,6 @@ def make_off_board_test(board_info, tolerance: float = OFF_BOARD_TOLERANCE):
     return None
 
 
-def check_segment_board_edge_poly(seg: Segment, rings, outer, cutouts,
-                                   clearance: float,
-                                   clearance_margin: float = 0.05
-                                   ) -> Tuple[bool, float, str]:
-    """Board-edge clearance for a track measured against the real Edge.Cuts."""
-    required = clearance + seg.width / 2
-    tolerance = _grade_tol(clearance, clearance_margin)
-    # A track endpoint off-board / inside a cutout is a definite violation.
-    for x, y in [(seg.start_x, seg.start_y), (seg.end_x, seg.end_y)]:
-        if not _point_on_board(x, y, outer, cutouts):
-            dist = _point_to_rings_distance(x, y, rings)
-            return True, required + dist, "off-board"
-    dist = _segment_to_rings_distance(seg.start_x, seg.start_y, seg.end_x, seg.end_y, rings)
-    overlap = required - dist
-    if overlap > tolerance:
-        return True, overlap, "edge"
-    return False, 0.0, ""
-
-
-def check_via_board_edge_poly(via: Via, rings, outer, cutouts,
-                              clearance: float,
-                              clearance_margin: float = 0.05
-                              ) -> Tuple[bool, float, str]:
-    """Board-edge clearance for a via measured against the real Edge.Cuts."""
-    required = clearance + via.size / 2
-    tolerance = _grade_tol(clearance, clearance_margin)
-    if not _point_on_board(via.x, via.y, outer, cutouts):
-        dist = _point_to_rings_distance(via.x, via.y, rings)
-        return True, required + dist, "off-board"
-    dist = _point_to_rings_distance(via.x, via.y, rings)
-    overlap = required - dist
-    if overlap > tolerance:
-        return True, overlap, "edge"
-    return False, 0.0, ""
-
-
 def check_pad_board_edge(pad: Pad, rings, outer, cutouts,
                          clearance: float, board_bounds,
                          clearance_margin: float = 0.05
@@ -7906,52 +7166,6 @@ def check_pad_board_edge(pad: Pad, rings, outer, cutouts,
 #: reading "0.0889mm < min 0.0889mm (short 0.0000mm)"), which is not a
 #: shortfall KiCad -- or a fab -- can see.
 SIZE_EPS_MM = 1e-6
-
-
-def check_track_width(seg: Segment, min_track_width: float,
-                      size_margin: float = 0.0) -> Tuple[bool, float]:
-    """Check if a segment is thinner than the minimum manufacturable track width.
-
-    Args:
-        seg: Segment to check
-        min_track_width: Minimum allowed track width in mm
-        size_margin: Absolute tolerance in mm; widths within this of the floor
-            pass (never less than SIZE_EPS_MM, KiCad's one-nanometre unit)
-
-    Returns:
-        (is_too_thin, shortfall_mm)
-    """
-    shortfall = min_track_width - seg.width
-    if shortfall > max(size_margin, SIZE_EPS_MM):
-        return True, shortfall
-    return False, 0.0
-
-
-def check_via_size(via: Via, min_via_diameter: float, min_via_drill: float,
-                   size_margin: float = 0.0) -> Tuple[bool, bool, float, float]:
-    """Check if a via's outer diameter or drill is below the fab floor.
-
-    Returns:
-        (diameter_too_small, drill_too_small, dia_shortfall_mm, drill_shortfall_mm)
-    """
-    dia_short = min_via_diameter - via.size
-    drill_short = min_via_drill - via.drill
-    dia_bad = dia_short > max(size_margin, SIZE_EPS_MM)
-    drill_bad = drill_short > max(size_margin, SIZE_EPS_MM)
-    return dia_bad, drill_bad, dia_short, drill_short
-
-
-def check_via_annular(via: Via, min_ring: float,
-                      size_margin: float = 0.0) -> Tuple[bool, float]:
-    """Check a via's annular ring, (size - drill) / 2, against ``min_ring``
-    (#1433). A drill at or above the pad's size has no ring at all.
-
-    Returns (ring_too_small, shortfall_mm).
-    """
-    if not via.size or not via.drill:
-        return False, 0.0
-    short = min_ring - (via.size - via.drill) / 2.0
-    return short > max(size_margin, SIZE_EPS_MM), short
 
 
 def write_debug_lines(pcb_file: str, violations: List[dict], clearance: float, layer: str = "User.7"):
@@ -8065,9 +7279,8 @@ KICAD_SEVERITY_KEY = {
     'skew-out-of-range': 'skew_out_of_range',
     'diff-pair-uncoupled': 'diff_pair_uncoupled_length_too_long',
 }
-#: the clearance family: a contact between two real nets is a short
-_CLEARANCE_FAMILY = frozenset(t for t, k in KICAD_SEVERITY_KEY.items()
-                              if k == 'clearance')
+
+
 #: older KiCad spells the project key of the drill-pair check differently
 _SEVERITY_KEY_ALIASES = {'hole_to_hole': ('hole_to_hole', 'hole_near_hole')}
 
@@ -8128,9 +7341,7 @@ def effective_severity(key: Optional[str], rule_severity: Optional[str],
     return proj if proj in ('error', 'warning') else 'error'
 
 
-def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides,
-                   chan, pair_base, layer_map, pad_copper, board_copper,
-                   size_rules, graded_floors=None, courtyards=None):
+def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides, graded_floors):
     """Split `violations` by the severity KiCad gives each one (#1626):
     (counted, demoted to a warning, dropped as ignored). Each demoted or
     dropped row is stamped `kicad_severity` and `severity_source` (the rule,
@@ -8140,234 +7351,31 @@ def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides,
     floor: a spacing row whose gap is below the fab floor for its kind
     (copper clearance, hole to hole, copper to edge -- touching copper among
     them) keeps counting whatever the severity, and so does a size row below
-    the fab floor's size. `graded_floors` is
+    the fab floor's size, or one that only the floor makes. `graded_floors` is
     {type: the floor the row was graded at} for rows carrying no
     `required_mm`.
 
-    The rule a row answers to is the one its value came from: a rule pass's
-    own row names it; a track-rule row names its track rule; a clearance row
-    is asked again of the same resolver that graded it
-    (`PairRuleChannels.pair`: the class/type-scoped rule, the layer rule
-    standing after it, the coupled-pair rule) unless a pad override set it,
-    which no rule outranks; a size row is asked of the board's size rules,
-    and graded at KiCad's severity only where KiCad itself reports it (a row
-    only the fab floor makes is this tool's own grade and keeps counting,
-    as does one below the fab floor whatever KiCad reports)."""
-    project = project_rule_severities(pcb_file)
-    if overrides:
-        project = dict(project, **{str(k): str(v) for k, v in overrides.items()})
-    rules = []
-    layer_orders = {}
-    dru = os.path.splitext(pcb_file)[0] + '.kicad_dru' if pcb_file else ''
-    if dru and os.path.isfile(dru):
-        try:
-            from design_rules import parse_dru
-            from kicad_dru import _parse_dru_full
-            text = open(dru, encoding='utf-8').read()
-            rules = parse_dru(text)[0]
-            layer_orders = _parse_dru_full(text, board_copper)[4]
-        except Exception:                                        # noqa: BLE001
-            rules, layer_orders = [], {}
-    rule_sev = {r.name: r.severity for r in rules if r.severity}
-    if size_rules is not None and size_rules.profiles_graded:
-        # #1936: copper off its tuning profile is reported at the severity the
-        # project gives that, not at the one of a track's width
-        from design_rules import TUNING_PROFILE_SEVERITY
-        rule_sev.update({f"tuning profile '{n}'": project.get(TUNING_PROFILE_SEVERITY)
-                         for n in size_rules.tuning_profiles})
-    order_sev = {r.order: (r.name, r.severity) for r in rules if r.severity}
-    relaxed = {k for k, s in project.items() if s in ('warning', 'ignore')}
-    if not rule_sev and not relaxed:
-        return violations, [], []
-    by_name = {}
-    for nid, n in pcb_data.nets.items():
-        if n.name and n.name not in by_name:
-            by_name[n.name] = nid
-    pads = {}
-
-    def _pad(ref):
-        if not pads:
-            for fp in pcb_data.footprints.values():
-                for p in fp.pads:
-                    pads.setdefault(f"{p.component_ref}.{p.pad_number}", p)
-        return pads.get(ref)
-
-    def _nid(name):
-        if name in by_name:
-            return by_name[name]
-        if isinstance(name, str) and name.startswith('net_'):
-            try:
-                return int(name[4:])
-            except ValueError:
-                return None
-        return None
-
-    def _clearance_rule(v):
-        t = v['type']
-        if t == 'segment-segment-track-rule':
-            return v.get('track_rule')
-        if v.get('courtyard_rule'):
-            return v['courtyard_rule']      # #1832: priced by position
-        na, nb = _nid(v.get('net1')), _nid(v.get('net2'))
-        if na is None or nb is None or chan is None:
-            return None
-        layer = v.get('layer')
-        pa = _pad(v.get('pad_ref')) if t.startswith('pad-') else None
-        pb = _pad(v.get('pad_ref2')) if t == 'pad-pad' else None
-        if any((getattr(p, 'local_clearance', 0.0) or 0.0) > 0.0
-               for p in (pa, pb) if p is not None):
-            return None                          # an override: no rule binds
-        kinds = {'segment-segment': ('track', 'track'),
-                 'via-segment': ('via', 'track'), 'via-via': ('via', 'via'),
-                 'pad-segment': ('pad', 'track'), 'pad-via': ('pad', 'via'),
-                 'pad-pad': ('pad', 'pad')}.get(t)
-        if kinds is None:
-            return None
-
-        def _side(kind, pad):
-            if kind == 'pad':
-                return ('pad', (getattr(pad, 'pad_type', None) or 'smd')
-                        if pad is not None else 'smd',
-                        pad_copper(pad) if pad is not None else board_copper)
-            if kind == 'track':
-                return ('track', None, (layer,) if layer else board_copper)
-            return ('via', None, board_copper)
-        ta, pta, la = _side(kinds[0], pa)
-        tb, ptb, lb = _side(kinds[1], pb)
-        _eff, src = chan.pair(pair_base(na, nb), layer_map, na, ta, pta, la,
-                              nb, tb, ptb, lb, layer=layer)
-        if not src:
-            return None
-        if src.startswith("rule '") and src.endswith("'"):
-            return src[len("rule '"):-1]
-        if src == 'layer rule':
-            cand = ([layer] if layer else
-                    [l for l in (set(la) & set(lb)) if l in layer_orders])
-            got = {order_sev.get(layer_orders.get(l)) for l in cand}
-            got.discard(None)
-            if len(got) == 1:
-                return next(iter(got))[0]
-        return None
-
-    # #1733: KiCad's binding clearance rule may be a `(severity ignore)` one,
-    # which decides the pair and reports nothing (kicad-cli 10.0.6: alone, and
-    # over an earlier error rule; an error rule after it wins back). No
-    # clearance channel reads such a rule, so it is asked here, of the
-    # resolver, three-valued: only a certain binding silences a row.
-    _ign = {}
-    if any(r.severity == 'ignore' and (r.constraints.get('clearance') or {}).get('min')
-           is not None for r in rules):
-        _ign['walk'] = None
-
-    def _ignore_rule(v):
-        if not _ign:
-            return None
-        kinds = _CLEARANCE_PAIR_TYPES.get(v['type'])
-        if kinds is None:
-            return None
-        from design_rules import DesignRules, parse_condition_maybe, rule_may_match
-        if _ign['walk'] is None:
-            dr = size_rules
-            if dr is None:
-                try:
-                    dr = DesignRules.from_project(pcb_data, pcb_file,
-                                                  copper_layers=list(board_copper))
-                except Exception:                                # noqa: BLE001
-                    _ign.clear()
-                    return None
-            walk = []
-            for r in dr.rules:
-                if (r.constraints.get('clearance') or {}).get('min') is None:
-                    continue
-                known = not r.unsupported or str(r.unsupported).startswith(
-                    ('condition', 'severity'))
-                walk.append((r, parse_condition_maybe(r.condition_src) if known
-                             else ('unknown',)))
-            _ign['dr'], _ign['walk'] = dr, walk
-            _ign['ctx'] = ('clearance', dr._net_name_set())
-        dr = _ign['dr']
-        na, nb = _nid(v.get('net1')), _nid(v.get('net2'))
-        if na is None or nb is None:
-            return None
-        layer = v.get('layer')
-        pa = _pad(v.get('pad_ref')) if kinds[0] == 'pad' else None
-        pb = _pad(v.get('pad_ref2')) if kinds[1] == 'pad' else None
-        if any((getattr(p, 'local_clearance', 0.0) or 0.0) > 0.0
-               for p in (pa, pb) if p is not None):
-            return None                          # an override: no rule binds
-        if (kinds[0] == 'pad' and pa is None) or (kinds[1] == 'pad' and pb is None):
-            return None
-        a = dr.item_for_pad(pa, layer) if pa is not None else dr.item_for_net(na, kinds[0], layer)
-        b = dr.item_for_pad(pb, layer) if pb is not None else dr.item_for_net(nb, kinds[1], layer)
-        for r, ast in reversed(_ign['walk']):
-            m = rule_may_match(r, ast, a, b, layer, dr.copper_layers, _ign['ctx'])
-            if m is None:
-                return None
-            if m:
-                return r.name if r.severity == 'ignore' else None
-        return None
-
-    _size_kinds = {'track-width': ('track_width', 'track', 'width'),
-                   'via-size': ('via_diameter', 'via', 'size'),
-                   'via-drill-size': ('hole_size', 'via', 'drill'),
-                   'via-annular': ('annular_width', 'via', 'ring')}
-    vias_at = {}
-
-    def _size_rule(v):
-        """(KiCad reports this row, the rule that set its minimum, or the last
-        that binds it for a track above a maximum)."""
-        kind, typ, field = _size_kinds[v['type']]
-        if size_rules is None:
-            return False, None
-        nid = _nid(v.get('net1')) or 0
-        layer = v.get('layer') if typ == 'track' else None
-        item = size_rules.item_for_net(nid, typ, layer)
-        if typ == 'via' and v.get('via_loc') and (
-                courtyards is not None or v.get('via_type')):
-            # #1805: a courtyard rule binds by where the via stands; #1844: a
-            # micro via resolves at its own minimums
-            if not vias_at:
-                vias_at.update(((round(w.x, 6), round(w.y, 6)), w) for w in pcb_data.vias)
-            w = vias_at.get((round(v['via_loc'][0], 6), round(v['via_loc'][1], 6)))
-            if w is not None:
-                item = size_rules.via_item(w, courtyards)
-        elif courtyards is not None:
-            # #1832: a courtyard rule binds by where the track stands
-            if typ == 'track' and v.get('seg_loc') and isinstance(v.get('width'), (int, float)):
-                from dataclasses import replace as _dc_replace
-                item = _dc_replace(item, courtyards=courtyards.of_capsule(
-                    *v['seg_loc'], v['width'] / 2.0))
-        c = size_rules.resolve(kind, item, None, layer)
-        val = v.get(field)
-        if 'max_width' in v:
-            rule = c.source[6:-1] if c.source.startswith('rule "') else c.source
-            return c.max is not None and val > c.max + 1e-9, rule
-        if c.kicad_min is None or not isinstance(val, (int, float)):
-            return False, None
-        return val < c.kicad_min - 1e-9, c.min_rule
-
+    The rule a row answers to is the one that asked for what it falls short
+    of, as the compiled check says it (`_by`: what asked, its name, the
+    rule's own severity); the row of a rule pass names its own."""
     from fab_tiers import physical_fab_floor
-    _fab = physical_fab_floor(len(board_copper) or 2, thickness=None)
-    _fab_gap = {'clearance': _fab.get('clearance'),
-                'shorting_items': _fab.get('clearance'),
-                'tracks_crossing': _fab.get('clearance'),
-                'hole_to_hole': _fab.get('hole_to_hole'),
-                'copper_edge_clearance': _fab.get('board_edge')}
-    floors = dict(graded_floors or {})
-    # the size floors check_drc grades with (#1433: the ring the fab's
-    # smallest via implies)
-    _fab_size = {'track-width': _fab.get('track_width') or 0.0,
-                 'via-size': _fab.get('via_diameter') or 0.0,
-                 # #502: held to the board thickness's aspect-ratio floor
-                 'via-drill-size': physical_fab_floor(
-                     len(board_copper) or 2, thickness=getattr(getattr(
-                         pcb_data, 'board_info', None), 'board_thickness', None)
-                 ).get('via_drill') or 0.0,
-                 'via-annular': max(0.0, ((_fab.get('via_diameter') or 0.0)
-                                          - (_fab.get('via_drill') or 0.0)) / 2.0)}
+    project = dict(project_rule_severities(pcb_file), **{str(k): str(v) for k, v in (overrides or {}).items()})
+    layers = len(getattr(pcb_data.board_info, 'copper_layers', None) or ()) or 2
+    fab = physical_fab_floor(layers, thickness=None)
+    fab_gap = {'clearance': fab.get('clearance'),
+               'shorting_items': fab.get('clearance'),
+               'tracks_crossing': fab.get('clearance'),
+               'hole_to_hole': fab.get('hole_to_hole'),
+               'copper_edge_clearance': fab.get('board_edge')}
+    # the size floors check_drc grades with (#1433: the ring the fab's smallest via implies; #502: a drill by the board's thickness)
+    drill = physical_fab_floor(layers, thickness=getattr(pcb_data.board_info, 'board_thickness', None)).get('via_drill')
+    fab_size = {'track-width': ('width', fab.get('track_width') or 0.0),
+                'via-size': ('size', fab.get('via_diameter') or 0.0),
+                'via-drill-size': ('drill', drill or 0.0),
+                'via-annular': ('ring', max(0.0, ((fab.get('via_diameter') or 0.0) - (fab.get('via_drill') or 0.0)) / 2.0))}
 
-    def _below_fab(v, key):
-        f = _fab_gap.get(key)
+    def below_fab(v, key):
+        f = fab_gap.get(key)
         if f is None:
             return False
         if v['type'] in CONTACT_TYPES:
@@ -8377,42 +7385,27 @@ def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides,
         ov = v.get('overlap_mm')
         req = v.get('required_mm')
         if not isinstance(req, (int, float)):
-            req = floors.get(v['type'], clearance)
+            req = graded_floors.get(v['type'], clearance)
         if not isinstance(ov, (int, float)) or not isinstance(req, (int, float)):
             return False
         return req - ov < f - 1e-9
 
     kept, demoted, ignored = [], [], []
     for v in violations:
+        what, rule, rsev = v.pop('_by', None) or ('rule', v.get('rule'), v.get('severity'))
         key = severity_key(v, clearance)
-        if key is None or _below_fab(v, key):
+        if key is None or below_fab(v, key):
             kept.append(v)
             continue
-        rule = v.get('rule') if v.get('severity') is not None else None
-        rsev = v.get('severity')
-        if v['type'] in _size_kinds:
-            reports, rule = _size_rule(v)
-            _val = v.get(_size_kinds[v['type']][2])
-            # #1844: the fab floor's via sizes do not bind a laser-drilled
-            # micro via (one joining two adjacent layers)
-            _fab_binds = not (v.get('laser_drilled')
-                              and v['type'] in ('via-size', 'via-drill-size'))
-            if not reports or (_fab_binds and isinstance(_val, (int, float))
-                               and _val < _fab_size[v['type']] - 1e-9):
+        if v['type'] in fab_size:
+            field, least = fab_size[v['type']]
+            # (#1844: the fab floor's via sizes do not bind a laser-drilled micro via)
+            binds = not (v.get('laser_drilled') and v['type'] in ('via-size', 'via-drill-size'))
+            if what == 'floor' or binds and v[field] < least - 1e-9:
                 kept.append(v)                   # the fab floor's, not KiCad's
                 continue
-            rsev = rule_sev.get(rule)
-        elif key in ('clearance', 'shorting_items') and rule_sev \
-                and v['type'] in _CLEARANCE_FAMILY:
-            # #1733: an ignore rule binding the pair decides it, though no
-            # channel above prices it (they read no ignore rule)
-            rule = _ignore_rule(v)
-            if rule is None:
-                rule = _clearance_rule(v) if key == 'clearance' else None
-            rsev = rule_sev.get(rule)
-        elif rsev is None and v.get('rule'):
-            rsev = rule_sev.get(v['rule'])
-            rule = v['rule']
+        if not rule or key == 'shorting_items' and rsev != 'ignore':
+            rsev = None                          # (a short takes no rule's word but that it is to be ignored)
         sev = effective_severity(key, rsev, project)
         if sev == 'error':
             kept.append(v)
@@ -8429,7 +7422,6 @@ def _severity_pass(pcb_file, pcb_data, violations, clearance, overrides,
             ignored.append(row)
     return kept, demoted, ignored
 
-
 def edge_clearance_severity(pcb_file: str) -> Optional[str]:
     """Return the board's ``copper_edge_clearance`` DRC severity from the sibling
     .kicad_pro ('error' / 'warning' / 'ignore'), or None when unset / no project.
@@ -8443,31 +7435,6 @@ def edge_clearance_severity(pcb_file: str) -> Optional[str]:
     board-edge check to match, instead of manufacturing phantom SEGMENT-BOARD-EDGE
     items the board's own DRC deliberately suppresses (#427)."""
     return rule_severity(pcb_file, 'copper_edge_clearance')
-
-
-def _np_capsule_to_tracks(h1x, h1y, h2x, h2y,
-                          sx1, sy1, sx2, sy2, dx, dy, safe_len2):
-    """Vectorized min distance from a drill CAPSULE's axis ((h1),(h2)) to every
-    track segment (arrays as built by the NPTH-slot edge check, #448); 0 for
-    proper crossings (orientation sign test). Round drills pass a zero-length
-    axis."""
-    def _pts(hx, hy):
-        t = np.clip(((hx - sx1) * dx + (hy - sy1) * dy) / safe_len2, 0.0, 1.0)
-        return np.sqrt((hx - (sx1 + t * dx)) ** 2 + (hy - (sy1 + t * dy)) ** 2)
-    dist = np.minimum(_pts(h1x, h1y), _pts(h2x, h2y))
-    hdx, hdy = h2x - h1x, h2y - h1y
-    hlen2 = hdx * hdx + hdy * hdy
-    if hlen2 > 1e-12:
-        for px, py in ((sx1, sy1), (sx2, sy2)):
-            t2 = np.clip(((px - h1x) * hdx + (py - h1y) * hdy) / hlen2, 0.0, 1.0)
-            dist = np.minimum(dist, np.sqrt((px - (h1x + t2 * hdx)) ** 2 +
-                                            (py - (h1y + t2 * hdy)) ** 2))
-        d1 = dx * (h1y - sy1) - dy * (h1x - sx1)
-        d2 = dx * (h2y - sy1) - dy * (h2x - sx1)
-        d3 = hdx * (sy1 - h1y) - hdy * (sx1 - h1x)
-        d4 = hdx * (sy2 - h1y) - hdy * (sx2 - h1x)
-        dist = np.where((d1 * d2 < 0) & (d3 * d4 < 0), 0.0, dist)
-    return dist
 
 
 def _violation_xy(v: dict) -> Optional[Tuple[float, float]]:
@@ -8704,6 +7671,144 @@ def fanout_drc_grazes(out_path, clearance, input_copper, net_classes=False,
     return out
 
 
+def _say_rules(pcb_file, pcb_data, board_copper, unread, note, quiet):
+    """Say which of the rules in the board's .kicad_dru the clearance and hole rows were graded by, and name as NOT GRADED those the compiled
+    check does not read (UNREAD, by name) and those of a kind check_drc has no grade for. NOTE: takes each of them for the --json document.
+    Returns (the board's rules as `design_rules` reads them, None without a rules file; the clearance rules not read: [(name, mm, condition)])."""
+    from kicad_dru import read_board_layer_clearances, read_board_track_clearances, read_board_ungraded_kind_rules, UNGRADED_KINDS
+    say = (lambda *a: None) if quiet else print
+    by_layer, notes = read_board_layer_clearances(pcb_file, board_copper)
+    for n in notes:
+        say(f"  .kicad_dru: {n}")
+    if by_layer:
+        say("Per-layer clearance rules (.kicad_dru, #498): " + ", ".join(f"{l}:{v:g}" for l, v in sorted(by_layer.items())))
+    tracks, notes = read_board_track_clearances(pcb_file)
+    if tracks:
+        for n in notes:
+            say(f"  .kicad_dru: {n}")
+        say("Track-to-track clearance rules (.kicad_dru): "
+            + ", ".join(f"'{r.cls}':{r.clearance_mm:g}"
+                        f"{'(other-only)' if r.other_only else ''}"
+                        f"{'(partner exempt)' if r.except_coupled else ''}"
+                        f"{f'({r.layer_clause})' if r.layer_clause else ''}"
+                        for r in tracks))
+    chan, errors = PairRuleChannels.for_board(pcb_data, pcb_file, board_copper)
+    coupled, scoped = chan.coupled_dr, chan.scoped
+    if 'coupled' in errors:
+        say(f"  .kicad_dru: coupled-pair rules not read ({errors['coupled']})")
+    if coupled is not None and coupled.has_coupled_rules():
+        say("Coupled-pair clearance rules (.kicad_dru, #1293): "
+            + ", ".join(sorted(r.name for r in coupled.rules if r.coupled and not r.unsupported)))
+    if coupled is not None and coupled.has_pair_gap_classes():
+        say("Net-class diff-pair gaps below the class clearance "
+            "grade a pair's P against its N at the gap (KiCad's "
+            "\"(diff pair)\" rule, #1542)")
+    if 'scoped' in errors:
+        say(f"  .kicad_dru: class/type-scoped clearance rules not read ({errors['scoped']})")
+    mm = lambda r, kind='clearance': f"'{r.name}':{((r.constraints.get(kind) or {}).get('min') or 0):g}"      # noqa: E731
+    if scoped is not None:
+        say("Class/type-scoped clearance rules (.kicad_dru, #1491): " + ", ".join(map(mm, scoped.rules)))
+    if not pcb_file:
+        return None, []
+    # #1690: KiCad says nothing of a rule file it refuses, so this does
+    from design_rules import DesignRules, kicad_refusal_lines, part_scoped_clearance_rule, read_board_kicad_refusals
+    for ln in kicad_refusal_lines(read_board_kicad_refusals(pcb_file)):
+        say(f"  {ln}")
+    dr = None
+    if os.path.isfile(os.path.splitext(pcb_file)[0] + '.kicad_dru'):
+        try:
+            dr = DesignRules.from_project(pcb_data, pcb_file, copper_layers=board_copper)
+        except Exception as e:                                     # noqa: BLE001
+            say(f"  .kicad_dru: not read by check_drc ({e})")
+    rules = dr.rules if dr is not None else ()
+    priced = [r for r in rules if (r.constraints.get('clearance') or {}).get('min') is not None]
+    for what, its in (("Courtyard-scoped clearance rules (.kicad_dru, #1832), graded by where each track, via and pad stands: ",
+                       [r for r in priced if r.courtyard_condition is not None]),
+                      ("Area-scoped clearance rules (.kicad_dru, #1843), graded by where each track, via and pad stands: ",
+                       [r for r in priced if r.area_scoped_condition is not None]),
+                      ("Part-scoped clearance rules (.kicad_dru, #2071), graded pair by pair on the named parts' pads: ",
+                       [r for r in rules if part_scoped_clearance_rule(r)])):
+        if its:
+            say(what + ", ".join(map(mm, its)))
+    # #1490: a rule that is not read is NAMED: the copper it binds is graded without it, and KiCad enforces it. board_score lists it
+    # ungraded and check_complete reads INCOMPLETE rather than DONE
+    unread_clearance = [(r.name, r.constraints['clearance']['min'], r.condition_src) for r in priced if r.name in unread and r.severity not in ('warning', 'ignore')]
+    for name, least, condition in unread_clearance:
+        note('clearance', name,
+             'its scope is not modelled here: the copper it binds is graded '
+             'at the class or layer value', clearance_mm=least, condition=condition)
+        say(f"  NOT GRADED (clearance): rule '{name}' (clearance {least:g}mm"
+            + (f", condition {condition!r}" if condition else '')
+            + "): its scope is not modelled here -- the copper it binds is "
+              "graded at the class or layer value; KiCad still enforces it")
+    holes = [r for r in rules if 'hole_clearance' in r.constraints]
+    by_area = [r for r in holes if r.area_scoped_condition is not None]
+    graded = [r for r in holes if r.unsupported is None]
+    if graded:
+        say("Hole-clearance rules (.kicad_dru), graded hole to copper: " + ", ".join(mm(r, 'hole_clearance') for r in graded))
+    if by_area:
+        say("Area-scoped hole-clearance rules (.kicad_dru), graded by where each "
+            "hole and copper item stands: " + ", ".join(mm(r, 'hole_clearance') for r in by_area))
+    for kind, what in (('hole_clearance', 'the copper and holes it binds are not graded here'),
+                       ('hole_to_hole', "the drills it binds are graded at the board's own spacing")):
+        for r in rules:
+            if kind in r.constraints and r.name in unread and r.severity not in ('warning', 'ignore'):
+                note(kind, r.name, r.unsupported or 'its condition is not read here')
+                say(f"  NOT GRADED ({kind}): rule '{r.name}' ({r.unsupported or 'its condition is not read here'})"
+                    f" -- {what}; KiCad still enforces it")
+    # the kinds no pass grades
+    for name, kind in read_board_ungraded_kind_rules(pcb_file, UNGRADED_KINDS):
+        note(kind, name, 'check_drc has no grade for this constraint: '
+                         'the items it binds are not graded here')
+        say(f"  NOT GRADED ({kind}): rule '{name}' (check_drc has no "
+            f"grade for this constraint) -- the items it binds are "
+            f"not graded here; KiCad still enforces it")
+    return dr, unread_clearance
+
+
+def _say_sizes(pcb_file, pcb_data, sizes, unread, note, quiet):
+    """Say what tracks, vias and their holes are held to -- SIZES, (track width, via diameter, via drill), each None for the fab's own floor -- and
+    name as NOT GRADED the size rules of the board's .kicad_dru that the compiled check does not read (UNREAD, by name)."""
+    from design_rules import DesignRules, SIZE_KINDS
+    from fab_tiers import aspect_inert_warning
+    import drc_rows
+    say = (lambda *a: None) if quiet else print
+    copper_layers = getattr(pcb_data.board_info, 'copper_layers', None) or []
+    floors, aspect = drc_rows.size_floors(pcb_data, sizes)
+    thick = getattr(pcb_data.board_info, 'board_thickness', None)
+    try:
+        rules = DesignRules.from_project(pcb_data, pcb_file, copper_layers=copper_layers)
+    except Exception as e:                                         # noqa: BLE001
+        say(f"  (design-rule size floors unavailable: {e})")
+        rules = None
+    micro = [v for v in pcb_data.vias if getattr(v, 'via_type', None) == 'micro']
+    own = rules is not None and (rules.board_min or rules.rules or rules.class_profiles or micro)
+    say(f"Size floors ({len(copper_layers) or 2}-layer fab): track >= {floors['track']}mm, "
+        f"via dia >= {floors['via']}mm, via drill >= {floors['through']}mm"
+        + ("; per-net board/rule minimums applied (#530)" if own else "")
+        + (f"; through-via drill held to {aspect:g}:1 on this {thick:g} mm "
+           f"board (#502)" if aspect else ""))
+    if own and micro:
+        mechanical = len(micro) - sum(1 for v in micro if rules.via_laser_drilled(v))
+        say("  micro vias: graded at the board's micro via minimums "
+            "(Board Setup drill, net class diameter, .kicad_dru rules), "
+            "not the fab floor's mechanical via sizes"
+            + (f"; {mechanical} typed micro but spanning more than two "
+               f"adjacent layers keep the fab floor (a mechanical drill)"
+               if mechanical else ""))
+    if aspect_inert_warning(thick):
+        say(f"WARNING: {aspect_inert_warning(thick)}")
+    for r in rules.rules if rules is not None else ():
+        kinds = sorted(k for k in r.constraints if k in SIZE_KINDS)
+        if kinds and r.name in unread:
+            why = r.unsupported or 'its condition is not read here'
+            note('size', r.name, why, constraints=kinds)
+            say(f"  NOT GRADED (size): rule '{r.name}' "
+                f"({', '.join(kinds)}): {why} -- "
+                f"the copper it binds is not graded here; "
+                f"KiCad still enforces it")
+
+
 def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[str]] = None,
             debug_output: bool = False, quiet: bool = False,
             hole_to_hole_clearance: float = defaults.HOLE_TO_HOLE_CLEARANCE, board_edge_clearance: float = 0.0,
@@ -8795,6 +7900,9 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             and ``nets_selected`` (how many nets the patterns select). The
             CLI exits 2 on either a no-net pattern or 0 nets selected; the
             return value does not change. None (default) keeps nothing.
+        pcb_data: PCB_FILE as the caller has it parsed, with the tracks and
+            vias to grade: all else is read from the file, which has to be
+            there. None (default) = what the file holds.
         via_in_paste: False skips the via-in-paste pass (#962) and the
             mask-opening one, their rows and their lines: for a caller that
             drops every such row, as `fanout_drc_grazes` does.
@@ -8851,9 +7959,10 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     elif not quiet:
         print(f"Loading {pcb_file}...")
 
+    _given = pcb_data is not None
     if pcb_data is None:
         # a caller that has the board parsed already (a probe grading its own
-        # output, #622) hands it over; the file is the same board
+        # output, #622) hands it over
         pcb_data = parse_kicad_pcb(pcb_file)
     # #337: unify copper-graphic nets by connectivity before pair checks
     _build_graphic_unification(pcb_data)
@@ -8861,730 +7970,43 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     if not quiet:
         print(f"Found {len(pcb_data.segments)} segments and {len(pcb_data.vias)} vias")
 
-    # Pairwise required clearance, KiCad-style (issue #326): each item's own
-    # clearance is its netclass value (net_clearances, name-keyed -> resolved
-    # to ids here); pads additionally carry their local/footprint override in
-    # pad.local_clearance (the parser resolves footprint inheritance). The
-    # requirement for a pair is the MAX of the two items' values and the
-    # global floor. All zero-cost when the board has neither netclasses nor
-    # overrides: _pair_cl returns the global scalar unchanged.
-    _ncl_by_id: Dict[int, float] = {}
-    # A net class BELOW the grade clearance (the Default class's): KiCad grades
-    # two nets at the larger of their OWN classes' values, so two nets of a
-    # 0.09 mm class on a board whose Default class is 0.10 are legal at 0.09
-    # (kicad-cli 10.0.8, measured). The Default class is the value of the nets
-    # in it, not a floor under every pair. `_ncl_low` holds those nets; a
-    # board with none grades exactly as before.
-    _ncl_low: Dict[int, float] = {}
-    # Only when the grade is the board's own (the Default class's value, or
-    # Board Setup min_clearance above it): an explicit stricter --clearance
-    # grades every pair at what was asked, as before.
-    _default_cl = 0.0
-    if net_clearances:
-        try:
-            from list_nets import read_design_rules as _rdr
-            _default_cl = float(((_rdr(pcb_file).get('classes') or {})
-                                 .get('Default') or {}).get('clearance') or 0.0)
-            from design_rules import board_min_clearance_for as _bm0
-            if clearance > max(_default_cl, _bm0(pcb_data, pcb_file)) + 1e-9:
-                _default_cl = 0.0          # an explicit stricter grade
-        except Exception:                                      # noqa: BLE001
-            _default_cl = 0.0
-    if net_clearances:
-        for nid, net in pcb_data.nets.items():
-            c = net_clearances.get(net.name, 0.0)
-            if c > clearance:
-                _ncl_by_id[nid] = c
-            elif 0.0 < c < _default_cl - 1e-9 and c < clearance - 1e-9:
-                _ncl_low[nid] = c
-
-    # #498: per-layer clearance rules from the board's own sibling .kicad_dru,
-    # auto-read exactly like netclasses. A rule REPLACES the net/class-resolved
-    # pair value on its layer (KiCad precedence: custom rules outrank classes,
-    # tightening or relaxing); a pad's local override stays above (KiCad gives
-    # local overrides precedence over rules). The router routes to the same map
-    # (kicad_dru.install_layer_clearances), so grading without it would
-    # manufacture phantom flags on relaxed layers and miss real ones on
-    # tightened layers.
-    _board_copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
-    from kicad_dru import read_board_layer_clearances
-    _lcl, _dru_notes = read_board_layer_clearances(pcb_file, _board_copper)
-    if not quiet:
-        for _n in _dru_notes:
-            print(f"  .kicad_dru: {_n}")
-        if _lcl:
-            print("Per-layer clearance rules (.kicad_dru, #498): "
-                  + ", ".join(f"{l}:{v:g}" for l, v in sorted(_lcl.items())))
-
-    # Track-scoped clearance rules from the same .kicad_dru (#735). Grader-side
-    # they are PAIR-EXACT (a rule binds a specific (a, b) pair, other_only
-    # exempts member siblings), which is <= the router's per-obstacle-net
-    # over-approximation -- so router output always grades clean. Applied at
-    # the SEG-SEG site only (KiCad's Type=='track' binds tracks).
-    from kicad_dru import (read_board_track_clearances, track_pair_clearance,
-                           nets_coupled)
-    _track_rules, _track_notes = read_board_track_clearances(pcb_file)
-    _cls_of: Dict[int, set] = {}
-    if _track_rules:
-        try:
-            from list_nets import net_class_memberships
-            _cls_of = net_class_memberships(
-                pcb_file, {nid: n.name for nid, n in pcb_data.nets.items()
-                           if n.name})
-        except Exception:
-            _track_rules = []
-    if not quiet and _track_rules:
-        for _n in _track_notes:
-            print(f"  .kicad_dru: {_n}")
-        print("Track-to-track clearance rules (.kicad_dru): "
-              + ", ".join(f"'{r.cls}':{r.clearance_mm:g}"
-                          f"{'(other-only)' if r.other_only else ''}"
-                          f"{'(partner exempt)' if r.except_coupled else ''}"
-                          f"{f'({r.layer_clause})' if r.layer_clause else ''}"
-                          for r in _track_rules))
-    # #1295: a "keep pairs apart" rule exempts the two nets KiCad's
-    # MatchDpSuffix couples, decided on the names (kicad_dru.nets_coupled).
-    _track_names = ({nid: n.name for nid, n in pcb_data.nets.items()}
-                    if any(r.except_coupled for r in _track_rules) else None)
-
-    def _track_pair_cl(net_a: int, net_b: int, layer: str, types=_TRACK_TRACK):
-        """Effective seg-seg clearance for the pair, plus the TrackRule
-        that RAISED it (None when no track rule binds above the base value).
-        The rule identity is what lets the violation record distinguish a
-        structural, floor-governed rule pair from a physical graze.
-
-        The binding predicate itself lives in `kicad_dru.track_pair_clearance`
-        (#735) so the fanout-clearance connector gate resolves a track pair
-        through THIS code rather than a second copy of it. Only the base value
-        is this grader's own -- `_pair_cl` reads the netclass/layer state that
-        exists nowhere else.
-
-        The empty-list early-out stays HERE rather than inside the resolver:
-        this runs per nearby seg-seg pair, and a board with no rules must not
-        pay a call for it (the same zero-cost-when-undeclared property the
-        netclass and override channels above have).
-
-        ``types``: the two items' rule types, `_seg_rule_type` of each -- a
-        copper graphic is a Graphic to KiCad, so a scoped rule reads it so
-        and a track rule never binds it (#1931)."""
-        eff = _pair_cl(net_a, net_b, layer=layer, types=types)
-        if not _track_rules or not _track_track(types):
-            return eff, None
-        coupled = (_track_names is not None
-                   and nets_coupled(_track_names.get(net_a), _track_names.get(net_b)))
-        return track_pair_clearance(_track_rules, _cls_of.get(net_a, ()),
-                                    _cls_of.get(net_b, ()), eff,
-                                    coupled=coupled, layer=layer)
-
-    from kicad_dru import apply_layer_rules
-
-    def _stack_cl(eff: float) -> float:
-        # Stack-spanning pairs (via-via): the barrels meet on every copper
-        # layer -> max over the rules, same formula the router stamps with.
-        return max([eff] + list(_lcl.values())) if _lcl else eff
-
-    # One pad's copper layers, memoised per pad for this run (pads keep their
-    # layers for the whole check, and the pad passes ask per pair). The entry
-    # holds the pad itself, so its id cannot be reused while the memo lives.
-    _pad_cu_memo: Dict[int, tuple] = {}
-
-    def _pad_copper(pad):
-        v = _pad_cu_memo.get(id(pad))
-        if v is None:
-            v = _pad_cu_memo[id(pad)] = (pad, pad_copper_layers(pad, _board_copper))
-        return v[1]
-
-    def _pair_base(net_a: int, net_b: int) -> float:
-        if _ncl_low and net_a in _ncl_low and net_b in _ncl_low:
-            # both nets' classes stand below the Default class's value
-            # ... floored at Board Setup min_clearance, as KiCad floors
-            # every class (#1210)
-            return max(_ncl_low[net_a], _ncl_low[net_b], _board_min_clr)
-        return clearance if not _ncl_by_id else \
-            max(clearance, _ncl_by_id.get(net_a, 0.0), _ncl_by_id.get(net_b, 0.0))
-
-    def _pair_rules(net_a: int, net_b: int, types=None):
-        """(the pair's value before the layer rules, the layer rules that
-        still replace it): the class value and every layer rule, or -- where
-        a class/type-scoped rule binds the pair (#1491) -- that rule's value
-        and only the layer rules LATER in the file, KiCad's last match, by the
-        router's own resolver (kicad_dru.ScopedClearanceRules.resolve_pair,
-        through PairRuleChannels.pair_rules)."""
-        return _chan.pair_rules(_pair_base(net_a, net_b), _lcl, net_a, net_b,
-                                types)[:2]
-
-    def _pair_cl(net_a: int, net_b: int, layer: str = None, types=None) -> float:
-        base, lm = _pair_rules(net_a, net_b, types)
-        return apply_layer_rules(base, lm, layer=layer)
-
-    # A pad / footprint clearance OVERRIDE replaces the class/rule value,
-    # floored at rules.min_clearance (KiCad 10, measured by
-    # tests/oracle/constraint_agreement.py) -- the same helper the router's
-    # obstacle stamps use, so the two cannot drift.
-    from design_rules import override_clearance as _override_clr, \
-        board_min_clearance_for as _bm_for
-    _board_min_clr = _bm_for(pcb_data, pcb_file)
-
-    # #1293: a diff pair's P against its own N is graded at the .kicad_dru
-    # coupled-pair rule (AB.isCoupledDiffPair()) wherever that rule is the one
-    # KiCad applies -- resolved per item types, since a rule may scope itself
-    # with A.Type == 'track', and at KiCad's value (no fab floor). #1542: the
-    # same holds for KiCad's implicit "netclass '<class>' (diff pair)" rule, a
-    # class whose diff_pair_gap is below its clearance (no .kicad_dru needed).
-    # One dict test per pair on any other board.
-    # #1491: the clearance rules scoped by net class or item type, graded
-    # PAIR-EXACT through the router's own resolver (kicad_dru.
-    # ScopedClearanceRules): the rule that binds a pair of items REPLACES its
-    # class value, at KiCad's value (no fab floor); a layer rule replaces it in
-    # turn only where it comes later in the file (`_pair_rules`), and a pad
-    # override last.
-    # #1575: both channels are ONE object, PairRuleChannels, which placement's
-    # PadClearanceModel builds and prices pad pairs through too.
-    _chan, _chan_errors = PairRuleChannels.for_board(pcb_data, pcb_file, _board_copper)
-    _coupled_dr, _scoped = _chan.coupled_dr, _chan.scoped
-    # a track's or a via's KiCad groups, which a scoped rule's memberOfGroup()
-    # reads (kicad_parser.copper_groups_of): asked only where the board has a
-    # group and a scoped rule to read it, so every other board prices its
-    # pairs exactly as before
-    from kicad_parser import copper_groups_of as _cg_of
-    _grp_live = bool(getattr(pcb_data, 'copper_groups', None)) and _scoped is not None
-
-    def _gt(types, item_a, item_b):
-        if not _grp_live:
-            return types
-        return _grouped_types(types, _cg_of(pcb_data, item_a), _cg_of(pcb_data, item_b))
-    if not quiet:
-        if 'coupled' in _chan_errors:
-            print(f"  .kicad_dru: coupled-pair rules not read ({_chan_errors['coupled']})")
-        if _coupled_dr is not None and _coupled_dr.has_coupled_rules():
-            print("Coupled-pair clearance rules (.kicad_dru, #1293): "
-                  + ", ".join(sorted(r.name for r in _coupled_dr.rules
-                                     if r.coupled and not r.unsupported)))
-        if _coupled_dr is not None and _coupled_dr.has_pair_gap_classes():
-            print("Net-class diff-pair gaps below the class clearance "
-                  "grade a pair's P against its N at the gap (KiCad's "
-                  "\"(diff pair)\" rule, #1542)")
-        if 'scoped' in _chan_errors:
-            print(f"  .kicad_dru: class/type-scoped clearance rules not read "
-                  f"({_chan_errors['scoped']})")
-        if _scoped is not None:
-            print("Class/type-scoped clearance rules (.kicad_dru, #1491): "
-                  + ", ".join(f"'{r.name}':{r.constraints['clearance']['min']:g}"
-                              for r in _scoped.rules))
-    # #1490: a clearance rule no channel above models (a NetClass-, Type- or
-    # area-scoped condition) binds copper this grader prices at the class or
-    # layer value -- KiCad enforces it, so it is NAMED, the clearance half of
-    # #1390's size disclosure: board_score lists it ungraded and check_complete
-    # reads INCOMPLETE rather than DONE.
-    _unmodelled_clr = []
-    if pcb_file:
-        # #1690: KiCad says nothing of a rule file it refuses, so this does
-        if not quiet:
-            from design_rules import kicad_refusal_lines, read_board_kicad_refusals
-            for _ln in kicad_refusal_lines(read_board_kicad_refusals(pcb_file)):
-                print(f"  {_ln}")
-        from kicad_dru import read_board_unmodelled_clearance_rules
-        _graded_coupled = ({r.name for r in _coupled_dr.rules
-                            if r.coupled and not r.unsupported}
-                           if _coupled_dr is not None else set())
-        _graded_scoped = set(_scoped.names) if _scoped is not None else set()
-        _unmodelled_clr = [
-            (_nm, _mm, _cond) for _nm, _mm, _cond
-            in read_board_unmodelled_clearance_rules(pcb_file, _board_copper)
-            if _nm not in _graded_coupled and _nm not in _graded_scoped]
-    # #1805 / #1832: a rule whose only unread terms are courtyard predicates
-    # binds by POSITION -- a via by its disc, a track by its capsule, a pad by
-    # its copper against each part's drawn courtyard (`CourtyardIndex`). Its
-    # via sizes, track widths and clearances are graded where each item
-    # stands, so a clearance rule of that kind is not NOT GRADED.
-    _cy_dr = _cy_idx = None
-    _cy_clr: frozenset = frozenset()
-    if pcb_file and os.path.isfile(os.path.splitext(pcb_file)[0] + '.kicad_dru'):
-        try:
-            from design_rules import DesignRules as _CyDR, COURTYARD_GRADED_KINDS
-            _cy_dr = _CyDR.from_project(pcb_data, pcb_file, copper_layers=_board_copper)
-            _cy_idx = _cy_dr.courtyard_index(pcb_data, pcb_file,
-                                             kinds=COURTYARD_GRADED_KINDS)
-        except Exception as _cye:                              # noqa: BLE001
-            if not quiet:
-                print(f"  .kicad_dru: courtyard-scoped rules not read by position ({_cye})")
-            _cy_dr = _cy_idx = None
-    if _cy_idx is not None:
-        _cy_clr = frozenset(r.name for r in _cy_dr.rules
-                            if r.courtyard_condition is not None
-                            and (r.constraints.get('clearance') or {}).get('min') is not None)
-        _unmodelled_clr = [row for row in _unmodelled_clr if row[0] not in _cy_clr]
-        if _cy_clr and not quiet:
-            print("Courtyard-scoped clearance rules (.kicad_dru, #1832), graded by where "
-                  "each track, via and pad stands: "
-                  + ", ".join(f"'{r.name}':{r.constraints['clearance']['min']:g}"
-                              for r in _cy_dr.rules if r.name in _cy_clr))
-    # #1843: a rule whose only unread terms are rule-area predicates binds by
-    # position too -- each track, via and pad against the board's named rule
-    # areas, on the layers the area is drawn on (`AreaIndex`). The items of
-    # the channel above carry the areas they stand in, so it grades these
-    # rules as it grades the courtyard ones.
-    if _cy_dr is not None:
-        try:
-            _area_idx = _cy_dr.area_index(pcb_data)
-        except Exception as _are:                              # noqa: BLE001
-            if not quiet:
-                print(f"  .kicad_dru: area-scoped rules not read by position ({_are})")
-            _area_idx = None
-        if _area_idx is not None:
-            _area_clr = frozenset(
-                r.name for r in _cy_dr.rules if r.area_scoped_condition is not None
-                and (r.constraints.get('clearance') or {}).get('min') is not None)
-            _cy_clr = _cy_clr | _area_clr
-            _unmodelled_clr = [row for row in _unmodelled_clr if row[0] not in _area_clr]
-            if _area_clr and not quiet:
-                print("Area-scoped clearance rules (.kicad_dru, #1843), graded by where "
-                      "each track, via and pad stands: "
-                      + ", ".join(f"'{r.name}':{r.constraints['clearance']['min']:g}"
-                                  for r in _cy_dr.rules if r.name in _area_clr))
-    # #2071: a clearance rule bound to one part (`B.Reference == 'C12'`,
-    # `B.memberOfFootprint('C12')`) is evaluable, and no channel above prices
-    # one part: each pair is resolved pair-exact instead (`_cy_pair`), so the
-    # rule's value stands wherever the resolver lands on it.
-    if _cy_dr is not None:
-        from design_rules import part_scoped_clearance_rule
-        _part_clr = frozenset(r.name for r in _cy_dr.rules if part_scoped_clearance_rule(r))
-        if _part_clr:
-            _cy_clr = _cy_clr | _part_clr
-            _unmodelled_clr = [row for row in _unmodelled_clr if row[0] not in _part_clr]
-            if not quiet:
-                print("Part-scoped clearance rules (.kicad_dru, #2071), graded pair by pair "
-                      "on the named parts' pads: "
-                      + ", ".join(f"'{r.name}':{r.constraints['clearance']['min']:g}"
-                                  for r in _cy_dr.rules if r.name in _part_clr))
-    # (a rule between two pads alone says nothing of a pair with a track or a
-    # via in it, which is nearly every pair of a board: not asked, where every
-    # rule here is one)
-    from design_rules import binds_two_pads
-    _cy_pads_alone = bool(_cy_clr) and all(binds_two_pads(r.condition) for r in _cy_dr.rules
-                                           if r.name in _cy_clr)
-    _cy_items: Dict[int, tuple] = {}
-
-    def _cy_item(obj):
-        """The RuleItem of a track, via or pad with its courtyards measured,
-        memoised per object (the entry holds it, so its id stays unique)."""
-        got = _cy_items.get(id(obj))
-        if got is None:
-            if isinstance(obj, Segment):
-                it = _cy_dr.track_item(obj, _cy_idx)
-            elif isinstance(obj, Via):
-                it = _cy_dr.via_item(obj, _cy_idx)
-            else:
-                it = _cy_dr.pad_item(obj, _cy_idx)
-            got = _cy_items[id(obj)] = (obj, it)
-        return got[1]
-
-    def _cy_pair(eff: float, obj_a, obj_b, layers):
-        """(clearance, rule) for two items: ``eff``, the value the channels
-        priced, or -- on the layers where a courtyard rule is the last
-        matching clearance rule, as the resolver walks them in file order --
-        that rule's value (KiCad's, no fab floor, as the scoped channel's),
-        with the rule's name. Over several layers the largest value stands;
-        a layer the rule does not win keeps ``eff``."""
-        if not _cy_clr or _cy_pads_alone and not (isinstance(obj_a, Pad) and isinstance(obj_b, Pad)):
-            return eff, None
-        a, b = _cy_item(obj_a), _cy_item(obj_b)
-        vals, rule, kept = [], None, False
-        for layer in layers or (None,):
-            c = _cy_dr.resolve('clearance', a, b, layer)
-            if c.min_rule in _cy_clr and c.kicad_min is not None:
-                vals.append(c.kicad_min)
-                rule = c.min_rule
-            else:
-                kept = True
-        if not vals:
-            return eff, None
-        return (max(vals + [eff]) if kept else max(vals)), rule
-
-    def _cy_layers(a_layers, b_layers):
-        shared = sorted(set(a_layers) & set(b_layers))
-        return shared or sorted(a_layers)
-
-    for _nm, _mm, _cond in _unmodelled_clr:
-        _note_not_graded('clearance', _nm,
-                         'its scope is not modelled here: the copper it binds is graded '
-                         'at the class or layer value', clearance_mm=_mm, condition=_cond)
-        if not quiet:
-            print(f"  NOT GRADED (clearance): rule '{_nm}' (clearance {_mm:g}mm"
-                  + (f", condition {_cond!r}" if _cond else '')
-                  + "): its scope is not modelled here -- the copper it binds is "
-                    "graded at the class or layer value; KiCad still enforces it")
-    # A rule of a constraint kind no pass here grades, whatever its
-    # condition: named, so it reaches the verdict the way every other
-    # rule this checker does not grade does (#1490, #1813), and the
-    # --json `not_graded` list (#1831).
-    # A `hole_clearance` rule is graded by `hole_rule_grade`, the
-    # copper-to-hole pass below, where the resolver reads its condition. One it
-    # cannot read is named here, as the rules of a kind with no pass are.
-    _hole_dr = None
-    _hole_named: Set[str] = set()
-    if _cy_dr is not None and any('hole_clearance' in r.constraints for r in _cy_dr.rules):
-        _hole_dr = _cy_dr
-        # a rule scoped by a rule area the board draws binds by where each
-        # item stands (`HoleRuleBinder`, the rule areas measured above)
-        _hole_by_area = {r.name for r in _hole_dr.rules
-                         if 'hole_clearance' in r.constraints
-                         and r.area_scoped_condition is not None
-                         and getattr(_hole_dr, '_area_index', None) is not None}
-        _hole_graded = [r for r in _hole_dr.rules if 'hole_clearance' in r.constraints
-                        and r.unsupported is None]
-        if _hole_graded and not quiet:
-            print("Hole-clearance rules (.kicad_dru), graded hole to copper: "
-                  + ", ".join(f"'{r.name}':{(r.constraints['hole_clearance'].get('min') or 0):g}"
-                              for r in _hole_graded))
-        if _hole_by_area and not quiet:
-            print("Area-scoped hole-clearance rules (.kicad_dru), graded by where each "
-                  "hole and copper item stands: "
-                  + ", ".join(f"'{r.name}':{(r.constraints['hole_clearance'].get('min') or 0):g}"
-                              for r in _hole_dr.rules if r.name in _hole_by_area))
-        for r in _hole_dr.rules:
-            if ('hole_clearance' not in r.constraints or r.unsupported is None
-                    or r.name in _hole_by_area
-                    or r.severity in ('warning', 'ignore')):
-                continue
-            _hole_named.add(r.name)
-            _note_not_graded('hole_clearance', r.name, r.unsupported)
-            if not quiet:
-                print(f"  NOT GRADED (hole_clearance): rule '{r.name}' ({r.unsupported})"
-                      f" -- the copper and holes it binds are not graded here; "
-                      f"KiCad still enforces it")
-    if pcb_file:
-        from kicad_dru import read_board_ungraded_kind_rules, UNGRADED_KINDS
-        # the hole_clearance rules too when the resolver did not load
-        for _nm, _kind in read_board_ungraded_kind_rules(
-                pcb_file, UNGRADED_KINDS | ({'hole_clearance'} if _hole_dr is None
-                                            else set())):
-            _note_not_graded(_kind, _nm,
-                             'check_drc has no grade for this constraint: '
-                             'the items it binds are not graded here')
-            if not quiet:
-                print(f"  NOT GRADED ({_kind}): rule '{_nm}' (check_drc has no "
-                      f"grade for this constraint) -- the items it binds are "
-                      f"not graded here; KiCad still enforces it")
-    _coupled_cl = _chan.coupled
-    # A pad's copper layers are what the pair is judged on wherever a layer
-    # map can reach it: the #498 layer rules, a coupled rule, and a scoped
-    # rule with a (layer ...) clause (#1897), which joins the pair's map even
-    # on a board with no layer rule of its own.
-    _chan_layers = (bool(_lcl) or _coupled_dr is not None
-                    or bool(getattr(_chan.scoped, 'layered_layers', None)))
-
-    def _pad_pair_cl(pad, other_net: int, layer: str = None, other_pad=None,
-                     other_type: str = None, other=None, want_rule: bool = False):
-        """The pair's clearance; with ``want_rule``, (clearance, the
-        courtyard rule that set it or None). ``other`` is the track or via
-        the pad is measured against, for a courtyard rule (#1832)."""
-        _ot = (other_type or ('pad' if other_pad is not None else None))
-        # Pad-vs-via / pad-vs-pad meet on their SHARED copper layers; TH
-        # geometry is identical on every layer, so the max over shared layers
-        # is the exact requirement (pads_shared_layer_clearance, which
-        # placement/legality.py resolves too -- #697). No rules: expand nothing.
-        _need = layer is None and _chan_layers
-        eff, _src = _chan.pair(
-            _pair_base(pad.net_id, other_net), _lcl,
-            pad.net_id, 'pad', getattr(pad, 'pad_type', None) or 'smd',
-            _pad_copper(pad) if _need else None,
-            other_net, _ot,
-            (getattr(other_pad, 'pad_type', None) or 'smd') if _ot == 'pad' else None,
-            _pad_copper(other_pad) if (_need and other_pad is not None) else None,
-            layer=layer,
-            groups_b=(_cg_of(pcb_data, other) if _grp_live and other is not None
-                      and other_pad is None else frozenset()))
-        _cyr = None
-        _o = other_pad if other_pad is not None else other
-        if _cy_clr and _o is not None and (other_pad is not None or not _cy_pads_alone):
-            if layer is not None:
-                _ls = (layer,)
-            elif isinstance(_o, Via):
-                _ls = _cy_layers(_pad_copper(pad), via_copper_layers(_o, _board_copper))
-            else:
-                _ls = _cy_layers(_pad_copper(pad), _pad_copper(_o))
-            eff, _cyr = _cy_pair(eff, pad, _o, _ls)
-        if _cyr is not None and any((getattr(p, 'local_clearance', 0.0) or 0.0) > 0.0
-                                    for p in (pad, other_pad) if p is not None):
-            _cyr = None                 # a pad override outranks every rule
-        v = _override_clr(eff, _board_min_clr, pad, other_pad)
-        return (v, _cyr) if want_rule else v
-
-    def _mark_required(v: dict, eff: float) -> dict:
-        # Attribute above-global requirements (local override / netclass) in
-        # the violation record, mirroring KiCad's "pad clearance X mm" wording.
-        if eff > clearance + 1e-9:
-            v['required_mm'] = eff
-        return v
-
-    def _mark_rule(v: dict, eff: float, cy_rule) -> dict:
-        """`_mark_required`, and for a pair a courtyard rule priced (#1832)
-        the rule and its value, below the run's clearance too: what the row
-        was graded at, and the rule its severity is KiCad's for."""
-        v = _mark_required(v, eff)
-        if cy_rule:
-            v['required_mm'] = eff
-            v['courtyard_rule'] = cy_rule
-            # the rule's name on the row's console line, as KiCad names it
-            v['required_source'] = f"rule '{cy_rule}'"
-        return v
-
-    # Resolve the fab-floor minimums for the track-width / via-size checks. Default
-    # to the JLC manufacturing floor for the board's copper-layer count (issue #176).
-    _size_rules = None
-    _courtyards = None
-    if check_sizes:
-        copper_layers =getattr(pcb_data.board_info, 'copper_layers', None) or []
-        copper_count = len(copper_layers) if copper_layers else 2
-        # #857/#530: the PHYSICAL fab floor (the override file, else the
-        # advanced rung: 0.25 dia / 0.15 drill on 4+ layers), not the selected
-        # tier's: the tier bounds what the router may descend to on its own,
-        # while an explicit --via-size 0.3 is accepted as asked, so grading at
-        # the tier would flag every via the operator requested. The board's own
-        # minimums (below) are what KiCad grades. Only `--fab-overrides` moves
-        # this floor; physical_fab_floor ignores the tier, so `--fab-tier`
-        # changes nothing here.
-        from fab_tiers import physical_fab_floor, aspect_ratio_for_drill
-        # #502: a through via's drill is held to the board thickness's
-        # aspect-ratio floor; a via drilled through less of the board is not
-        # (the drill alone: the diameter and ring floors stay the fab's)
-        _thick = getattr(pcb_data.board_info, 'board_thickness', None)
-        fab = physical_fab_floor(copper_count, thickness=None)
-        _drill_flat = fab['via_drill']
-        fab = dict(fab, via_drill=physical_fab_floor(copper_count, thickness=_thick)['via_drill'])
-        _aspect = (aspect_ratio_for_drill(_drill_flat, copper_count)
-                   if fab['via_drill'] > _drill_flat + 1e-9 else None)
-        eff_min_track = min_track_width if min_track_width is not None else fab['track_width']
-        eff_min_via_dia = min_via_diameter if min_via_diameter is not None else fab['via_diameter']
-        eff_min_via_drill = min_via_drill if min_via_drill is not None else fab['via_drill']
-        # #1433: the annular ring the floor's smallest via implies -- the same
-        # number route.py's enforce_fab_floors pins an explicit via up to.
-        # Diameter and drill pass one at a time, so without this a via whose
-        # drill is wider than its pad graded clean.
-        eff_min_via_ring = max(0.0, (fab['via_diameter'] - _drill_flat) / 2.0)
-        # #530: the board's OWN size minimums -- Board Setup rules.min_* and
-        # every .kicad_dru track_width / via_diameter / hole_size rule, resolved
-        # per net and layer in KiCad's order, raised to the fab floor -- are
-        # what KiCad grades. An explicit --min-* flag still overrides.
-        _size_rules = None
-        try:
-            from design_rules import DesignRules as _DR
-            from design_rules import SIZE_KINDS as _SZK
-            from design_rules import VIA_SIZE_KINDS
-            _CY_SIZE = VIA_SIZE_KINDS + ('track_width',)
-            _size_rules = _DR.from_project(pcb_data, pcb_file, fab_floor=fab,
-                                           copper_layers=copper_layers)
-            # #1844: a micro via is graded at KiCad's micro via minimums even
-            # on a board that declares none (its drill at KiCad's 0.1 mm)
-            if not (_size_rules.board_min or _size_rules.rules or _size_rules.class_profiles
-                    or any(getattr(v, 'via_type', None) == 'micro' for v in pcb_data.vias)):
-                _size_rules = None
-        except Exception as _dre:                              # noqa: BLE001
-            if not quiet:
-                print(f"  (design-rule size floors unavailable: {_dre})")
-            _size_rules = None
-        # #1805: a via-size rule bound by a courtyard term is resolved by
-        # where each via stands (its disc against the part's courtyard), and
-        # #1832 a track_width rule by where each track stands (its capsule)
-        _courtyards = _cy_idx if _size_rules is not None else None
-        # #1843: and a track_width rule bound by a rule area the same way
-        _size_areas = None
-        if _size_rules is not None:
-            try:
-                _size_areas = _size_rules.area_index(pcb_data)
-            except Exception:                                  # noqa: BLE001
-                _size_areas = None
-
-        def _track_floor(seg):
-            if min_track_width is not None or _size_rules is None:
-                return eff_min_track
-            v = _size_rules.resolve('track_width', _size_rules.track_item(seg, _courtyards),
-                                    None, seg.layer).min
-            return v if v is not None else eff_min_track
-
-        def _track_ceiling(seg):
-            """The widest track a rule allows there, None for no limit: a
-            .kicad_dru maximum, or a tuning profile KiCad grades (#1936)."""
-            if _size_rules is None:
-                return None
-            return _size_rules.resolve('track_width', _size_rules.track_item(seg, _courtyards),
-                                       None, seg.layer).max
-
-        def _via_ring_floor(via):
-            """#1490: the annular ring KiCad requires of this via -- Board
-            Setup's min_via_annular_width and every .kicad_dru annular_width
-            rule binding it (NetClass, Type, ... resolved per net, #530) --
-            never below the fab floor's ring (#1433)."""
-            if _size_rules is None:
-                return eff_min_via_ring
-            # KiCad's own value, before this tool's fab-profile raise: the
-            # profile's `annular` term is enforced by no routing step, and the
-            # fab half is the ring the floor's smallest via implies (#1433)
-            c = _size_rules.resolve('annular_width', _size_rules.via_item(via, _courtyards),
-                                    None, None)
-            v = c.kicad_min if c.fab_bound else c.min
-            return max(eff_min_via_ring, v) if v is not None else eff_min_via_ring
-
-        def _via_floors(via):
-            d, h = _via_size_floors(via)
-            if (_aspect and min_via_drill is None
-                    and getattr(via, 'via_type', 'through') != 'through'
-                    and not (_size_rules is not None
-                             and _size_rules.via_laser_drilled(via))):
-                if _size_rules is None:
-                    h = _drill_flat
-                else:
-                    c = _size_rules.resolve('hole_size', _size_rules.via_item(
-                        via, _courtyards), None, None)
-                    h = max(_drill_flat, (c.kicad_min if c.fab_bound else c.min) or 0.0)
-            return d, h
-
-        def _via_size_floors(via):
-            if _size_rules is None:
-                return eff_min_via_dia, eff_min_via_drill
-            _vi = _size_rules.via_item(via, _courtyards)
-            # #1844: a micro via is graded at the board's micro via minimums;
-            # the fab floor's via numbers are for a mechanical drill, so they
-            # bind every via but a laser-drilled one (two adjacent layers)
-            _laser = _size_rules.via_laser_drilled(via)
-            d = (eff_min_via_dia if min_via_diameter is not None
-                 else (_size_rules.resolve('via_diameter', _vi, None, None).min
-                       or (0.0 if _laser else eff_min_via_dia)))
-            h = (eff_min_via_drill if min_via_drill is not None
-                 else (_size_rules.resolve('hole_size', _vi, None, None).min
-                       or (0.0 if _laser else eff_min_via_drill)))
-            return d, h
-        if not quiet:
-            print(f"Size floors ({copper_count}-layer fab): track >= {eff_min_track}mm, "
-                  f"via dia >= {eff_min_via_dia}mm, via drill >= {eff_min_via_drill}mm"
-                  + ("; per-net board/rule minimums applied (#530)" if _size_rules else "")
-                  + (f"; through-via drill held to {_aspect:g}:1 on this {_thick:g} mm "
-                     f"board (#502)" if _aspect else ""))
-            _n_micro = sum(1 for v in pcb_data.vias
-                           if getattr(v, 'via_type', None) == 'micro')
-            if _size_rules is not None and _n_micro:
-                _n_mech = _n_micro - sum(1 for v in pcb_data.vias
-                                         if _size_rules.via_laser_drilled(v))
-                print("  micro vias: graded at the board's micro via minimums "
-                      "(Board Setup drill, net class diameter, .kicad_dru rules), "
-                      "not the fab floor's mechanical via sizes"
-                      + (f"; {_n_mech} typed micro but spanning more than two "
-                         f"adjacent layers keep the fab floor (a mechanical drill)"
-                         if _n_mech else ""))
-            from fab_tiers import aspect_inert_warning
-            if aspect_inert_warning(_thick):
-                print(f"WARNING: {aspect_inert_warning(_thick)}")
-        # #1390: a .kicad_dru size rule whose condition is not modelled
-        # (A.insideCourtyard(), ...) binds copper the minimums above
-        # know nothing about, and used to vanish: the clearance half got
-        # a note, the track_width half none, and KiCad's own DRC then
-        # reported errors this grader called clean.
-        if _size_rules is not None:
-            for _r in _size_rules.rules:
-                if _r.unsupported and not _r.honoured:
-                    _sk = sorted(k for k in _r.constraints if k in _SZK
-                                 and not (_courtyards and _r.courtyard_condition
-                                          and k in _CY_SIZE)
-                                 and not (_size_areas is not None and k == 'track_width'
-                                          and _r.area_scoped_condition is not None))
-                    if _sk:
-                        _note_not_graded('size', _r.name, _r.unsupported, constraints=_sk)
-                        if not quiet:
-                            print(f"  NOT GRADED (size): rule '{_r.name}' "
-                                  f"({', '.join(_sk)}): {_r.unsupported} -- "
-                                  f"the copper it binds is not graded here; "
-                                  f"KiCad still enforces it")
-
-    # Helper to check if a net_id matches the filter patterns. #1849: the
-    # shared matcher, the one account_net_patterns counts with, so a pattern
-    # it calls matched selects nets here too (plain fnmatch read 'GND' as
-    # naming no net of a board whose net is '/GND' and graded nothing).
+    # #1849: the shared matcher, the one account_net_patterns counts with, so a pattern it calls matched selects nets here too (plain fnmatch
+    # read 'GND' as naming no net of a board whose net is '/GND' and graded nothing)
     from net_queries import matches_net_filter as _mnf
-    def net_matches_filter(net_id: int) -> bool:
-        if net_patterns is None:
-            return True  # No filter, include all
-        net_info = pcb_data.nets.get(net_id, None)
-        if net_info is None:
-            return False
-        return _mnf(net_info.name, net_patterns)
+    matching_net_ids = ({i for i, n in pcb_data.nets.items() if _mnf(n.name, net_patterns)} if net_patterns
+                        else None if net_ids is None else set(net_ids))
+    # Copper beside copper, holes, the board's edge, sizes and forbidden places: the compiled check finds them, drc_rows names them
+    import drc_rows
+    _sizes = min_track_width, min_via_diameter, min_via_drill
+    _found = drc_rows.rows(pcb_file, pcb_data, clearance, hole_to_hole_clearance, effective_board_edge_clearance, hole_clearance, clearance_margin,
+                           via_hole_clearance, check_sizes, size_margin, check_pad_edge, net_clearances, matching_net_ids, _sizes,
+                           respect_edge_severity, given=_given)
+    _board_copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
+    _dr, _unread_clearance = _say_rules(pcb_file, pcb_data, _board_copper, _found.unread, _note_not_graded, quiet)
+    if check_sizes:
+        _say_sizes(pcb_file, pcb_data, _sizes, _found.unread, _note_not_graded, quiet)
 
     if net_patterns and not quiet:
         print(f"Filtering to nets matching: {net_patterns}")
 
-    # Copper layers for pad layer expansion and the per-layer pad/via passes.
-    # Use the BOARD's copper layers, not the layers segments happen to sit on:
-    # a via can overlap a pad on a layer that carries no tracks yet (e.g. a
-    # fanout via ring vs a B.Cu test pad before anything routes on B.Cu), and
-    # the segment-derived list silently skipped that layer's checks (#253).
+    # The board's copper layers, not those its tracks happen to lie on (#253)
     routing_layers = [l for l in (pcb_data.board_info.copper_layers or [])
                       if l.endswith('.Cu')]
     if not routing_layers:
-        # sorted(), NOT list(set(...)): layer names are STRINGS and CPython
-        # randomizes string hashing per process, so the fallback order varied
-        # run to run (observed: ['B.Cu','F.Cu','In2.Cu','In1.Cu'] vs
-        # ['In1.Cu','In2.Cu','B.Cu','F.Cu'] in two runs of the same chain).
-        # This list keys _EXPAND_CACHE and drives the per-layer pad/via passes,
-        # so a varying order makes DRC results order-dependent.
+        # (sorted: a set's order differs from one process to the next)
         routing_layers = sorted(set(seg.layer for seg in pcb_data.segments
                                     if seg.layer.endswith('.Cu')))
     if not routing_layers:
         routing_layers = ['F.Cu', 'B.Cu']  # Fallback
 
-    # Build spatial index for fast proximity queries
-    if not quiet:
-        print("Building spatial index...")
-    # #1838: the cell outgrows the largest pair reach, so the one-cell
-    # neighbourhood each query reads finds every pair (SpatialIndex)
-    _max_clr = max([clearance, _board_min_clr or 0.0] + list(_ncl_by_id.values())
-                   + list((_lcl or {}).values())
-                   + [getattr(pd, 'local_clearance', 0.0) or 0.0
-                      for fp in pcb_data.footprints.values() for pd in fp.pads])
-    _dru_path = os.path.splitext(pcb_file)[0] + '.kicad_dru' if pcb_file else ''
-    if _dru_path and os.path.isfile(_dru_path):
-        try:
-            from design_rules import parse_dru as _pd
-            with open(_dru_path, encoding='utf-8') as _fh:
-                for _r in _pd(_fh.read())[0]:
-                    _v = (_r.constraints.get('clearance') or {}).get('min')
-                    if isinstance(_v, (int, float)):
-                        _max_clr = max(_max_clr, float(_v))
-        except Exception:                                      # noqa: BLE001
-            pass
-    _reach_in = (_max_clr, max([s.width or 0.0 for s in pcb_data.segments] or [0.0]),
-                 max([v.size or 0.0 for v in pcb_data.vias] or [0.0]))
-    spatial_idx = SpatialIndex(cell_size=SpatialIndex.reach_cell_size(*_reach_in),
-                               reach=SpatialIndex.pair_reach(*_reach_in))
-
-    # Add all segments to spatial index
-    for seg in pcb_data.segments:
-        spatial_idx.add_segment(seg, seg.net_id)
-
-    # Add all vias to spatial index
-    for via in pcb_data.vias:
-        spatial_idx.add_via(via, via.net_id)
-
-    # Add all pads to spatial index
-    pads_by_net = pcb_data.pads_by_net
-    for net_id, pads in pads_by_net.items():
-        for pad in pads:
-            expanded_layers = _expand_cu(pad.layers, routing_layers)
-            spatial_idx.add_pad(pad, net_id, expanded_layers)
-
-    # Group vias by net (still needed for some checks)
-    vias_by_net = {}
-    for via in pcb_data.vias:
-        if via.net_id not in vias_by_net:
-            vias_by_net[via.net_id] = []
-        vias_by_net[via.net_id].append(via)
-
-    violations = []
-    _accepted_edge = []  # pad-covered edge items: published (not counted) for kicad_drc_compare
+    violations = _found.bad
+    _accepted_edge = _found.accepted    # published, not counted: pad-covered edge items, a part's own copper, ..
+    for _a, _b, _over in _found.within:
+        _note_within_margin(pcb_data, _a, _b, _over)
 
     # Pre-compute matching nets for filtering
     _scope_note = None      # #1849: why the --nets scope grades less than asked
     if net_patterns:
-        matching_net_ids = set(net_id for net_id in pcb_data.nets.keys() if net_matches_filter(net_id))
         if not quiet:
             print(f"Filtering to {len(matching_net_ids)} matching nets")
         # #1849: each pattern on its own -- a mistyped or stale one selects
@@ -9604,177 +8026,13 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                            f"-- no net is graded")
         if _scope_note and not quiet:
             print(f"NOTE: {_scope_note}")
-    else:
-        matching_net_ids = None if net_ids is None else set(net_ids)
 
-    # Check segment-to-segment violations using spatial index
     if not quiet:
-        print("\nChecking segment-to-segment clearances...")
-
-    checked_pairs = set()  # Track checked segment pairs to avoid duplicates
-    crossings_seen = set()
-    _per_item_ss = {}
-    for seg1 in pcb_data.segments:
-        net1 = seg1.net_id
-        net1_matches = matching_net_ids is None or net1 in matching_net_ids
-
-        # Get nearby segments from spatial index (same layer only)
-        for seg2, net2 in spatial_idx.get_nearby_segments(seg1):
-            if net1 == net2:
-                continue  # Same net
-            if seg1 is seg2:
-                continue  # Same segment
-
-            # Skip if neither net matches filter
-            net2_matches = matching_net_ids is None or net2 in matching_net_ids
-            if not net1_matches and not net2_matches:
-                continue
-
-            # Avoid checking same pair twice
-            pair_key = (min(id(seg1), id(seg2)), max(id(seg1), id(seg2)))
-            if pair_key in checked_pairs:
-                continue
-            checked_pairs.add(pair_key)
-
-            _types = _gt(_seg_pair_types(seg1, seg2), seg1, seg2)
-            _eff, _trule = _track_pair_cl(net1, net2, layer=seg1.layer, types=_types)
-            _cv = _coupled_cl(net1, net2, 'track', 'track', (seg1.layer,))
-            if _cv is not None:
-                _eff, _trule = _cv, None
-            _eff, _cyr = _cy_pair(_eff, seg1, seg2, (seg1.layer,))
-            if _cyr is not None:
-                _trule = None
-            has_violation, overlap, pt1, pt2 = check_segment_overlap(seg1, seg2, _eff, clearance_margin)
-            if (not has_violation and overlap > 0.0     # #1803: accepted, counted
-                    and not _graphic_pair_is_same_net(seg1, seg2, net1, net2)):
-                _note_within_margin(pcb_data, net1, net2, overlap)
-            if has_violation and _graphic_pair_is_same_net(seg1, seg2, net1, net2):
-                has_violation = False
-                # #995: published, not counted. A crossing always lands here
-                # first, so the crossing waiver below needs no row of its own.
-                _own = _footprint_own_copper_owner(seg1, seg2, net1, net2)
-                if _own:
-                    _accepted_edge.append(_footprint_own_copper_row(
-                        pcb_data, _own,
-                        net2 if getattr(seg1, 'graphic', False) else net1,
-                        seg1.layer, _eff - overlap, pt1))
-            if has_violation and _FORCED_WINDOWS:
-                # a track on a pad its part's bridging shape covers, clear of the rest of the shape: the contact the
-                # footprint forces (forced_pad_windows), accepted and counted
-                _gq, _cq, _nq = ((seg1, seg2, net2) if getattr(seg1, 'graphic', False) else (seg2, seg1, net1))
-                _fr = _forced_accept(pcb_data, _gq, _cq, _nq, seg1.layer, pt1, _eff, clearance_margin,
-                                     _eff - overlap)
-                if _fr is not None:
-                    has_violation = False
-                    if _fr:
-                        _accepted_edge.append(_fr)
-            if has_violation:
-                net1_name = pcb_data.nets.get(net1, None)
-                net2_name = pcb_data.nets.get(net2, None)
-                net1_str = net1_name.name if net1_name else f"net_{net1}"
-                net2_str = net2_name.name if net2_name else f"net_{net2}"
-                # Track-rule classification: the pair is RULE-governed (not a
-                # physical graze) when a track rule raised the clearance AND
-                # the copper gap (eff - overlap) still clears the base pair
-                # value -- i.e. the violation exists only because of the rule.
-                # Those pairs are the structural population a registered
-                # check_dru floor gates; graders may treat them as advisory.
-                _rule_only = False
-                if _trule is not None:
-                    _base = _pair_cl(net1, net2, layer=seg1.layer, types=_types)
-                    _rule_only = (_eff - overlap) >= _base - _grade_tol(_base, clearance_margin)
-                _v = {
-                    'type': ('segment-segment-track-rule' if _rule_only
-                             else 'segment-segment'),
-                    'net1': net1_str,
-                    'net2': net2_str,
-                    'item1': graphic_item_label(seg1),
-                    'item2': graphic_item_label(seg2),
-                    'no_net': net1 == 0 or net2 == 0,
-                    'layer': seg1.layer,
-                    'overlap_mm': overlap,
-                    'loc1': (seg1.start_x, seg1.start_y, seg1.end_x, seg1.end_y),
-                    'loc2': (seg2.start_x, seg2.start_y, seg2.end_x, seg2.end_y),
-                    'closest_pt1': pt1,
-                    'closest_pt2': pt2,
-                }
-                if _rule_only:
-                    # full rule name; harness floors key on the prefix before
-                    # ':' (split(':')[0]) -- keep both derivable.
-                    _v['track_rule'] = _trule.name
-                _append_per_item(violations, _per_item_ss, _mark_rule(_v, _eff, _cyr),
-                                 seg1, seg2)
-
-            # Also check for segment crossings (different nets). Two tracks
-            # touch as well as cross (#1684); a graphic is not a track.
-            crosses, cross_point = segments_cross(
-                seg1, seg2, touching=not (seg1.graphic or seg2.graphic))
-            if crosses and _graphic_own_pad_pair(seg1, seg2, net1, net2):
-                # #908: a net's own track crossing its own footprint's copper
-                # -- the whole point of a SOT89 tab -- is not a violation. The
-                # exemption deliberately uses the OWN-PAD map, not
-                # `_graphic_pair_is_same_net`: the connectivity unification
-                # adds the net of every track that touches the art, so a
-                # FOREIGN track grazing it would exempt ITSELF and the
-                # crossing would go unreported. The own-pad map is derived
-                # from the owning footprint's pads alone and cannot be
-                # self-justified by the item under test.
-                crosses = False
-            if crosses:
-                net1_name = pcb_data.nets.get(net1, None)
-                net2_name = pcb_data.nets.get(net2, None)
-                net1_str = net1_name.name if net1_name else f"net_{net1}"
-                net2_str = net2_name.name if net2_name else f"net_{net2}"
-                # One crossing per place: a track through another's bend meets
-                # both of the bend's segments at that one point.
-                _at = (min(net1, net2), max(net1, net2), seg1.layer,
-                       round(cross_point[0], 3), round(cross_point[1], 3))
-                if _at in crossings_seen:
-                    continue
-                crossings_seen.add(_at)
-                violations.append({
-                    'type': 'segment-crossing',
-                    'net1': net1_str,
-                    'net2': net2_str,
-                    'item1': graphic_item_label(seg1),
-                    'item2': graphic_item_label(seg2),
-                    'no_net': net1 == 0 or net2 == 0,
-                    'layer': seg1.layer,
-                    'cross_point': cross_point,
-                    'loc1': (seg1.start_x, seg1.start_y, seg1.end_x, seg1.end_y),
-                    'loc2': (seg2.start_x, seg2.start_y, seg2.end_x, seg2.end_y),
-                })
-
-    # Check for same-net segment crossings using spatial index
-    if not quiet:
-        print("Checking for same-net segment crossings...")
-    same_net_checked = set()
-    for seg1 in pcb_data.segments:
-        net_id = seg1.net_id
-        if matching_net_ids is not None and net_id not in matching_net_ids:
-            continue
-        for seg2, net2 in spatial_idx.get_nearby_segments(seg1):
-            if net2 != net_id:
-                continue  # Different net
-            if seg1 is seg2:
-                continue
-            pair_key = (min(id(seg1), id(seg2)), max(id(seg1), id(seg2)))
-            if pair_key in same_net_checked:
-                continue
-            same_net_checked.add(pair_key)
-            crosses, cross_point = segments_cross(seg1, seg2)
-            if crosses:
-                net_name = pcb_data.nets.get(net_id, None)
-                net_str = net_name.name if net_name else f"net_{net_id}"
-                violations.append({
-                    'type': 'segment-crossing-same-net',
-                    'net1': net_str,
-                    'net2': net_str,
-                    'layer': seg1.layer,
-                    'cross_point': cross_point,
-                    'loc1': (seg1.start_x, seg1.start_y, seg1.end_x, seg1.end_y),
-                    'loc2': (seg2.start_x, seg2.start_y, seg2.end_x, seg2.end_y),
-                })
+        print("\nChecking clearances, holes, the board's edge and sizes...")
+    if _found.by_laser and not quiet:
+        print(f"  NOT GRADED (hole_to_hole): {_found.by_laser} pair(s) of two laser-drilled "
+              f"micro vias closer than the spacing that binds them -- KiCad's "
+              f"hole_to_hole grades no such pair")
 
     # Same-net SOFT JOINT: a DANGLING FREE END (a segment terminus that is NOT a
     # shared vertex, NOT on a via, and NOT on an own-net pad) that reaches the rest
@@ -9876,801 +8134,15 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                     })
 
 
-    # Check via-to-segment violations using spatial index
-    if not quiet:
-        print("Checking via-to-segment clearances...")
-    _per_item_vs = {}
-    for via in pcb_data.vias:
-        via_net = via.net_id
-        via_net_matches = matching_net_ids is None or via_net in matching_net_ids
-
-        # Check against segments on each copper layer (vias go through all layers)
-        for layer in routing_layers:
-            for obj, seg_net in spatial_idx.get_nearby_for_via(via, layer):
-                if not isinstance(obj, Segment):
-                    continue
-                seg = obj
-                if via_net == seg_net:
-                    continue  # Same net
-
-                seg_net_matches = matching_net_ids is None or seg_net in matching_net_ids
-                if not via_net_matches and not seg_net_matches:
-                    continue
-
-                _eff = _pair_cl(via_net, seg_net, layer=seg.layer,
-                                types=_gt((('via', None), (_seg_rule_type(seg), None)),
-                                          via, seg))
-                _cv = _coupled_cl(via_net, seg_net, 'via', 'track', (seg.layer,))
-                if _cv is not None:
-                    _eff = _cv
-                _eff, _cyr = _cy_pair(_eff, via, seg, (seg.layer,))
-                has_violation, overlap = check_via_segment_overlap(via, seg, _eff, clearance_margin)
-                if (not has_violation and overlap > 0.0     # #1803: accepted, counted
-                        and not _graphic_pair_is_same_net(seg, None, seg_net, via_net)):
-                    _note_within_margin(pcb_data, via_net, seg_net, overlap)
-                if has_violation and _graphic_pair_is_same_net(seg, None, seg_net, via_net):
-                    has_violation = False
-                    _own = _footprint_own_copper_owner(seg, None, seg_net, via_net)
-                    if _own:    # #995
-                        _accepted_edge.append(_footprint_own_copper_row(
-                            pcb_data, _own, via_net, seg.layer,
-                            _eff - overlap, (via.x, via.y)))
-                if has_violation and _FORCED_WINDOWS:
-                    # (a via on a pad its part's bridging shape covers, clear of the rest: forced_pad_windows)
-                    _fr = _forced_accept(pcb_data, seg, via, via_net, seg.layer, (via.x, via.y), _eff,
-                                         clearance_margin, _eff - overlap)
-                    if _fr is not None:
-                        has_violation = False
-                        if _fr:
-                            _accepted_edge.append(_fr)
-                if has_violation:
-                    via_net_name = pcb_data.nets.get(via_net, None)
-                    seg_net_name = pcb_data.nets.get(seg_net, None)
-                    via_net_str = via_net_name.name if via_net_name else f"net_{via_net}"
-                    seg_net_str = seg_net_name.name if seg_net_name else f"net_{seg_net}"
-                    _append_per_item(violations, _per_item_vs, _mark_rule({
-                        'type': 'via-segment',
-                        'item2': graphic_item_label(seg),
-                        'net1': via_net_str,
-                        'net2': seg_net_str,
-                        'layer': seg.layer,
-                        'overlap_mm': overlap,
-                        'via_loc': (via.x, via.y),
-                        'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                    }, _eff, _cyr), via, seg)
-
-    # #1181: copper lying INSIDE a filled graphic. The two loops above measure
-    # to the perimeter strokes, so a via or track wholly inside the shape
-    # touched none of them and graded clean while KiCad reports the short
-    # (esp_prog U2's tab, One-Air-Max USB1's shield). Only copper the stroke
-    # tests did NOT already reach is graded here, so nothing is counted twice;
-    # the waiver is the strokes' own (same net under unification, #995's
-    # accepted own-pad contact).
-    _filled = filled_graphic_shapes(pcb_data)
-    if _filled:
-        if not quiet:
-            print("Checking copper inside filled graphics...")
-        _vxy = (np.array([(v.x, v.y) for v in pcb_data.vias], dtype=np.float64)
-                if pcb_data.vias else np.empty((0, 2)))
-        _pad_list = [_p for _fp in (pcb_data.footprints or {}).values()
-                     for _p in (_fp.pads or ()) if not _pad_has_no_copper(_p)]
-        _pxy = (np.array([(_p.global_x, _p.global_y) for _p in _pad_list],
-                         dtype=np.float64) if _pad_list else np.empty((0, 2)))
-        _tracks_by_layer = defaultdict(list)
-        for _t in pcb_data.segments:
-            if not getattr(_t, 'graphic', False):
-                _tracks_by_layer[_t.layer].append(_t)
-        _txy = {ly: np.array([(t.start_x, t.start_y, t.end_x, t.end_y) for t in ts])
-                for ly, ts in _tracks_by_layer.items()}
-
-        def _name(nid):
-            n = pcb_data.nets.get(nid, None)
-            return n.name if n else f"net_{nid}"
-
-        for _sh in _filled:
-            _g0 = _sh.members[0]
-            _hw = max(copper_width(m) for m in _sh.members) / 2.0
-            _x0, _y0, _x1, _y1 = _sh._bbox
-            _shape_ok = matching_net_ids is None or _sh.net_id in matching_net_ids
-            if len(_vxy) and _sh.layer in routing_layers:
-                _near = np.nonzero((_vxy[:, 0] >= _x0) & (_vxy[:, 0] <= _x1)
-                                   & (_vxy[:, 1] >= _y0) & (_vxy[:, 1] <= _y1))[0]
-                for _i in _near:
-                    _v = pcb_data.vias[int(_i)]
-                    if _v.net_id == _sh.net_id and _sh.net_id:
-                        continue
-                    if not via_on_layer(_v, _sh.layer):
-                        continue    # #1268: a blind/micro via off this layer
-                    if not (_shape_ok or matching_net_ids is None
-                            or _v.net_id in matching_net_ids):
-                        continue
-                    if not _sh.contains(_v.x, _v.y):
-                        continue
-                    _eff = _pair_cl(_v.net_id, _sh.net_id, layer=_sh.layer,
-                                    types=_gt((('via', None), ('graphic', None)), _v, None))
-                    _r = (_v.size or 0.0) / 2.0
-                    _bd = _sh.boundary_distance(_v.x, _v.y)
-                    if _bd < _r + _hw + _eff - clearance_margin:
-                        continue    # the stroke test reached it (flagged or waived)
-                    if _graphic_pair_is_same_net(_g0, None, _sh.net_id, _v.net_id):
-                        _own = _footprint_own_copper_owner(_g0, None, _sh.net_id, _v.net_id)
-                        if _own:
-                            _accepted_edge.append(_footprint_own_copper_row(
-                                pcb_data, _own, _v.net_id, _sh.layer, 0.0, (_v.x, _v.y)))
-                        continue
-                    _fr = _forced_accept(pcb_data, _g0, _v, _v.net_id, _sh.layer, (_v.x, _v.y), _eff,
-                                         clearance_margin, -1.0)
-                    if _fr is not None:
-                        if _fr:
-                            _accepted_edge.append(_fr)
-                        continue    # (on a pad the shape covers: forced_pad_windows)
-                    violations.append(_mark_required({
-                        'type': 'via-segment',
-                        'item2': graphic_item_label(_g0),
-                        'net1': _name(_v.net_id), 'net2': _name(_sh.net_id),
-                        'layer': _sh.layer,
-                        'overlap_mm': _eff + _bd + _r,
-                        'via_loc': (_v.x, _v.y),
-                        'seg_loc': (_x0, _y0, _x1, _y1),
-                        'inside_filled': True,
-                    }, _eff))
-            # #1266: and a PAD wholly inside one -- esp_prog C3.2 (GND)
-            # placed inside U2's tab touched no stroke and graded clean. The
-            # depth is `pad_graphic_piece_overlap`'s, the measurement
-            # placement and check_assembly read.
-            if len(_pxy):
-                _near = np.nonzero((_pxy[:, 0] >= _x0) & (_pxy[:, 0] <= _x1)
-                                   & (_pxy[:, 1] >= _y0) & (_pxy[:, 1] <= _y1))[0]
-                _piece = None
-                for _i in _near:
-                    _p = _pad_list[int(_i)]
-                    if _p.net_id == _sh.net_id:
-                        continue    # the stroke loop's own same-net skip
-                    if not (_shape_ok or matching_net_ids is None
-                            or _p.net_id in matching_net_ids):
-                        continue
-                    _eff = _pad_pair_cl(_p, _sh.net_id, layer=_sh.layer)
-                    if any(check_pad_segment_overlap(_p, _m, _eff, routing_layers,
-                                                     clearance_margin)[0]
-                           for _m in _sh.members):
-                        continue    # the stroke test reached it (flagged or waived)
-                    if _piece is None:
-                        _piece = GraphicPiece(_sh.owner_ref, _sh.layer,
-                                              _sh.members, _sh, frozenset())
-                    _over, _c, _in = pad_graphic_piece_overlap(
-                        _p, _piece, _eff, routing_layers)
-                    if not _in:
-                        continue
-                    if _graphic_pair_is_same_net(_g0, None, _sh.net_id, _p.net_id, pad=True):
-                        _own = _footprint_own_copper_owner(_g0, None, _sh.net_id,
-                                                           _p.net_id)
-                        if _own:
-                            _accepted_edge.append(_footprint_own_copper_row(
-                                pcb_data, _own, _p.net_id, _sh.layer, 0.0,
-                                (_p.global_x, _p.global_y)))
-                        continue
-                    violations.append(_mark_required({
-                        'type': 'pad-segment',
-                        'item2': graphic_item_label(_g0),
-                        'no_net': _p.net_id == 0 or _sh.net_id == 0,
-                        'net1': _name(_p.net_id), 'net2': _name(_sh.net_id),
-                        'layer': _sh.layer,
-                        'overlap_mm': _over,
-                        'pad_loc': (_p.global_x, _p.global_y),
-                        'pad_ref': f"{_p.component_ref}.{_p.pad_number}",
-                        'seg_loc': (_x0, _y0, _x1, _y1),
-                        'closest_pt': (_p.global_x, _p.global_y),
-                        'inside_filled': True,
-                    }, _eff))
-            _arr = _txy.get(_sh.layer)
-            if _arr is None or not len(_arr):
-                continue
-            _near = np.nonzero((np.maximum(_arr[:, 0], _arr[:, 2]) >= _x0)
-                               & (np.minimum(_arr[:, 0], _arr[:, 2]) <= _x1)
-                               & (np.maximum(_arr[:, 1], _arr[:, 3]) >= _y0)
-                               & (np.minimum(_arr[:, 1], _arr[:, 3]) <= _y1))[0]
-            for _i in _near:
-                _t = _tracks_by_layer[_sh.layer][int(_i)]
-                if _t.net_id == _sh.net_id and _sh.net_id:
-                    continue
-                if not (_shape_ok or matching_net_ids is None
-                        or _t.net_id in matching_net_ids):
-                    continue
-                _mx, _my = (_t.start_x + _t.end_x) / 2.0, (_t.start_y + _t.end_y) / 2.0
-                _pin = next(((px, py) for px, py in ((_t.start_x, _t.start_y),
-                                                     (_t.end_x, _t.end_y), (_mx, _my))
-                             if _sh.contains(px, py)), None)
-                if _pin is None:
-                    continue
-                _eff, _trule = _track_pair_cl(_t.net_id, _sh.net_id, layer=_sh.layer,
-                                              types=_gt((('track', None), ('graphic', None)),
-                                                        _t, None))
-                if any(check_segment_overlap(_t, _m, _eff, clearance_margin)[0]
-                       for _m in _sh.members):
-                    continue        # the stroke test reached it (flagged or waived)
-                if _graphic_pair_is_same_net(_g0, _t, _sh.net_id, _t.net_id):
-                    _own = _footprint_own_copper_owner(_g0, _t, _sh.net_id, _t.net_id)
-                    if _own:
-                        _accepted_edge.append(_footprint_own_copper_row(
-                            pcb_data, _own, _t.net_id, _sh.layer, 0.0, _pin))
-                    continue
-                _fr = _forced_accept(pcb_data, _g0, _t, _t.net_id, _sh.layer, _pin, _eff, clearance_margin, -1.0)
-                if _fr is not None:
-                    if _fr:
-                        _accepted_edge.append(_fr)
-                    continue        # (on a pad the shape covers: forced_pad_windows)
-                violations.append(_mark_required({
-                    'type': 'segment-segment',
-                    'net1': _name(_t.net_id), 'net2': _name(_sh.net_id),
-                    'item1': '', 'item2': graphic_item_label(_g0),
-                    'no_net': _t.net_id == 0 or _sh.net_id == 0,
-                    'layer': _sh.layer,
-                    'overlap_mm': _eff + _sh.boundary_distance(*_pin) + _t.width / 2.0,
-                    'loc1': (_t.start_x, _t.start_y, _t.end_x, _t.end_y),
-                    'loc2': (_x0, _y0, _x1, _y1),
-                    'closest_pt1': _pin, 'closest_pt2': _pin,
-                    'inside_filled': True,
-                }, _eff))
-
-    # Check via-to-via violations using spatial index
-    if not quiet:
-        print("Checking via-to-via clearances...")
-    via_via_checked = set()
-    for via1 in pcb_data.vias:
-        net1 = via1.net_id
-        net1_matches = matching_net_ids is None or net1 in matching_net_ids
-
-        for via2, net2 in spatial_idx.get_nearby_vias(via1):
-            if via1 is via2:
-                continue
-
-            net2_matches = matching_net_ids is None or net2 in matching_net_ids
-            if not net1_matches and not net2_matches:
-                continue
-
-            pair_key = (min(id(via1), id(via2)), max(id(via1), id(via2)))
-            if pair_key in via_via_checked:
-                continue
-            via_via_checked.add(pair_key)
-            # Two vias whose copper shares no layer (a F.Cu-In1.Cu micro via
-            # over an In6.Cu-B.Cu one) have no copper to clear; their holes
-            # are graded by the hole checks. A board that lists no copper
-            # layers says nothing either way, so the pair is graded.
-            _l1 = set(via_copper_layers(via1, _board_copper))
-            _l2 = set(via_copper_layers(via2, _board_copper))
-            if _l1 and _l2 and not (_l1 & _l2):
-                continue
-
-            _eff = (apply_layer_rules(*_pair_rules(net1, net2, _gt((('via', None), ('via', None)),
-                                                                   via1, via2)),
-                                      stack=True)
-                    if net1 != net2 else _stack_cl(clearance))
-            _cv = _coupled_cl(net1, net2, 'via', 'via', _board_copper)
-            if _cv is not None:
-                _eff = _cv
-            _cyr = None
-            if net1 != net2:
-                _eff, _cyr = _cy_pair(_eff, via1, via2, _cy_layers(
-                    via_copper_layers(via1, _board_copper),
-                    via_copper_layers(via2, _board_copper)))
-            has_violation, overlap = check_via_via_overlap(via1, via2, _eff, clearance_margin)
-            if not has_violation and overlap > 0.0 and net1 != net2:   # #1803
-                _note_within_margin(pcb_data, net1, net2, overlap)
-            if has_violation:
-                net1_name = pcb_data.nets.get(net1, None)
-                net2_name = pcb_data.nets.get(net2, None)
-                net1_str = net1_name.name if net1_name else f"net_{net1}"
-                net2_str = net2_name.name if net2_name else f"net_{net2}"
-                violations.append(_mark_rule({
-                    'type': 'via-via' if net1 != net2 else 'via-via-same-net',
-                    'net1': net1_str,
-                    'net2': net2_str,
-                    'overlap_mm': overlap,
-                    'loc1': (via1.x, via1.y),
-                    'loc2': (via2.x, via2.y),
-                }, _eff, _cyr))
-
-    # Check pad-to-segment violations using spatial index
-    if not quiet:
-        print("Checking pad-to-segment clearances...")
-
-    pad_net_ids = list(pads_by_net.keys())
-    _per_item_ps = {}
-    for seg in pcb_data.segments:
-        seg_net = seg.net_id
-        seg_net_matches = matching_net_ids is None or seg_net in matching_net_ids
-
-        # Get pads near ANY cell the segment passes through (endpoint-only
-        # queries missed a pad grazed mid-run on a long segment -- false clean)
-        for pad, pad_net in spatial_idx.get_nearby_pads_for_segment(seg):
-            if pad_net == seg_net:
-                continue  # Same net
-            if _pad_land_is_clear(pad):
-                continue  # bare hole: covered by the copper-to-hole check
-            # Net-tie exemption (footprint net_tie_pad_groups): KiCad permits
-            # the tied net's copper to contact the partner pad where the
-            # collision point lies ON the tied net's own pad
-            # (DRC_ENGINE::IsNetTieExclusion) -- a Kelvin sense track exits
-            # dead-centre through its own tab. The waiver mirrors that
-            # locality: every point of the segment's violating span must keep
-            # its copper within reach of the own tie pad.
-            if hasattr(pcb_data, 'net_tie_exempt_pad_ids') and \
-                    id(pad) in pcb_data.net_tie_exempt_pad_ids(seg_net) and \
-                    _net_tie_span_waived(pcb_data, seg, seg_net, pad, clearance):
-                if kicad_tests_tie_waiver(seg, pad):
-                    continue
-                # #1737: KiCad reports this contact (item order). When the
-                # footprint nests the tied pad in its partner no landing
-                # avoids it: named, accepted. Otherwise a landing clear of
-                # the partner exists, so it is graded below as KiCad grades it.
-                if net_tie_landing_forced(pcb_data, seg_net, pad):
-                    _tie_cl = _pad_pair_cl(pad, seg_net, layer=seg.layer,
-                                           other_type=_seg_rule_type(seg), other=seg)
-                    if check_pad_segment_overlap(pad, seg, _tie_cl, routing_layers,
-                                                 clearance_margin)[0]:
-                        _touch = check_pad_segment_overlap(
-                            pad, seg, 0.0, routing_layers, 0.0)[0]
-                        _accepted_edge.append(_net_tie_order_row(
-                            pcb_data, seg, seg_net, pad, contact=bool(_touch)))
-                    continue
-            # A pad that one of the track's net already lies on as the board is
-            # given (PCBData.overlaid_pads) is one piece of copper with it
-            # before the track is: a contact there is named, accepted.
-            if id(pad) in pcb_data.overlaid_pads(seg_net):
-                _on_cl = _pad_pair_cl(pad, seg_net, layer=seg.layer,
-                                      other_type=_seg_rule_type(seg), other=seg)
-                if check_pad_segment_overlap(pad, seg, _on_cl, routing_layers,
-                                             clearance_margin)[0]:
-                    _touch = check_pad_segment_overlap(
-                        pad, seg, 0.0, routing_layers, 0.0)[0]
-                    _row = _forced_contact_row(
-                        pcb_data, pad, seg_net, seg.layer, (pad.global_x, pad.global_y),
-                        bool(_touch), seg, pcb_data.overlaid_pads(seg_net)[id(pad)][0][0])
-                    if _row:
-                        _accepted_edge.append(_row)
-                continue
-
-            pad_net_matches = matching_net_ids is None or pad_net in matching_net_ids
-            if not seg_net_matches and not pad_net_matches:
-                continue
-
-            _eff, _cyr = _pad_pair_cl(pad, seg_net, layer=seg.layer,
-                                      other_type=_seg_rule_type(seg), other=seg, want_rule=True)
-            has_violation, overlap, closest_pt = check_pad_segment_overlap(
-                pad, seg, _eff, routing_layers, clearance_margin
-            )
-            if (not has_violation and overlap > 0.0     # #1803: accepted, counted
-                    and not _graphic_pair_is_same_net(seg, None, seg_net, pad_net, pad=True)):
-                _note_within_margin(pcb_data, pad_net, seg_net, overlap)
-            if has_violation and _graphic_pair_is_same_net(seg, None, seg_net, pad_net, pad=True):
-                has_violation = False
-                _own = _footprint_own_copper_owner(seg, None, seg_net, pad_net)
-                if _own:    # #995: the part's own pad against its own copper
-                    _accepted_edge.append(_footprint_own_copper_row(
-                        pcb_data, _own, pad_net, seg.layer, _eff - overlap,
-                        closest_pt or (pad.global_x, pad.global_y)))
-            if has_violation:
-                pad_net_name = pcb_data.nets.get(pad_net, None)
-                seg_net_name = pcb_data.nets.get(seg_net, None)
-                pad_net_str = pad_net_name.name if pad_net_name else f"net_{pad_net}"
-                seg_net_str = seg_net_name.name if seg_net_name else f"net_{seg_net}"
-                _append_per_item(violations, _per_item_ps, _mark_rule({
-                    'type': 'pad-segment',
-                    'item2': graphic_item_label(seg),
-                    'no_net': pad_net == 0 or seg_net == 0,
-                    'net1': pad_net_str,
-                    'net2': seg_net_str,
-                    'layer': seg.layer,
-                    'overlap_mm': overlap,
-                    'pad_loc': (pad.global_x, pad.global_y),
-                    'pad_ref': f"{pad.component_ref}.{pad.pad_number}",
-                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                    'closest_pt': closest_pt,
-                }, _eff, _cyr), pad, seg)
-
-    # Check pad-to-via violations using spatial index
-    if not quiet:
-        print("Checking pad-to-via clearances...")
-
-    _pv_seen = set()  # a *.Cu pad is indexed on EVERY layer: test each pair once
-    for via in pcb_data.vias:
-        via_net = via.net_id
-        via_net_matches = matching_net_ids is None or via_net in matching_net_ids
-
-        for layer in routing_layers:
-            for pad, pad_net in spatial_idx.get_nearby_pads(via.x, via.y, layer):
-                if pad_net == via_net:
-                    continue  # Same net
-                if _pad_land_is_clear(pad):
-                    continue  # bare hole: covered by the drill-to-drill check
-                _pv_key = (id(pad), id(via))
-                if _pv_key in _pv_seen:
-                    continue  # already tested on another layer (the check is layer-independent)
-                _pv_seen.add(_pv_key)
-
-                pad_net_matches = matching_net_ids is None or pad_net in matching_net_ids
-                if not via_net_matches and not pad_net_matches:
-                    continue
-
-                _eff, _cyr = _pad_pair_cl(pad, via_net, other_type='via', other=via,
-                                          want_rule=True)
-                has_violation, overlap = check_pad_via_overlap(
-                    pad, via, _eff, routing_layers, clearance_margin
-                )
-                if not has_violation and overlap > 0.0:     # #1803
-                    _note_within_margin(pcb_data, pad_net, via_net, overlap)
-                if has_violation:
-                    pad_net_name = pcb_data.nets.get(pad_net, None)
-                    via_net_name = pcb_data.nets.get(via_net, None)
-                    pad_net_str = pad_net_name.name if pad_net_name else f"net_{pad_net}"
-                    via_net_str = via_net_name.name if via_net_name else f"net_{via_net}"
-                    violations.append(_mark_rule({
-                        'type': 'pad-via',
-                        'net1': pad_net_str,
-                        'net2': via_net_str,
-                        'overlap_mm': overlap,
-                        'pad_loc': (pad.global_x, pad.global_y),
-                        'pad_ref': f"{pad.component_ref}.{pad.pad_number}",
-                        'via_loc': (via.x, via.y),
-                    }, _eff, _cyr))
-
-    # Check pad-to-pad violations using spatial index (issue #234). Two pads of
-    # DIFFERENT nets that overlap (a short) or sit below clearance on a shared
-    # copper layer -- e.g. a placement step nudging a cap onto an IC pad. KiCad
-    # flags these (shorting_items / clearance); check_drc previously had only the
-    # pad-segment and pad-via passes.
-    if not quiet:
-        print("Checking pad-to-pad clearances...")
-    pad_pad_checked = set()
-    # Which footprint BLOCK owns each pad (#726 keys two blocks that share a
-    # reference apart), so this pass grades two different parts and the
-    # own-pad census below grades one part's pads.
-    _pad_block = {id(pd): key for key, fp in pcb_data.footprints.items()
-                  for pd in fp.pads}
-    for pad_net, pads in pads_by_net.items():
-        net1_matches = matching_net_ids is None or pad_net in matching_net_ids
-        for pad1 in pads:
-            if _pad_land_is_clear(pad1):
-                continue  # bare hole: no copper to short/graze
-            for layer in _expand_cu(pad1.layers, routing_layers):
-                if not layer.endswith('.Cu'):
-                    continue
-                for pad2, pad2_net in spatial_idx.get_nearby_pads_for_pad(pad1, layer):
-                    if pad2 is pad1:
-                        continue
-                    if pad2_net == pad_net and pad_net != 0:
-                        continue  # Same net -- allowed to touch. Net 0 is no net (#2327)
-                    if _pad_land_is_clear(pad2):
-                        continue  # bare hole: no copper to short/graze
-                    # Pads of ONE footprint are graded by the own-pad census
-                    # after the baseline is read (#1306), not here.
-                    _b1 = _pad_block.get(id(pad1))
-                    if _b1 is not None and _b1 == _pad_block.get(id(pad2)):
-                        continue
-                    net2_matches = matching_net_ids is None or pad2_net in matching_net_ids
-                    if not net1_matches and not net2_matches:
-                        continue
-                    pair_key = (min(id(pad1), id(pad2)), max(id(pad1), id(pad2)))
-                    if pair_key in pad_pad_checked:
-                        continue
-                    pad_pad_checked.add(pair_key)
-                    # both pads' overrides are folded in by _pad_pair_cl
-                    _eff, _cyr = _pad_pair_cl(pad1, pad2_net, other_pad=pad2, other_type='pad',
-                                              want_rule=True)
-                    has_violation, overlap, closest_pt = check_pad_pad_overlap(
-                        pad1, pad2, _eff, routing_layers, clearance_margin)
-                    if not has_violation and overlap > 0.0:     # #1803
-                        _note_within_margin(pcb_data, pad_net, pad2_net, overlap)
-                    if has_violation:
-                        n1 = pcb_data.nets.get(pad_net, None)
-                        n2 = pcb_data.nets.get(pad2_net, None)
-                        n1s = n1.name if n1 else f"net_{pad_net}"
-                        n2s = n2.name if n2 else f"net_{pad2_net}"
-                        violations.append(_mark_rule({
-                            'type': 'pad-pad',
-                            'net1': n1s,
-                            'net2': n2s,
-                            # A pad with no net cannot electrically short a net;
-                            # keep the clearance violation but not the SHORT tag.
-                            'no_net': pad_net == 0 or pad2_net == 0,
-                            'parts': [_b1, _pad_block.get(id(pad2))],
-                            'layer': layer,
-                            'overlap_mm': overlap,
-                            'pad_ref': f"{pad1.component_ref}.{pad1.pad_number}",
-                            'pad_ref2': f"{pad2.component_ref}.{pad2.pad_number}",
-                            'pad_loc': (pad1.global_x, pad1.global_y),
-                            'pad_loc2': (pad2.global_x, pad2.global_y),
-                            'closest_pt': closest_pt,
-                        }, _eff, _cyr))
-
-    # Dummy variables for compatibility with remaining code
-    via_net_ids = list(vias_by_net.keys())
-    matching_via_nets = matching_net_ids
-    matching_seg_net_set = matching_net_ids
-    matching_pad_nets = matching_net_ids
-
-    # Check hole-to-hole clearance (via drill to via drill)
-    if hole_to_hole_clearance > 0:
-        if not quiet:
-            print("Checking via drill hole-to-hole clearances...")
-        # Via drill hole-to-hole: vectorized over all via pairs. For each via i we
-        # compute the center distance to every via j>i at once; the violation test
-        # (overlap = drill_i/2 + drill_j/2 + clearance - dist > tolerance) and the
-        # reported overlap mirror check_via_drill_overlap exactly. The default
-        # clearance_margin there is 0.05, so tolerance = clearance * 0.05 (or
-        # the run's absolute margin, #1594).
-        all_vias = list(pcb_data.vias)
-        nv = len(all_vias)
-        # #1848: a `.kicad_dru` hole_to_hole rule sets the spacing of the drill
-        # pairs it binds (last match wins, `A.Via_Type` and the resolver's
-        # other conditions), replacing the run's one value above or below it.
-        # The fab floor pins it up only for two mechanically drilled holes; a
-        # pair with a laser-drilled micro via (two adjacent layers, #1844) is
-        # held to the rule, else Board Setup's min_hole_to_hole, alone. A rule
-        # with a severity still binds its pairs, and the severity pass then
-        # leaves an `ignore` one's ungraded. No rule: the one value, as before.
-        from design_rules import laser_drilled_span as _h2h_laser_span
-        from geometry_utils import via_copper_layers as _h2h_span
-        _h2h_dr = None
-        _h2h_pinned = set()            # rules the fab floor pinned up
-        _h2h_bound = hole_to_hole_clearance
-        _h2h_fab = 0.0
-        _h2h_board = None              # Board Setup's min_hole_to_hole
-        try:
-            import copy as _h2h_copy
-            from dataclasses import replace as _h2h_replace
-            from design_rules import (DesignRules as _H2HDR, Unsupported as _H2HUns,
-                                      parse_condition as _h2h_parse,
-                                      _coupled_terms as _h2h_coupled)
-            from fab_tiers import physical_fab_floor as _h2h_floor
-            _dr = _H2HDR.from_project(pcb_data, pcb_file, copper_layers=_board_copper)
-            _h2h_board = _dr.board_min.get('min_hole_to_hole')
-
-            def _h2h_severity_rule(r):
-                """A rule the resolver skips for its severity alone, read."""
-                try:
-                    cond = (_h2h_parse(r.condition_src)
-                            if r.condition_src is not None else None)
-                except _H2HUns as e:
-                    return _h2h_replace(r, unsupported=f"condition: {e}")
-                coupled, apart = _h2h_coupled(cond) if cond is not None else (False, False)
-                return _h2h_replace(r, unsupported=None, condition=cond,
-                                    coupled=coupled, keep_apart=apart)
-            _h2h_all = [(_h2h_severity_rule(r) if 'hole_to_hole' in r.constraints
-                         and str(r.unsupported or '').startswith('severity') else r)
-                        for r in _dr.rules]
-            _h2h_rules = [r for r in _h2h_all if 'hole_to_hole' in r.constraints]
-            for _r in _h2h_rules:
-                if _r.unsupported:
-                    _note_not_graded('hole_to_hole', _r.name, _r.unsupported)
-                    if not quiet:
-                        print(f"  NOT GRADED (hole_to_hole): rule '{_r.name}' "
-                              f"({_r.unsupported}) -- the drills it binds are graded "
-                              f"at {hole_to_hole_clearance:.4g} mm; KiCad still enforces it")
-            if any(not r.unsupported for r in _h2h_rules):
-                _h2h_dr = _h2h_copy.copy(_dr)
-                _h2h_dr.rules = _h2h_all
-                _h2h_dr._cache = {}
-                _h2h_fab = float(_h2h_floor(len(_board_copper) or 2).get('hole_to_hole') or 0.0)
-                _h2h_bound = max([hole_to_hole_clearance, _h2h_fab]
-                                 + [float(r.constraints['hole_to_hole'].get('min') or 0.0)
-                                    for r in _h2h_rules if not r.unsupported])
-        except Exception as _h2he:                             # noqa: BLE001
-            if not quiet:
-                print(f"  (hole_to_hole rules unavailable: {_h2he})")
-
-        def _h2h_required(item_a, item_b, laser=False):
-            """(spacing, rule name or None) of one drill pair; ``laser``: one
-            of its holes is a laser-drilled micro via."""
-            if _h2h_dr is not None:
-                c = _h2h_dr.resolve('hole_to_hole', item_a(), item_b(), None)
-                if c.min_rule and c.min is not None:
-                    if laser:
-                        return float(c.min), c.min_rule
-                    if float(c.min) < _h2h_fab - 1e-9:
-                        _h2h_pinned.add(c.min_rule)
-                    return max(float(c.min), _h2h_fab), c.min_rule
-            if laser and _h2h_board is not None:
-                return float(_h2h_board), None
-            return hole_to_hole_clearance, None
-
-        def _h2h_mark(row, req, rule, laser=False):
-            if rule:
-                row.update(required_mm=req, rule=rule, required_source=(
-                    f"fab floor, over rule '{rule}'" if rule in _h2h_pinned
-                    else f"rule '{rule}'"))
-            if laser:
-                # the fab floor's drill spacing is for two mechanical holes
-                row.update(laser_drilled=True, required_mm=req)
-            return row
-        # Each via's copper span as a bit mask: KiCad grades no drill pair
-        # whose spans share no copper layer (two blind vias on opposite
-        # halves of the stack), and no pair of two laser drills at all
-        # (both measured on kicad-cli 10.0.6). Such laser pairs are counted
-        # and named in one line rather than graded.
-        _bit = {layer: 1 << n for n, layer in enumerate(_board_copper)}
-        _all_bits = sum(_bit.values()) or 1        # no layer list: every via shares
-        vspan = np.array([sum(_bit.get(layer, 0) for layer in _h2h_span(v, _board_copper))
-                          or _all_bits for v in all_vias], dtype=np.int64)
-        vlaser = np.array([_h2h_laser_span(getattr(v, 'via_type', None),
-                                           _h2h_span(v, _board_copper), _board_copper)
-                           for v in all_vias], dtype=bool)
-        _laser_pairs = 0
-        # the widest spacing any pair can be held to (a rule, or Board Setup's
-        # value for a laser pair): the vectorised pass keeps every pair within
-        # it, and each is re-read against its own value
-        _h2h_wide = max(_h2h_bound, float(_h2h_board or 0.0))
-        if nv >= 2:
-            vx = np.array([v.x for v in all_vias], dtype=np.float64)
-            vy = np.array([v.y for v in all_vias], dtype=np.float64)
-            vdrill = np.array([v.drill for v in all_vias], dtype=np.float64)
-            if matching_via_nets is None:
-                vmatch = None
-            else:
-                vmatch = np.array([v.net_id in matching_via_nets for v in all_vias], dtype=bool)
-            tolerance = _grade_tol(hole_to_hole_clearance, 0.05)
-            for i in range(nv - 1):
-                required = vdrill[i] / 2 + vdrill[i + 1:] / 2 + hole_to_hole_clearance
-                actual = np.sqrt((vx[i] - vx[i + 1:]) ** 2 + (vy[i] - vy[i + 1:]) ** 2)
-                overlap = required - actual
-                if _h2h_wide <= hole_to_hole_clearance + 1e-12:
-                    viol = overlap > tolerance
-                else:
-                    # every pair a rule could hold wider; each is re-read below
-                    viol = overlap + (_h2h_wide - hole_to_hole_clearance) > 0
-                viol &= (vspan[i] & vspan[i + 1:]) != 0
-                if vmatch is not None:
-                    # Skip pairs where neither net matches the filter.
-                    viol &= vmatch[i] | vmatch[i + 1:]
-                for k in np.nonzero(viol)[0].tolist():
-                    via1 = all_vias[i]
-                    via2 = all_vias[i + 1 + k]
-                    _laser = bool(vlaser[i] or vlaser[i + 1 + k])
-                    _req, _rule = _h2h_required(lambda: _h2h_dr.via_item(via1),
-                                                lambda: _h2h_dr.via_item(via2), _laser)
-                    _ov = float(overlap[k]) + (_req - hole_to_hole_clearance)
-                    if _ov <= _grade_tol(_req, 0.05):
-                        continue
-                    if vlaser[i] and vlaser[i + 1 + k]:
-                        _laser_pairs += 1
-                        continue
-                    net1_name = pcb_data.nets.get(via1.net_id, None)
-                    net2_name = pcb_data.nets.get(via2.net_id, None)
-                    net1_str = net1_name.name if net1_name else f"net_{via1.net_id}"
-                    net2_str = net2_name.name if net2_name else f"net_{via2.net_id}"
-                    violations.append(_h2h_mark({
-                        'type': 'via-drill-hole',
-                        'net1': net1_str,
-                        'net2': net2_str,
-                        'overlap_mm': _ov,
-                        'loc1': (via1.x, via1.y),
-                        'loc2': (via2.x, via2.y),
-                    }, _req, _rule, _laser))
-        if _laser_pairs and not quiet:
-            print(f"  NOT GRADED (hole_to_hole): {_laser_pairs} pair(s) of two laser-drilled "
-                  f"micro vias closer than the spacing that binds them -- KiCad's "
-                  f"hole_to_hole grades no such pair")
-
-        # Check via drill to pad drill (through-hole pads)
-        # NOTE: Hole-to-hole clearance applies regardless of net (manufacturing constraint)
-        if not quiet:
-            print("Checking via drill to pad drill clearances...")
-        # Flatten through-hole pads (SMD pads have no drill) keeping their net key,
-        # then vectorize each via against all of them. Iteration order (via outer,
-        # pad inner in pads_by_net order) and the overlap formula match the scalar
-        # check_pad_drill_via_overlap so the violation list is identical.
-        th_pads = []
-        th_pad_nets = []
-        for pad_net, pads in pads_by_net.items():
-            for pad in pads:
-                if pad.drill <= 0:
-                    continue  # SMD pad
-                th_pads.append(pad)
-                th_pad_nets.append(pad_net)
-        if th_pads and all_vias:
-            # Each pad hole as its drill CAPSULE (slot-aware, see
-            # pad_drill_capsule): distance is via-centre to the capsule axis,
-            # radius is the slot's SHORT dimension. Round drills degenerate to
-            # the old centre-to-centre circle test.
-            from kicad_parser import pad_drill_capsule
-            _caps = [pad_drill_capsule(p) for p in th_pads]
-            p1x = np.array([c[0][0] for c in _caps], dtype=np.float64)
-            p1y = np.array([c[0][1] for c in _caps], dtype=np.float64)
-            p2x = np.array([c[1][0] for c in _caps], dtype=np.float64)
-            p2y = np.array([c[1][1] for c in _caps], dtype=np.float64)
-            prad = np.array([c[2] for c in _caps], dtype=np.float64)
-            cdx = p2x - p1x
-            cdy = p2y - p1y
-            clen2 = cdx * cdx + cdy * cdy
-            safe_clen2 = np.where(clen2 > 0, clen2, 1.0)
-            if matching_pad_nets is None:
-                pmatch = None
-            else:
-                pmatch = np.array([pn in matching_pad_nets for pn in th_pad_nets], dtype=bool)
-            tolerance = _grade_tol(hole_to_hole_clearance, 0.05)
-            for _vi, via in enumerate(all_vias):
-                _vlaser = bool(vlaser[_vi])
-                via_matches = matching_via_nets is None or via.net_id in matching_via_nets
-                required = prad + via.drill / 2 + hole_to_hole_clearance
-                t = np.clip(((via.x - p1x) * cdx + (via.y - p1y) * cdy) / safe_clen2, 0.0, 1.0)
-                actual = np.sqrt((via.x - (p1x + t * cdx)) ** 2 + (via.y - (p1y + t * cdy)) ** 2)
-                overlap = required - actual
-                if _h2h_wide <= hole_to_hole_clearance + 1e-12:
-                    viol = overlap > tolerance
-                else:
-                    viol = overlap + (_h2h_wide - hole_to_hole_clearance) > 0
-                # Skip (via, pad) where neither net matches the filter. When the via
-                # matches, every pad is checked; otherwise only filter-matching pads.
-                if not via_matches and pmatch is not None:
-                    viol &= pmatch
-                for k in np.nonzero(viol)[0].tolist():
-                    pad = th_pads[k]
-                    pad_net = th_pad_nets[k]
-                    _req, _rule = _h2h_required(lambda: _h2h_dr.via_item(via),
-                                                lambda: _h2h_dr.pad_item(pad), _vlaser)
-                    _ov = float(overlap[k]) + (_req - hole_to_hole_clearance)
-                    if _ov <= _grade_tol(_req, 0.05):
-                        continue
-                    via_net_name = pcb_data.nets.get(via.net_id, None)
-                    pad_net_name = pcb_data.nets.get(pad_net, None)
-                    via_net_str = via_net_name.name if via_net_name else f"net_{via.net_id}"
-                    pad_net_str = pad_net_name.name if pad_net_name else f"net_{pad_net}"
-                    same_net = pad_net == via.net_id
-                    violations.append(_h2h_mark({
-                        'type': 'pad-drill-via-drill-same-net' if same_net else 'pad-drill-via-drill',
-                        'net1': pad_net_str,
-                        'net2': via_net_str,
-                        'overlap_mm': _ov,
-                        'pad_loc': (pad.global_x, pad.global_y),
-                        'pad_ref': f"{pad.component_ref}.{pad.pad_number}",
-                        'via_loc': (via.x, via.y),
-                    }, _req, _rule, _vlaser))
-
-    # Copper-to-hole clearance, KiCad's hole_clearance, in ONE pass (#1850):
-    # every via drill, plated and NPTH hole against the copper of each track,
-    # via and pad of another net (`hole_rule_grade`). The value is KiCad's: a
-    # pad clearance override floored at the board minimum, else the last
-    # `.kicad_dru` hole_clearance rule that binds the pair, else the board
-    # minimum -- `via_hole_clearance` when the caller resolved it apart
-    # (check_drc's main: an explicit --hole-clearance or the project's
-    # min_hole_clearance, NOT the fab_floor_origin; #1914). At a hole with no
-    # copper around it (an NPTH hole, #233; a plated hole whose ring does not
-    # cover its drill, #441; a flush peg, #1753) this tool's own floor stands
-    # too, the one the router holds those walls at: `hole_clearance` (the
-    # fab-floor origin included, #1038), raised for a track to the NPTH fab
-    # floor and for a track or a via to the copper clearance.
-    if not quiet:
-        print("Checking copper-to-hole clearances...")
-    _seg_arrays = None  # (sx1, sy1, sx2, sy2, dx, dy, safe_len2, sw), built by the slot-edge check
-    _via_hc = hole_clearance if via_hole_clearance is None else via_hole_clearance
-
-    def _hole_pad_pair_cl(hole_pad, copper_pad, layer):
-        return _pad_pair_cl(hole_pad, copper_pad.net_id, layer=layer, other_pad=copper_pad)
-
-    _hrows, _hunread = hole_rule_grade(pcb_data, _hole_dr, _board_copper, clearance,
-                                       clearance_margin, matching_net_ids,
-                                       board_min=float(_via_hc or 0.0),
-                                       no_copper_floor=float(hole_clearance or 0.0),
-                                       pad_pair_clearance=_hole_pad_pair_cl)
-    violations.extend(r for r in _hrows if not r.get('accepted'))
-    _accepted_edge.extend(r for r in _hrows if r.get('accepted'))
-    for _nm, _why in _hunread.items():
-        if _nm in _hole_named:
-            continue
-        _note_not_graded('hole_clearance', _nm, _why)
-        if not quiet:
-            print(f"  NOT GRADED (hole_clearance): rule '{_nm}' ({_why}) -- "
-                  f"the copper-to-hole pairs it may decide are graded at the "
-                  f"board minimum here; KiCad still enforces it")
-
-    # ... and what a `physical_hole_clearance` rule holds a hole off, the
-    # copper of its own net included (#2303)
-    _any_net = [r for r in (_cy_dr.rules if _cy_dr is not None else ())
+    _any_net = [r for r in (_dr.rules if _dr is not None else ())
                 if 'physical_hole_clearance' in r.constraints and r.unsupported is None]
     if _any_net and not quiet:
         print("Rules on what a hole keeps from anything, its own net's copper too (.kicad_dru physical_hole_clearance): "
               + ", ".join(f"'{r.name}':{(r.constraints['physical_hole_clearance'].get('min') or 0):g}" for r in _any_net))
-    _prows, _punread = physical_hole_grade(pcb_data, _cy_dr, _board_copper, clearance_margin, matching_net_ids)
+    _prows, _punread = physical_hole_grade(pcb_data, _dr, _board_copper, clearance_margin, matching_net_ids)
+    _said = {r.name: r.severity for r in (_dr.rules if _dr is not None else ())}
+    for _v in _prows:
+        _v['_by'] = 'rule', _v['rule'], _said.get(_v['rule'])
     violations.extend(_prows)
     for _nm, _why in _punread.items():
         _note_not_graded('physical_hole_clearance', _nm, _why)
@@ -10678,27 +8150,19 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             print(f"  NOT GRADED (physical_hole_clearance): rule '{_nm}' ({_why}) -- the "
                   f"items it may bind are not graded here; KiCad still enforces it")
 
-    # Check board edge clearances. Measure to the real Edge.Cuts outline (outer
-    # ring + interior cutouts) when the parser found one, so copper routed into a
-    # cutout/slot/notch -- which sits inside the bounding box -- is caught (issue
-    # #236). Otherwise tracks and vias measure to the bounding-box rectangle,
-    # given to them AS a ring (see the block below).
     board_bounds = pcb_data.board_info.board_bounds
-    # Honor the board's own copper_edge_clearance DRC severity (#427): when the
-    # project sets it to 'ignore', KiCad runs NO board-edge check (its oracle
-    # reports zero), so grading it here only manufactures phantom
-    # SEGMENT-BOARD-EDGE items the board deliberately suppressed. Skip to match.
+    # (#427: of a board whose project says to ignore the clearance to its edge KiCad asks nothing there, and neither does this)
     edge_ignored = respect_edge_severity and edge_clearance_severity(pcb_file) == 'ignore'
 
-    # #962: footprint graphic copper OFF the outline. Graded here, OUTSIDE the
-    # edge-clearance gate below and before any --nets filter:
+    # #962: footprint graphic copper OFF the outline. Graded whatever the edge's
+    # clearance, severity or --nets say:
     # - copper past the board edge is not a clearance question, so an edge
     #   clearance of 0 or a severity of `ignore` must not hide it;
     # - graphic copper is net 0, which a --nets filter would drop.
     # One row per SHAPE (KiCad reports one item), waived only for board-level
     # art and board-outline owners; a lock is not a waiver (see
-    # graphic_owner_state). Its segments are then kept out of the #908
-    # `immutable-graphic` waiver below, so no accepted row can consume
+    # graphic_owner_state). What is accepted of its segments at the edge below
+    # (#908, `immutable-graphic`) goes, so no accepted row can consume
     # KiCad's matching finding in kicad_drc_compare.
     _gcensus = footprint_graphic_outline_census(pcb_data)
     _graphic_row_by_seg = {}
@@ -10774,240 +8238,33 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             else:
                 _kept_rows.append(_v)
         violations[:] = _kept_rows
-    _graphic_placement_grazes = {}
     if board_bounds and effective_board_edge_clearance > 0 and edge_ignored and not quiet:
         print("Skipping board edge clearances "
               "(project sets copper_edge_clearance severity to 'ignore')...")
     if board_bounds and effective_board_edge_clearance > 0 and not edge_ignored:
-        edge_rings, edge_outer, edge_cutouts = board_edge_geometry(pcb_data.board_info)
-        # The pad check below keeps the parser's own geometry: placement
-        # legality calls check_pad_board_edge with exactly these rings, and
-        # `--check-pad-edge` must report the same overlap it does.
-        pad_edge_rings, pad_edge_outer = edge_rings, edge_outer
-        # No ring from the parser -- a plain 4-segment rectangle, which
-        # extract_board_contours deliberately returns as no outline, or an
-        # Edge.Cuts that does not chain into one. Tracks and vias are then
-        # measured to the bounding-box rectangle, and it is given to them AS A
-        # RING, so they take the one path every other outline takes: its
-        # off-board test and its edge-exempt-pad acceptance below. The
-        # rectangle is the same geometry the old bounding-box-only checks
-        # measured, so no distance changes; what they lacked was the
-        # acceptance. #441: the router lands tracks on edge-launch SMA pins
-        # inside the board's own 0.5 mm edge rule, by design
-        # (obstacle_map._edge_band_pad_layer_exemption), and 5 such tracks on
-        # one board counted as real DRC only because its outline is 4
-        # gr_lines.
-        bounds_ring = not edge_rings
-        if bounds_ring:
-            x0, y0, x1, y1 = board_bounds
-            _rect = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-            edge_rings, edge_outer = [_rect], [_rect]
         if not quiet:
             print("Checking board edge clearances "
-                  f"({'bounding box' if bounds_ring else 'real Edge.Cuts outline'})...")
-
-        # Near-edge pad copper: a track whose edge-violating portion lies INSIDE an
-        # (edge-exempt) pad adds no NEW edge-violating copper -- the pad copper was
-        # already there, and pads are edge-exempt by design (--check-pad-edge off: a
-        # placed part cannot be moved off the outline). ottercast_audio R7.2: a track
-        # lands on a pad placed 0.39mm from a 0.5mm-rule edge; the pad is exempt, so
-        # the track running into it must be too. Build the near-edge pad set once.
-        _edge_pads = []
-        _ep_edge = {}  # id(pad) -> pad copper's own min distance to the outline
-        # Grid-quantization allowance (~grid_step/2 for the default 0.05 routing
-        # grid): a track routed right ALONGSIDE an edge-exempt pad snaps to grid
-        # nodes, so a sampled centre point can land ~grid_step/2 shy of literally
-        # overlapping the pad copper (ottercast R7.2: a +3V3 tap sample sits 0.085mm
-        # from a pad whose half-width reach is 0.0635mm -- a 0.021mm quantization
-        # sliver). Treat the track as touching the pad within this tolerance. Only
-        # loosens the TOUCH test; the pad-closer-to-edge guard below stays strict, so
-        # a track poking genuinely CLOSER to the edge than the pad is still a real graze.
-        _edge_touch_quant = 0.025
-        # #1678: a .kicad_dru edge_clearance rule sets the floor of the tracks
-        # and vias it binds, as KiCad grades them, below the fab floor and
-        # the Board Setup minimum too. A rule whose condition cannot be decided
-        # for the item fails it only short of the lower of its values, and
-        # between the two publishes it as undecided.
-        from design_rules import PadEdgeRules
-        try:
-            _edge_rules = PadEdgeRules(pcb_data, pcb_file)
-            if not _edge_rules.copper_rules:
-                _edge_rules = None
-        except (OSError, ValueError):
-            _edge_rules = None
-
-        def _copper_edge_range(net_id, kind, layer=None):
-            if _edge_rules is None:
-                return effective_board_edge_clearance, effective_board_edge_clearance
-            lo, hi, _name = _edge_rules.for_copper(int(net_id or 0), kind,
-                                                   effective_board_edge_clearance, layer)
-            return lo, hi
-        _reach_floor = effective_board_edge_clearance
-        if _edge_rules is not None:
-            _reach_floor = max([effective_board_edge_clearance]
-                               + [v for _r, _a, v in _edge_rules.copper_rules])
-        if edge_rings:
-            for _pd in (p for fp in pcb_data.footprints.values() for p in fp.pads):
-                if getattr(_pd, 'pad_type', '') == 'np_thru_hole' or not (_pd.size_x and _pd.size_y):
-                    continue  # NPTH has no copper
-                _ext = max(_pd.size_x, _pd.size_y) / 2.0 + _reach_floor + 0.05
-                if _point_to_rings_distance(_pd.global_x, _pd.global_y, edge_rings) <= _ext:
-                    _edge_pads.append(_pd)
-                    _ep_edge[id(_pd)] = min((_point_to_rings_distance(px, py, edge_rings)
-                                             for px, py in _pad_perimeter_points(_pd)),
-                                            default=_point_to_rings_distance(
-                                                _pd.global_x, _pd.global_y, edge_rings))
-
-        def _seg_edge_all_in_pads(seg, floor):
-            """True iff every board-edge-violating point of ``seg`` is COVERED by a
-            near-edge (edge-exempt) pad: the track copper TOUCHES the pad copper (the
-            centreline is within a half-width of it) AND that point is no closer to the
-            outline than the pad's own copper -- so the pad already establishes the
-            near-edge copper there and the track adds no new edge exposure (ottercast
-            R7.2: a +3V3 tap runs into / alongside a pad placed 0.39mm from a 0.5mm
-            edge). A point CLOSER to the edge than every touching pad is a REAL graze."""
-            if not _edge_pads:
-                return False
-            half = seg.width / 2.0
-            req = floor + half
-            L = math.hypot(seg.end_x - seg.start_x, seg.end_y - seg.start_y)
-            steps = max(2, int(L / 0.05) + 1)
-            saw_viol = False
-            for i in range(steps + 1):
-                t = i / steps
-                x = seg.start_x + t * (seg.end_x - seg.start_x)
-                y = seg.start_y + t * (seg.end_y - seg.start_y)
-                pt_edge = _point_to_rings_distance(x, y, edge_rings)
-                if pt_edge < req:
-                    saw_viol = True
-                    covered = any(point_to_pad_distance(x, y, _pd) <= half + _edge_touch_quant
-                                  and _ep_edge[id(_pd)] <= pt_edge - half + 1e-6
-                                  for _pd in _edge_pads)
-                    if not covered:
-                        return False  # closer to the edge than any touching pad -> real
-            return saw_viol
-
-        # Check segments
-        for seg in pcb_data.segments:
-            seg_matches = matching_seg_net_set is None or seg.net_id in matching_seg_net_set
-            if matching_seg_net_set is not None and not seg_matches:
-                continue
-            # The pad-covered EXEMPTION is a geometric fact (a track running into
-            # an edge-exempt pad adds no new edge copper), independent of the
-            # grid-quantization margin: a covered segment must PUBLISH as accepted
-            # -- so kicad_drc_compare subtracts the matching kicad
-            # copper_edge_clearance -- whether its overlap is 8um or 100um. Decide
-            # coverage on the STRICT (margin-0) geometry first; only NON-exempt
-            # grazes are then margin-gated into a real failure (ottercast R7.2: two
-            # +3V3 taps graze 0.008/0.020mm, below the 0.025mm margin, but are
-            # pad-covered -- they were silently margin-dropped and left their kicad
-            # findings orphaned as false-negative alarms).
-            _seg_floor, _seg_hi = effective_board_edge_clearance, effective_board_edge_clearance
-            if not getattr(seg, 'graphic', False):
-                _seg_floor, _seg_hi = _copper_edge_range(seg.net_id, 'track', seg.layer)
-            s_viol, s_overlap, s_edge = check_segment_board_edge_poly(
-                seg, edge_rings, edge_outer, edge_cutouts,
-                _seg_floor, 0.0)
-            if not s_viol:
-                if _seg_hi > _seg_floor and check_segment_board_edge_poly(
-                        seg, edge_rings, edge_outer, edge_cutouts, _seg_hi, 0.0)[0]:
-                    _net = pcb_data.nets.get(seg.net_id, None)
-                    _accepted_edge.append({
-                        'type': 'segment-board-edge',
-                        'net1': _net.name if _net else f"net_{seg.net_id}",
-                        'edge': 'edge', 'item1': graphic_item_label(seg), 'layer': seg.layer,
-                        'overlap_mm': 0.0,
-                        'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                        'accepted': 'edge-rule-undecided',
-                    })
-                continue  # no sub-rule edge graze at all
-            net_name = pcb_data.nets.get(seg.net_id, None)
-            net_str = net_name.name if net_name else f"net_{seg.net_id}"
-            if s_edge != "off-board" and _seg_edge_all_in_pads(seg, _seg_floor):
-                _accepted_edge.append({
-                    'type': 'segment-board-edge', 'net1': net_str, 'edge': s_edge,
-                    'item1': graphic_item_label(seg),
-                    'layer': seg.layer, 'overlap_mm': s_overlap,
-                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                    'accepted': 'edge-exempt-pad',
-                })
-                continue
-            if getattr(seg, 'graphic', False):
+                  f"({'real Edge.Cuts outline' if board_edge_geometry(pcb_data.board_info)[0] else 'bounding box'})...")
+        # what a part has drawn at the edge (`_drawn`): accepted, but where --baseline shows that a move of the part brought it there; and
+        # not at all where the shape has its row of copper off the board above
+        _known, _accepted_edge, _moved_there = _accepted_edge, [], {}
+        for _v in _known:
+            seg = _v.pop('_drawn', None)
+            if seg is not None:
                 if id(seg) in _graphic_flagged:
-                    continue    # graded once, per shape, as graphic-off-board
-                _grow = _graphic_row_by_seg.get(id(seg), {})
-                _owner = getattr(seg, 'owner_ref', '')
-                _origin = _graphic_origin(_owner)
-                if (_origin == 'placement'
-                        and _grow.get('owner_state') not in GRAPHIC_WAIVED_STATES
-                        and (s_edge == "off-board" or s_overlap > _grade_tol(
-                            effective_board_edge_clearance, clearance_margin))):
-                    # #962: a graze a PART MOVE created (the owner's pose
-                    # differs from --baseline). The #908 waiver is for
-                    # inherited art; it cannot erase a placement-created
-                    # change. Aggregated per shape after the loop.
-                    _k = '%s|%s|%s' % (_owner, _grow.get('uuid', ''), _grow.get('seg_loc'))
-                    _prev = _graphic_placement_grazes.get(_k)
-                    if _prev is None or s_overlap > _prev['overlap_mm']:
-                        _graphic_placement_grazes[_k] = {
-                            'type': 'graphic-board-edge', 'net1': net_str,
-                            'edge': s_edge, 'item1': graphic_item_label(seg),
-                            'owner_ref': _owner,
-                            'owner_state': _grow.get('owner_state', ''),
-                            'origin': 'placement',
-                            'layer': seg.layer, 'overlap_mm': s_overlap,
-                            'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                        }
                     continue
-                # #908: a GRAPHIC near the board edge is the board author's
-                # own library art -- watchy's PCB antenna runs 0.218mm into
-                # its own edge zone. No routing pass can fix it (moving a
-                # part's copper is precisely what #908 forbids), so counting
-                # it would put a permanent, unactionable regression into every
-                # corpus A/B and every review-routed-board sign-off. PUBLISHED
-                # as an accepted class, not dropped -- the same
-                # publish-don't-drop contract as the pad-covered class above.
-                # #962: this now covers copper INSIDE the outline only (the
-                # off-board part is graphic-off-board above), and the row says
-                # WHY it is accepted: `origin` is inherited (unmoved against
-                # --baseline), unverified (no baseline given) or board-level.
-                _accepted_edge.append({
-                    'type': 'segment-board-edge', 'net1': net_str,
-                    'edge': s_edge, 'item1': graphic_item_label(seg),
-                    'layer': seg.layer, 'overlap_mm': s_overlap,
-                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                    'accepted': 'immutable-graphic',
-                    'owner_state': _grow.get('owner_state', ''),
-                    'origin': _origin,
-                })
-                continue
-            # not exempt -> real only if it clears the grid-quantization margin.
-            # Derived from the STRICT result already computed above (identical
-            # distances, only the tolerance differs) -- re-running the check at
-            # the margin doubled the full outline-ring scan per segment.
-            if s_edge == "off-board" or s_overlap > _grade_tol(_seg_floor, clearance_margin):
-                violations.append({
-                    'type': 'segment-board-edge', 'net1': net_str, 'edge': s_edge,
-                    'item1': graphic_item_label(seg),
-                    'layer': seg.layer, 'overlap_mm': s_overlap,
-                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                })
-            else:
-                # Strictly positive but sub-margin: grid-quantization noise
-                # (ghoul 0.8um, dilemma 2-4um at the 0.20 floor). PUBLISH as
-                # accepted -- kicad-cli grades the exact metric and reports
-                # these, so kicad_drc_compare must subtract its finding rather
-                # than alarm it as a kicad-only divergence (#448, same
-                # publish-don't-drop contract as the pad-covered class above).
-                _accepted_edge.append({
-                    'type': 'segment-board-edge', 'net1': net_str, 'edge': s_edge,
-                    'item1': graphic_item_label(seg),
-                    'layer': seg.layer, 'overlap_mm': s_overlap,
-                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                    'accepted': 'quantization-margin',
-                })
+                _grow = _graphic_row_by_seg.get(id(seg), {})
+                _v.update(owner_state=_grow.get('owner_state', ''), origin=_graphic_origin(seg.owner_ref))
+                if (_v['origin'] == 'placement' and _v['owner_state'] not in GRAPHIC_WAIVED_STATES
+                        and _v['overlap_mm'] > _grade_tol(effective_board_edge_clearance, clearance_margin)):
+                    _k = '%s|%s|%s' % (seg.owner_ref, _grow.get('uuid', ''), _grow.get('seg_loc'))
+                    if _v['overlap_mm'] > _moved_there.get(_k, {}).get('overlap_mm', -1.0):
+                        _moved_there[_k] = {**{k: x for k, x in _v.items() if k != 'accepted'},
+                                            'type': 'graphic-board-edge', 'owner_ref': seg.owner_ref}
+                    continue
+            _accepted_edge.append(_v)
         # #962: one row per shape for a graze a part move created
-        violations.extend(_graphic_placement_grazes.values())
+        violations.extend(_moved_there.values())
         if not quiet:
             _acc_g = [a for a in _accepted_edge if a.get('accepted') == 'immutable-graphic']
             if _acc_g:
@@ -11019,184 +8276,6 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                           '; pass --baseline <input board> to grade grazes a part '
                           'move created' if _by.get('unverified') else ''))
 
-        # Check vias
-        for via in pcb_data.vias:
-            via_matches = matching_via_nets is None or via.net_id in matching_via_nets
-            if matching_via_nets is not None and not via_matches:
-                continue
-            # One STRICT check; the margined verdict is derived from it (same
-            # distances, different tolerance -- avoids a second ring scan).
-            _via_floor, _via_hi = _copper_edge_range(via.net_id, 'via')
-            s_viol, s_overlap, s_edge = check_via_board_edge_poly(
-                via, edge_rings, edge_outer, edge_cutouts,
-                _via_floor, 0.0)
-            has_violation = s_viol and (
-                s_edge == "off-board"
-                or s_overlap > _grade_tol(_via_floor, clearance_margin))
-            if not s_viol and _via_hi > _via_floor and check_via_board_edge_poly(
-                    via, edge_rings, edge_outer, edge_cutouts, _via_hi, 0.0)[0]:
-                _net = pcb_data.nets.get(via.net_id, None)
-                _accepted_edge.append({
-                    'type': 'via-board-edge',
-                    'net1': _net.name if _net else f"net_{via.net_id}", 'edge': 'edge',
-                    'overlap_mm': 0.0, 'via_loc': (via.x, via.y),
-                    'accepted': 'edge-rule-undecided',
-                })
-            if s_viol:
-                net_name = pcb_data.nets.get(via.net_id, None)
-                net_str = net_name.name if net_name else f"net_{via.net_id}"
-            # Via-in-edge-pad exemption (#448, via analog of the ottercast
-            # R7.2 segment rule): a via whose barrel lands ON an (edge-exempt)
-            # pad's copper, and whose ring stays no closer to the outline than
-            # the pad's own copper already is, adds no NEW edge exposure --
-            # the last-resort via-in-pad rescue (#189) legitimately taps USB
-            # connector pads that overhang the outline (crkbd rJ1 VBUSR).
-            if s_viol and s_edge != "off-board" and _edge_pads:
-                _via_edge_d = _point_to_rings_distance(via.x, via.y, edge_rings) - via.size / 2.0
-                if any(point_to_pad_distance(via.x, via.y, _pd) <= via.size / 2.0 + _edge_touch_quant
-                       and _ep_edge[id(_pd)] <= _via_edge_d + 1e-6
-                       for _pd in _edge_pads):
-                    _accepted_edge.append({
-                        'type': 'via-board-edge', 'net1': net_str, 'edge': s_edge,
-                        'overlap_mm': s_overlap, 'via_loc': (via.x, via.y),
-                        'accepted': 'edge-exempt-pad',
-                    })
-                    continue
-            if has_violation:
-                violations.append({
-                    'type': 'via-board-edge',
-                    'net1': net_str,
-                    'edge': s_edge,
-                    'overlap_mm': s_overlap,
-                    'via_loc': (via.x, via.y),
-                })
-            elif s_viol:
-                # sub-margin graze: publish accepted (quantization; see the
-                # matching segment branch above)
-                _accepted_edge.append({
-                    'type': 'via-board-edge', 'net1': net_str, 'edge': s_edge,
-                    'overlap_mm': s_overlap, 'via_loc': (via.x, via.y),
-                    'accepted': 'quantization-margin',
-                })
-
-        # ZONE/pour copper is INTENTIONALLY not edge-graded here (#513 item 18,
-        # implemented in c7fb340 and then deliberately reverted). KiCad's filler
-        # clips fill at the board outline by the ZONE's clearance only, so when
-        # the copper_edge_clearance rule is larger the fill genuinely violates
-        # it and kicad-cli flags it (healthypi_sensor's 1.8V pour, rule 0.2 vs
-        # zone clearance 0.09) -- but we leave that class to the KiCad oracle
-        # (kicad_drc_compare's refilled staged copy) on purpose:
-        #  - our own outputs carry NO stored (filled_polygon ...) geometry, so
-        #    a stored-fill check never fires on them, and grading zone OUTLINES
-        #    instead manufactures phantoms (KiCad refills clip at the outline;
-        #    measured: 3 phantom findings on healthypi step9, kicad-cli zero);
-        #  - on human/reference boards the fab-floor-pinned grade flagged fills
-        #    kicad-cli accepts (14/59 corpus originals, e.g. rc2014's 0.1mm
-        #    fill vs its own 0.075 rule), inflating original_routed_violations
-        #    baselines with a class kicad never confirms.
-        # If this is ever revisited, grade STORED fills only, at the board's
-        # OWN copper_edge_clearance (un-pinned), to fire exactly where kicad
-        # fires.
-
-        # NPTH SLOT (milled oval) holes are board edge to KiCad (#448): its edge
-        # provider grades copper proximity to a slot's hole wall as
-        # copper_edge_clearance, while ROUND NPTH drills stay in the
-        # hole_clearance / copper-to-hole domain (verified with kicad-cli 10
-        # probes on sofle_pico: a track 0.22mm from the SW25 2.8x1.5 slot flags
-        # copper_edge_clearance; the same track 0.10mm from a round 3.0mm NPTH
-        # flags nothing). Grade tracks and vias against each slot capsule at the
-        # same effective edge clearance, with EXACT capsule distance -- these
-        # breaches are often a few um (sofle SW25A: 13.5um under the 0.3 rule),
-        # so ring sampling error would swallow them.
-        _slot_caps = npth_slot_capsules(pcb_data)
-        if _slot_caps and pcb_data.segments:
-            # Reuse the copper-to-hole check's per-segment arrays when it ran
-            # (slots are NPTH pads, so they are always in its holes list);
-            # build them only if that block was skipped.
-            if _seg_arrays is None:
-                _bx1 = np.array([s.start_x for s in pcb_data.segments], dtype=np.float64)
-                _by1 = np.array([s.start_y for s in pcb_data.segments], dtype=np.float64)
-                _bx2 = np.array([s.end_x for s in pcb_data.segments], dtype=np.float64)
-                _by2 = np.array([s.end_y for s in pcb_data.segments], dtype=np.float64)
-                _bdx, _bdy = _bx2 - _bx1, _by2 - _by1
-                _blen2 = _bdx * _bdx + _bdy * _bdy
-                _seg_arrays = (_bx1, _by1, _bx2, _by2, _bdx, _bdy,
-                               np.where(_blen2 > 0, _blen2, 1.0),
-                               np.array([s.width for s in pcb_data.segments], dtype=np.float64))
-            _esw = _seg_arrays[7]
-            _edge_tol = _grade_tol(effective_board_edge_clearance, clearance_margin)
-            # #1678: each track's and via's own floor (`_copper_edge_range`)
-            _seg_floors = effective_board_edge_clearance
-            if _edge_rules is not None:
-                _seg_floors = np.array(
-                    [(effective_board_edge_clearance if getattr(s, 'graphic', False)
-                      else _copper_edge_range(s.net_id, 'track', s.layer)[0])
-                     for s in pcb_data.segments], dtype=np.float64)
-
-            for (_h1x, _h1y), (_h2x, _h2y), _hr, _slot_ref in _slot_caps:
-                _d = _np_capsule_to_tracks(_h1x, _h1y, _h2x, _h2y, *_seg_arrays[:7])
-                _hdx, _hdy = _h2x - _h1x, _h2y - _h1y
-                _hlen2 = _hdx * _hdx + _hdy * _hdy
-                _ovl = (_seg_floors + _esw / 2.0) - (_d - _hr)
-                for _k in np.nonzero(_ovl > 1e-9)[0].tolist():
-                    seg = pcb_data.segments[_k]
-                    if matching_seg_net_set is not None and seg.net_id not in matching_seg_net_set:
-                        continue
-                    net_name = pcb_data.nets.get(seg.net_id, None)
-                    net_str = net_name.name if net_name else f"net_{seg.net_id}"
-                    _v = {
-                        'type': 'segment-board-edge', 'net1': net_str,
-                        'item1': graphic_item_label(seg),
-                        'edge': 'npth-slot', 'layer': seg.layer,
-                        'overlap_mm': float(_ovl[_k]), 'slot_ref': _slot_ref,
-                        'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                    }
-                    if _ovl[_k] > _edge_tol:
-                        violations.append(_v)
-                    else:  # sub-margin: publish accepted (quantization)
-                        _v['accepted'] = 'quantization-margin'
-                        _accepted_edge.append(_v)
-                for via in pcb_data.vias:
-                    if matching_via_nets is not None and via.net_id not in matching_via_nets:
-                        continue
-                    _t = 0.0 if _hlen2 <= 0 else max(0.0, min(1.0, ((via.x - _h1x) * _hdx + (via.y - _h1y) * _hdy) / _hlen2))
-                    _vd = math.hypot(via.x - (_h1x + _t * _hdx), via.y - (_h1y + _t * _hdy)) - _hr
-                    _vovl = (_copper_edge_range(via.net_id, 'via')[0] + via.size / 2.0) - _vd
-                    if _vovl > 1e-9:
-                        net_name = pcb_data.nets.get(via.net_id, None)
-                        net_str = net_name.name if net_name else f"net_{via.net_id}"
-                        _v = {
-                            'type': 'via-board-edge', 'net1': net_str,
-                            'edge': 'npth-slot', 'overlap_mm': float(_vovl),
-                            'slot_ref': _slot_ref, 'via_loc': (via.x, via.y),
-                        }
-                        if _vovl > _edge_tol:
-                            violations.append(_v)
-                        else:
-                            _v['accepted'] = 'quantization-margin'
-                            _accepted_edge.append(_v)
-
-        # A line on the Margin layer: KiCad holds copper off it as off the edge
-        from margin_layer import asked as _margin_asked, rows as _margin_rows
-        for _it, _kind, _short in _margin_rows(
-                pcb_data, [s for s in pcb_data.segments if not getattr(s, 'graphic', False)
-                           and (matching_seg_net_set is None or s.net_id in matching_seg_net_set)],
-                [v for v in pcb_data.vias if matching_via_nets is None or v.net_id in matching_via_nets]):
-            _net = pcb_data.nets.get(_it.net_id, None)
-            _v = {'type': f'{_kind}-board-edge', 'net1': _net.name if _net else f"net_{_it.net_id}", 'edge': 'Margin', 'overlap_mm': _short,
-                  **(dict(via_loc=(_it.x, _it.y)) if _kind == 'via' else
-                     dict(item1=graphic_item_label(_it), layer=_it.layer, seg_loc=(_it.start_x, _it.start_y, _it.end_x, _it.end_y)))}
-            if _short > _grade_tol(_margin_asked(pcb_data), clearance_margin):
-                violations.append(_v)
-            else:
-                _v['accepted'] = 'quantization-margin'
-                _accepted_edge.append(_v)
-
-        # Check pads (issue #236). Off by default: pad-to-edge violations are
-        # almost always pre-existing edge-connector pads on the bare board (the
-        # router never places pads), so flagging them by default just adds noise
-        # to routed-board grading. Enable with --check-pad-edge to catch a
-        # placement step that pushed a component off the board / into a cutout.
         if not check_pad_edge and not quiet:
             # SAY that it was not checked. The severity-ignore case one branch
             # up prints a "Skipping..." line and this one printed nothing at
@@ -11222,144 +8301,14 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                 # top-priority placement defect was looked for at all.
                 print("Checking pad-to-board-edge clearances "
                       "(--check-pad-edge is on)...")
-            # #1615: a .kicad_dru edge_clearance rule sets the clearance of
-            # the pads it binds, as KiCad grades them; a pad an unmodelled
-            # rule may bind is graded at the lower of its possible values
-            from design_rules import PadEdgeRules
-            try:
-                pad_edge_rules = PadEdgeRules(pcb_data, pcb_file)
-            except (OSError, ValueError):
-                pad_edge_rules = None
-            for pad_net, pads in pads_by_net.items():
-                if matching_pad_nets is not None and pad_net not in matching_pad_nets:
-                    continue
-                for pad in pads:
-                    if _pad_has_no_copper(pad):
-                        continue  # No copper on this pad (pure NPTH)
-                    pad_edge_floor = (pad_edge_rules.for_pad(pad, effective_board_edge_clearance)[0]
-                                      if pad_edge_rules is not None
-                                      else effective_board_edge_clearance)
-                    has_violation, overlap, edge = check_pad_board_edge(
-                        pad, pad_edge_rings, pad_edge_outer, edge_cutouts,
-                        pad_edge_floor, board_bounds, clearance_margin)
-                    if has_violation:
-                        net_name = pcb_data.nets.get(pad_net, None)
-                        net_str = net_name.name if net_name else f"net_{pad_net}"
-                        violations.append({
-                            'type': 'pad-board-edge',
-                            'net1': net_str,
-                            'edge': edge,
-                            'overlap_mm': overlap,
-                            'pad_ref': f"{pad.component_ref}.{pad.pad_number}",
-                            'pad_loc': (pad.global_x, pad.global_y),
-                        })
-
-    # Check track widths and via/hole sizes against the fab floor (issue #176).
-    # Unlike the clearance checks these are per-object (one net), so the net filter
-    # applies to that single net.
-    if check_sizes:
-        if not quiet:
-            print("Checking track widths and via/hole sizes...")
-        for seg in pcb_data.segments:
-            if matching_net_ids is not None and seg.net_id not in matching_net_ids:
-                continue
-            if getattr(seg, 'graphic', False):
-                # Footprint / board graphic copper (#908, #337): a filled
-                # fp_poly's STROKE is an outline width, not a track width --
-                # the copper is the fill. KiCad's track_width constraint
-                # applies to PCB_TRACK only, never to a shape, so grading
-                # the perimeter segments here manufactured 8 permanent
-                # 'track-width' rows on a SOT-89 tab (run 26, esp_prog).
-                continue
-            _tf = _track_floor(seg)
-            too_thin, shortfall = check_track_width(seg, _tf, size_margin)
-            if too_thin:
-                net_name = pcb_data.nets.get(seg.net_id, None)
-                net_str = net_name.name if net_name else f"net_{seg.net_id}"
-                violations.append({
-                    'type': 'track-width',
-                    'net1': net_str,
-                    'layer': seg.layer,
-                    'width': seg.width,
-                    'min_width': _tf,
-                    'shortfall_mm': shortfall,
-                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                })
-            _tc = _track_ceiling(seg)
-            if _tc is not None and seg.width > _tc + max(size_margin, SIZE_EPS_MM):
-                violations.append({
-                    'type': 'track-width',
-                    'net1': (pcb_data.nets[seg.net_id].name if seg.net_id in pcb_data.nets
-                             else f"net_{seg.net_id}"),
-                    'layer': seg.layer,
-                    'width': seg.width,
-                    'max_width': _tc,
-                    'shortfall_mm': seg.width - _tc,
-                    'seg_loc': (seg.start_x, seg.start_y, seg.end_x, seg.end_y),
-                })
-        for via in pcb_data.vias:
-            if matching_net_ids is not None and via.net_id not in matching_net_ids:
-                continue
-            _vd, _vh = _via_floors(via)
-            dia_bad, drill_bad, dia_short, drill_short = check_via_size(
-                via, _vd, _vh, size_margin)
-            _ring_floor = _via_ring_floor(via)
-            ring_bad, ring_short = check_via_annular(via, _ring_floor,
-                                                     size_margin)
-            if ring_bad:
-                net_name = pcb_data.nets.get(via.net_id, None)
-                violations.append({
-                    'type': 'via-annular',
-                    'net1': net_name.name if net_name else f"net_{via.net_id}",
-                    'size': via.size,
-                    'drill': via.drill,
-                    'ring': (via.size - via.drill) / 2.0,
-                    'min_ring': _ring_floor,
-                    'shortfall_mm': ring_short,
-                    'via_loc': (via.x, via.y),
-                })
-            if dia_bad or drill_bad:
-                net_name = pcb_data.nets.get(via.net_id, None)
-                net_str = net_name.name if net_name else f"net_{via.net_id}"
-                if dia_bad:
-                    violations.append({
-                        'type': 'via-size',
-                        'net1': net_str,
-                        'size': via.size,
-                        'min_size': _vd,
-                        'shortfall_mm': dia_short,
-                        'via_loc': (via.x, via.y),
-                        **({'via_type': 'micro'}
-                           if getattr(via, 'via_type', None) == 'micro' else {}),
-                        **({'laser_drilled': True} if _size_rules is not None
-                           and _size_rules.via_laser_drilled(via) else {}),
-                    })
-                if drill_bad:
-                    violations.append({
-                        'type': 'via-drill-size',
-                        'net1': net_str,
-                        'drill': via.drill,
-                        'min_drill': _vh,
-                        'shortfall_mm': drill_short,
-                        'via_loc': (via.x, via.y),
-                        **({'via_type': 'micro'}
-                           if getattr(via, 'via_type', None) == 'micro' else {}),
-                        **({'laser_drilled': True} if _size_rules is not None
-                           and _size_rules.via_laser_drilled(via) else {}),
-                        # #502: the drill against the board it is plated through
-                        **({'aspect_ratio': round(_thick / via.drill, 2),
-                            'max_aspect_ratio': _aspect, 'board_thickness_mm': _thick}
-                           if _aspect and via.drill > 0
-                           and getattr(via, 'via_type', 'through') == 'through' else {}),
-                    })
 
     if via_in_paste:
-        _via_in_paste_pass(pcb_data, matching_via_nets, _baseline_pd, violations,
+        _via_in_paste_pass(pcb_data, matching_net_ids, _baseline_pd, violations,
                            _accepted_edge, quiet)
         # (and, of the solder mask, copper in the opening of another net's pad)
         _mask_opening_pass(pcb_data, matching_net_ids, _baseline_pd, _accepted_edge, quiet)
         # (and vias in the opening of a pad of their own net)
-        _via_beside_own_pad_pass(pcb_data, matching_via_nets, _baseline_pd, _accepted_edge, quiet)
+        _via_beside_own_pad_pass(pcb_data, matching_net_ids, _baseline_pd, _accepted_edge, quiet)
     _keepout_pass(pcb_data, routing_layers, matching_net_ids, _baseline_pd,
                   violations, _accepted_edge,
                   _grade_tol(clearance, clearance_margin), quiet)
@@ -11384,103 +8333,21 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     # thermal-via pads with no net). A pair merely closer than clearance is
     # library pad geometry no placement or routing step changes; KiCad
     # reports it as `clearance` and it is counted here, not graded.
-    _own_reach = max([clearance] + list(_ncl_by_id.values())
-                     + list((_lcl or {}).values())
-                     + [getattr(pd, 'local_clearance', 0.0) or 0.0
-                        for fp in pcb_data.footprints.values()
-                        for pd in fp.pads])
-    _own = footprint_own_pad_census(
-        pcb_data, clearance, routing_layers,
-        clearance_of=lambda a, b: _pad_pair_cl(a, b.net_id, other_pad=b,
-                                               other_type='pad'),
-        clearance_margin=clearance_margin, reach=_own_reach)['rows']
-    if matching_net_ids is not None:
-        _own = [r for r in _own if r['net_id_a'] in matching_net_ids
-                or r['net_id_b'] in matching_net_ids]
-    _own_inherited = set()
-    if _baseline_pd is not None and any(r['contact'] for r in _own):
-        _own_inherited = {
-            (r['ref'], r['index_a'], r['index_b'])
-            for r in footprint_own_pad_census(
-                _baseline_pd, contacts_only=True,
-                routing_layers=routing_layers)['rows']}
-    _own_gaps = 0
-    _own_counts = {'violation': 0, 'inherited': 0}
-    # #1628: the gaps are not graded (no placement or routing step changes
-    # library pad geometry), but each one is a `clearance` ERROR in KiCad's
-    # own DRC, so it is published: an accepted row per pair (WARNINGS below,
-    # a --json count, board_score's and check_complete's disclosure, and its
-    # own channel in kicad_drc_compare), at KiCad's severity for the check.
-    _own_gap_rows = []
-    _own_proj_sev = project_rule_severities(pcb_file)
-    if severity_overrides:
-        _own_proj_sev = dict(_own_proj_sev, **severity_overrides)
-    _own_gap_sev = effective_severity('clearance', None, _own_proj_sev)
-    # #1706: a .kicad_dru clearance rule the channels above do not model
-    # (an insideCourtyard() scope, say) may decide a pair KiCad then does not
-    # report; ask it before publishing the pair as a certain KiCad error.
-    _own_rule = _own_gap_rule_pass(pcb_file, pcb_data, _board_copper, _unmodelled_clr,
-                                   _own, routing_layers, clearance_margin)
-    _own_cleared = {}
-    for r in _own:
-        if not r['contact']:
-            _own_gaps += 1
-            _rr = _own_rule.get((r['ref'], r['index_a'], r['index_b']))
-            if _rr is not None and _rr['state'] == 'cleared':
-                _own_cleared[_rr['rule']] = _own_cleared.get(_rr['rule'], 0) + 1
-                continue
-            _req = r['required_mm']
-            _sev = _own_gap_sev
-            if _rr is not None and _rr['state'] == 'priced':
-                _req = _rr['required_mm']
-                if _rr['severity'] == 'warning' and _sev == 'error':
-                    _sev = 'warning'
-            if _sev != 'ignore':
-                _row = {
-                    'type': 'pad-pad', 'own_footprint': True,
-                    'accepted': 'own-footprint-gap',
-                    'kicad_severity': _sev,
-                    'net1': r['net_a'] or f"net_{r['net_id_a']}",
-                    'net2': r['net_b'] or f"net_{r['net_id_b']}",
-                    'no_net': r['no_net'], 'layer': r['layer'],
-                    'overlap_mm': round(r['overlap_mm'] + _req - r['required_mm'], 4),
-                    'required_mm': _req,
-                    'gap_mm': round(r['required_mm'] - r['overlap_mm'], 4),
-                    'pad_ref': f"{r['ref']}.{r['pad_a']}",
-                    'pad_ref2': f"{r['ref']}.{r['pad_b']}",
-                    'pad_loc': r['pad_loc_a'], 'pad_loc2': r['pad_loc_b'],
-                    'closest_pt': r['closest_pt']}
-                if _rr is not None and _rr['state'] == 'priced':
-                    _row['rule'] = _rr['rule']
-                elif _rr is not None:
-                    # KiCad may not report it: the rule decides on a term
-                    # this grader cannot read (#1528's tag)
-                    _row['unverified_rule'] = _rr['rule']
-                    _row['unverified_binds'] = 'maybe'
-                _own_gap_rows.append(_row)
-            continue
-        _v = _mark_required({
-            'type': 'pad-pad',
-            'own_footprint': True,
-            'net1': r['net_a'] or f"net_{r['net_id_a']}",
-            'net2': r['net_b'] or f"net_{r['net_id_b']}",
-            'no_net': r['no_net'],
-            'layer': r['layer'],
-            'overlap_mm': r['overlap_mm'],
-            'pad_ref': f"{r['ref']}.{r['pad_a']}",
-            'pad_ref2': f"{r['ref']}.{r['pad_b']}",
-            'pad_loc': r['pad_loc_a'],
-            'pad_loc2': r['pad_loc_b'],
-            'closest_pt': r['closest_pt'],
-        }, r['required_mm'])
-        if (r['ref'], r['index_a'], r['index_b']) in _own_inherited:
-            _v['accepted'] = 'inherited-own-pad-contact'
-            _accepted_edge.append(_v)
-            _own_counts['inherited'] += 1
-        else:
-            violations.append(_v)
-            _own_counts['violation'] += 1
-    _accepted_edge.extend(_own_gap_rows)
+    _own_gap_rows = [r for r in _accepted_edge if r.get('accepted') == 'own-footprint-gap']
+    _own = [v for v in violations if v.get('own_footprint')]
+    _had = set()
+    if _own and _baseline_pd is not None:
+        _had = {(r['ref'], r['index_a'], r['index_b'])
+                for r in footprint_own_pad_census(_baseline_pd, routing_layers)['rows']}
+    _came = [v for v in _own if v['_pads'] in _had]
+    for _v in _came:
+        _v['accepted'] = 'inherited-own-pad-contact'
+        _accepted_edge.append(_v)
+    violations = [v for v in violations if v.get('accepted') != 'inherited-own-pad-contact']
+    for _v in (*_own, *_own_gap_rows):
+        del _v['_pads']
+    _own_counts = {'violation': len(_own) - len(_came), 'inherited': len(_came)}
+    _own_gaps = len(_own_gap_rows)
     if not quiet and (_own_gaps or any(_own_counts.values())):
         print("Pads of one footprint (#1306): %d in contact on different nets "
               "(violations), %d inherited from --baseline (accepted); %d "
@@ -11491,14 +8358,6 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                  '; pass --baseline <input board> to accept the contacts its '
                  'footprints already had' if _own_counts['violation']
                  and _baseline_pd is None else ''))
-    if not quiet and _own_cleared:
-        # #1706: the rule decides them, so KiCad reports none
-        print(f"  {sum(_own_cleared.values())} of those pair(s) are cleared by a "
-              f".kicad_dru rule KiCad applies to them ("
-              + ', '.join(f"'{n}' {c}" for n, c in sorted(_own_cleared.items()))
-              + ": the gap meets the rule, or the rule's severity is ignore; a "
-                "courtyard term is read as that footprint's own pads) -- KiCad "
-                "reports none of them, so they are not listed")
 
     # #1528: a clearance item graded at the class or layer value that an
     # UNMODELLED .kicad_dru clearance rule (insideCourtyard(), a layer clause
@@ -11507,8 +8366,11 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     # tagged with the rule (`unverified_rule`) and counted apart, so the
     # ordinary class violations and the ones KiCad may not report are told
     # apart. The rule itself stays NOT GRADED above.
-    _unverified_rule_pass(pcb_file, pcb_data, _board_copper, _unmodelled_clr,
+    _unverified_rule_pass(pcb_file, pcb_data, _board_copper, _unread_clearance,
                           violations, clearance, clearance_margin, quiet)
+    # (#1706: and so the pads of one part that are nearer than that)
+    _unverified_rule_pass(pcb_file, pcb_data, _board_copper, _unread_clearance,
+                          _own_gap_rows, clearance, clearance_margin, quiet=True)
 
     # #1626: grade at the severity KiCad gives each finding. A .kicad_dru
     # rule's own `(severity warning)`, or the project's `rule_severities`
@@ -11517,15 +8379,15 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     # project `ignore` is a check KiCad does not run: dropped, and counted on
     # one line. Unset stays an error.
     violations, _sev_warn, _sev_ignored = _severity_pass(
-        pcb_file, pcb_data, violations, clearance, severity_overrides, _chan,
-        _pair_base, _lcl, _pad_copper, _board_copper, _size_rules,
-        graded_floors={**{t: hole_to_hole_clearance for t in DRILL_SPACING_TYPES},
-                       **{t: effective_board_edge_clearance
-                          for t, k in KICAD_SEVERITY_KEY.items()
-                          if k == 'copper_edge_clearance'}},
-        courtyards=_courtyards)
+        pcb_file, pcb_data, violations, clearance, severity_overrides,
+        {**{t: hole_to_hole_clearance for t in DRILL_SPACING_TYPES},
+         **{t: effective_board_edge_clearance
+            for t, k in KICAD_SEVERITY_KEY.items()
+            if k == 'copper_edge_clearance'}})
     _accepted_edge.extend(_sev_warn)
     _accepted_edge.extend(_sev_ignored)
+    for _v in _accepted_edge:
+        _v.pop('_by', None)             # (who asked: for the severities alone)
     if not quiet and _sev_ignored:
         from collections import Counter as _C1626
         _by = _C1626((r['type'], r['severity_source']) for r in _sev_ignored)

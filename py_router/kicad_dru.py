@@ -484,9 +484,9 @@ def read_board_unmodelled_clearance_rules(board_path: str, copper_layers: List[s
 #: 10.0.9, tests/test_rule_layer_clause.py). `silk_clearance`, `text_height`,
 #: `text_thickness` and `connection_width` report warnings alone. The kinds that change a fill and report nothing
 #: (`zone_connection`, `thermal_relief_gap`, `thermal_spoke_width`) are not
-#: among them. `hole_clearance` is not either: check_drc grades it
-#: (`check_drc.hole_rule_grade`, a rule-area condition by where each item
-#: stands) and names a rule whose condition it cannot read, and so is
+#: among them. `hole_clearance` is not either: check_drc grades it (a
+#: rule-area condition by where each item stands) and names a rule whose
+#: condition it cannot read, and so is
 #: `physical_hole_clearance` (#2303, `check_drc.physical_hole_grade`).
 #: `physical_clearance` binds silkscreen and footprint graphics too
 #: (kicad-cli 10.0.6), which check_drc does not grade against copper. A

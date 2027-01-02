@@ -161,8 +161,7 @@ MATCHED_KINDS = frozenset({'length', 'skew'})
 # grades it as KiCad's too_many_vias does. `hole_clearance` too, unless the
 # step that installs the rules routes to it (#1853,
 # `hole_rule_routing.mark_honoured`: the route step does, for every rule
-# whose condition it reads), and check_drc grades it
-# (`check_drc.hole_rule_grade`).
+# whose condition it reads), and check_drc grades it.
 ROUTER_UNHONOURED_KINDS = frozenset({'annular_width', 'via_count', 'hole_clearance'})
 #: why each ROUTER_UNHONOURED_KINDS kind is not honoured, as `unsupported()` says it
 _ROUTER_UNHONOURED_WHY = {

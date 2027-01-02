@@ -36,12 +36,11 @@ board minimum flags none.
   * the last matching rule wins, both orders;
   * an area drawn on B.Cu binds B.Cu copper only;
   * a rule naming an area the board does not draw binds nothing
-    (`missing_area`) -- check_drc names it NOT GRADED rather than reading
-    its negation (`not_missing`) as matching every item.
+    (`missing_area`), and its negation (`not_missing`) everything.
 
 Checks:
   1. check_drc flags exactly kicad-cli's pairs for each rule file, and names
-     no rule NOT GRADED but the missing area's;
+     no rule NOT GRADED;
   2. the gate refuses a via or track inside the rule where the rule binds,
      and the same copper where it does not bind is laid; the step's rows
      (`hole_rule_step_rows`, the fan-out's) carry the rule;
@@ -142,9 +141,6 @@ KICAD = {
     'not_missing': (rule('room', "!A.insideArea('NOPE')", 0.4), {},
                     ALL_IN | {'BCU', 'OUT'}),
 }
-#: the rule files check_drc names NOT GRADED (their area is not drawn): it
-#: grades their pairs at the board minimum, so flags none
-NAMED = {'missing_area', 'not_missing'}
 
 
 def board_text(zone_layer='F.Cu', extra_zone=None):
@@ -200,15 +196,10 @@ def grade(path):
 def grader(boards):
     print("1. check_drc flags kicad-cli's pairs")
     for name, (_rules, _kw, want) in KICAD.items():
-        if name in NAMED:
-            want = set()
         got, doc, text = grade(boards[name])
         ok(got == want, f"{name}: {sorted(got)}" + ('' if got == want else
                                                    f" (kicad-cli: {sorted(want)})"))
-        named = 'NOT GRADED (hole_clearance)' in text
-        ok(named == (name in NAMED),
-           f"   rule named NOT GRADED: {named}" + (" (its area is not drawn)"
-                                                  if name in NAMED else ''))
+        ok('NOT GRADED (hole_clearance)' not in text, "   the rule is graded")
         if name == 'A_inside':
             ok("Area-scoped hole-clearance rules" in text and "'room':0.4" in text,
                "   the run says the rule is graded by position")

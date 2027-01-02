@@ -2,18 +2,15 @@
 """
 Regression test for check_drc broad-phase misses (false CLEAN verdicts).
 
-Two holes in SpatialIndex candidate generation let real violations through:
+Two holes in how neighbours were looked for let real violations through:
 
-1. MID-SEGMENT PAD: the pad-segment check queried pads around the segment's
-   two ENDPOINTS only (+-1 cell of the 2mm grid), so a long straight segment
-   grazing a pad >~4mm from both ends never saw that pad as a candidate.
-   Fix: get_nearby_pads_for_segment walks every cell the segment crosses.
+1. MID-SEGMENT PAD: the pad-segment check asked for pads around the segment's
+   two ENDPOINTS only, so a long straight segment grazing a pad more than some
+   4 mm from both ends never saw that pad.
 
-2. ROTATED PAD BULGE: add_pad indexed the UNROTATED size_x/size_y bbox. A
-   long pad at an angle protrudes past that bbox (an 8x1 pad at 30deg bulges
-   ~2.4mm in y); copper sitting in never-indexed cells was invisible to the
-   endpoint/via queries. Fix: _pad_half_extents rotates the bbox (and covers
-   custom-pad polygons).
+2. ROTATED PAD BULGE: a pad was filed by its UNROTATED size_x/size_y box. A
+   long pad at an angle protrudes past that box (an 8x1 pad at 30deg bulges
+   ~2.4mm in y); copper beside that part of it was not compared with it.
 
 Both are exercised end-to-end through run_drc on a synthetic .kicad_pcb.
 

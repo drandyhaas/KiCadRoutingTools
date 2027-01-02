@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
 """#1838: check_drc compares every same-layer track pair within reach,
-wherever the 2 mm grid lines of its spatial index fall.
+wherever the lines of the grid fall that it looks for neighbours by.
 
-`SpatialIndex` filed a track under the cells its centreline was SAMPLED in
-(every half cell) and `get_nearby_segments` read those cells alone. Two
-tracks either side of an even-millimetre line shared no cell and were never
-compared, and a diagonal could clip a cell's corner between two samples and
-miss a track filed there. Now a track is filed in every cell its centreline
-touches, the query reads the eight cells around each too, and the cell is
-sized past the largest clearance plus track width or via diameter, so every
-pair within reach is found (the class docstring has the argument).
+A track was once filed under the cells its centreline was SAMPLED in, and a
+query read those cells alone: two tracks either side of an even-millimetre line
+were never compared, and a diagonal could clip a cell's corner between two
+samples and miss a track filed there.
 
 Checks (no routing):
   1. a board with three N/M pairs 0.05 mm apart under a 0.2 mm class -- one
-     inside a cell, one straddling y = 102, one a diagonal clipping a cell's
-     corner between two of its old samples -- grades three segment-segment
-     rows, each of which kicad-cli 10.0.6 reports on the same board;
-  2. on 20000 random segment pairs closer than their clearance, the query
-     (cell and reach sized as run_drc sizes them) finds the other segment,
-     both ways;
-  3. the cell grows past a reach larger than the default cell.
+     inside a cell of 2 mm, one straddling y = 102, one a diagonal clipping a
+     cell's corner -- grades three segment-segment rows, each of which
+     kicad-cli 10.0.6 reports on the same board;
+  2. of 4000 random pairs, strewn over a board, each closer than 0.8 mm has its
+     row, at its own distance, and no other has one.
 
     python3 tests/test_1838_spatial_index_reach.py
 """
@@ -101,52 +95,52 @@ def board(td):
     ok(got == sorted(PAIRS), f"one segment-segment row per pair: {got}")
 
 
-def random_pairs():
-    print("2. random pairs within reach are found both ways")
-    import check_drc
-    from kicad_parser import Segment
-    from geometry_utils import segment_to_segment_distance as dist
+def random_pairs(td):
+    print("2. random pairs within reach are found")
+    from check_drc import run_drc
+    from geometry_utils import segment_to_segment_distance as dist, segments_intersect
     rnd = random.Random(1838)
-    if not hasattr(check_drc.SpatialIndex, 'reach_cell_size'):
-        ok(False, "SpatialIndex sizes its cell from the reach (reach_cell_size)")
-        return
-    idx_cell = check_drc.SpatialIndex.DEFAULT_CELL
-    misses = tried = 0
-    while tried < 20000:
-        def seg(net):
-            x, y = rnd.uniform(-6, 6), rnd.uniform(-6, 6)
-            a, ln = rnd.uniform(0, math.pi), rnd.uniform(0, 5)
-            return Segment(start_x=x, start_y=y, end_x=x + ln * math.cos(a),
-                           end_y=y + ln * math.sin(a), width=rnd.uniform(0.1, 0.6),
-                           layer='F.Cu', net_id=net)
-        a, b = seg(1), seg(2)
-        clr = rnd.uniform(0.0, 0.8)
-        gap = dist(a.start_x, a.start_y, a.end_x, a.end_y,
-                   b.start_x, b.start_y, b.end_x, b.end_y) - (a.width + b.width) / 2
-        if gap >= clr:
-            continue
-        tried += 1
-        sx = check_drc.SpatialIndex
-        ix = sx(cell_size=sx.reach_cell_size(clr, max(a.width, b.width), 0.0),
-                reach=sx.pair_reach(clr, max(a.width, b.width), 0.0))
-        ix.add_segment(a, 1)
-        ix.add_segment(b, 2)
-        if b not in [s for s, _n in ix.get_nearby_segments(a)] \
-                or a not in [s for s, _n in ix.get_nearby_segments(b)]:
-            misses += 1
-    ok(misses == 0, f"{tried} pairs closer than their clearance, {misses} missed")
-
-    print("3. the cell outgrows a reach past the default")
-    ok(check_drc.SpatialIndex.reach_cell_size(0.2, 0.25, 0.6) == idx_cell,
-       "an ordinary board keeps the 2 mm cell")
-    big = check_drc.SpatialIndex.reach_cell_size(1.5, 0.3, 0.8)
-    ok(big > 1.5 + 0.8, f"1.5 mm clearance and a 0.8 mm via: cell {big:.3f} mm")
+    apart, clr, text, want, n = 30.0, 0.8, [], {}, 4000
+    for k in range(n):
+        cx, cy = 20 + apart * (k % 64), 20 + apart * (k // 64)
+        two = []
+        for net in (1, 2):
+            x, y = cx + rnd.uniform(-2, 2), cy + rnd.uniform(-2, 2)
+            a, ln = rnd.uniform(0, math.pi), rnd.uniform(0.1, 5)
+            e = [round(v, 6) for v in (x, y, x + ln * math.cos(a), y + ln * math.sin(a))]
+            w = round(rnd.uniform(0.1, 0.6), 3)
+            two.append((e, w))
+            text.append(f' (segment (start {e[0]} {e[1]}) (end {e[2]} {e[3]}) (width {w}) (layer "F.Cu") (net {net}) '
+                        f'(uuid "c0000000-0000-0000-{net:04d}-{k:012d}"))\n')
+        (a, wa), (b, wb) = two
+        gap = dist(*a, *b) - (wa + wb) / 2
+        if segments_intersect(*a, *b):
+            want[k] = None              # they cross
+        elif gap < clr - 1e-6:
+            want[k] = clr - gap
+        elif gap < clr + 1e-6:
+            raise AssertionError('BROKEN TEST: a pair at just the clearance')
+    path = os.path.join(td, 'strewn.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(BOARD[:BOARD.index(' (gr_rect')] + ''.join(text) + ')\n')
+    rows = run_drc(path, clr, check_sizes=False, clearance_margin=0.0, quiet=True, print_summary=False)
+    got = {}
+    for v in rows:
+        if v['type'] in ('segment-segment', 'segment-crossing'):
+            x, y = v['loc1'][:2]
+            k = round((x - 20) / apart) + 64 * round((y - 20) / apart)
+            # (an end that just touches the other track is a crossing, too)
+            got[k] = v.get('overlap_mm') or got.get(k)
+    wrong = [k for k in want if k not in got or want[k] is not None and abs(want[k] - got[k]) > 2e-6]
+    ok(len(want) > 1000 and not wrong, f"{len(want)} of {n} pairs are closer than their clearance, {len(wrong)} missed or "
+       f"at another distance {wrong[:3]}")
+    ok(not set(got) - set(want), f"no row for any other pair: {sorted(set(got) - set(want))[:3]}")
 
 
 def main():
     with tempfile.TemporaryDirectory() as td:
         board(td)
-    random_pairs()
+        random_pairs(td)
     if FAILS:
         print(f"\nFAILED: {len(FAILS)}")
         return 1

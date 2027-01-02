@@ -1079,7 +1079,7 @@ for 0 there, or has KiCad's edge check turned off, keeps nothing free.
 
 A `.kicad_dru` `hole_clearance` rule holds the
 route step's copper off the HOLES of other nets, on both fronts, with no flag or
-control, and `check_drc.py` grades the same pairs (`hole_rule_grade`). KiCad
+control, and `check_drc.py` grades the same pairs. KiCad
 measures it from the hole's wall, so it binds wherever it is wider than the ring or
 pad around the hole plus the copper clearance:
 

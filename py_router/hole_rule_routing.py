@@ -2,7 +2,7 @@
 
 KiCad holds the copper of a track, via or pad off the HOLE of another net's
 via, plated pad or NPTH at the last `hole_clearance` rule that binds the pair
-(`check_drc.hole_rule_grade` grades it). The route steps kept copper off a
+(check_drc grades it). The route steps kept copper off a
 plated hole at the copper clearance to its ring or pad, and off an NPTH at
 Board Setup's minimum, whatever a rule said.
 

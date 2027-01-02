@@ -33,7 +33,7 @@ Checks (no routing):
      the rule is not listed NOT GRADED;
   2. each row's check_drc pairs and narrow tracks are KiCad's;
   3. `DesignRules.area_index` reads the rule by position, and a rule naming
-     an area the board does not draw stays unread and is named NOT GRADED;
+     an area the board does not draw binds nothing, and is no rule left ungraded;
   4. an area drawn on `*.Cu`, `F&B.Cu` or `*In.Cu` holds items on every
      copper layer the token stands for, as kicad-cli 10.0.6 reads it.
 """
@@ -218,8 +218,8 @@ def engine(td):
     doc, text = grade(stage(td, 'm', dru("A.insideArea('NOWHERE')")))
     ok(pairs(doc) == {('IN_A', 'IN_B'), ('OUT_A', 'OUT_B')},
        "a rule on an area the board lacks binds nothing")
-    ok("NOT GRADED (clearance): rule 'tight room'" in text,
-       "and is still named NOT GRADED")
+    ok("NOT GRADED (clearance): rule 'tight room'" not in text,
+       "and is graded: KiCad binds nothing by it either")
     silk = ('(version 1)\n(rule "tight room"\n  (layer "F.SilkS")\n'
             '  (constraint clearance (min 0.09mm))\n  (condition "A.insideArea(\'TIGHT\')"))\n')
     doc, _ = grade(stage(td, 's', silk))

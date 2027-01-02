@@ -32,7 +32,7 @@ import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, d) for d in ('py_router', 'py_placer', 'tests')]
 import design_rules as DR                                                # noqa: E402
-from check_drc import physical_hole_grade                                # noqa: E402
+from check_drc import physical_hole_grade, run_drc                       # noqa: E402
 from kicad_parser import Via, parse_kicad_pcb                            # noqa: E402
 from net_keepouts import derive_hole_spacings                            # noqa: E402
 from run_utils import tool                                               # noqa: E402
@@ -143,6 +143,11 @@ def test_grade():
             ('...the windows with the property', [via(20.5, 20.5), part('P', 20, 20, heat, *window(prop='heatsink'))], rule(0.35, NOT_HEAT), [])):
         got = gaps(items, dru)
         check(f'2. {what}: {his or "nothing"}', len(got) == len(his) and all(abs(a - b) < 2e-3 for a, b in zip(got, his)), got)
+    got = {}
+    for word in ('', ' (severity warning)'):
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            got[word] = [(r.get('accepted'), r.get('severity_source')) for r in run_drc(board(td, near, rule(5)[:-1] + word + ')'), 0.15) if r['type'] == 'physical-hole']
+    check('2. a rule that only warns makes a warning, by its name', got == {'': [(None, None)], ' (severity warning)': [('severity-warning', "rule 'v'")]}, got)
 
 
 def boxed(**k):

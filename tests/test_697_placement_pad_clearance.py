@@ -98,9 +98,8 @@ class TestPairRequirement(unittest.TestCase):
     """The formula itself, in isolation."""
 
     def test_override_on_either_pad_raises_the_pair(self):
-        # check_drc needs a SECOND max at its call site because _pad_pair_cl
-        # folds only pad1's override; a copy that keeps one max reports nothing
-        # when only the second pad carries the keep-clear.
+        # a copy that folds only the first pad's override reports nothing when
+        # only the second pad carries the keep-clear.
         m = PadClearanceModel(0.15, has_overrides=True)
         fa = m.pad_floor(pad(0, 0, lc=1.016))
         fb = m.pad_floor(pad(5, 0))

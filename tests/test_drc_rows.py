@@ -5,8 +5,8 @@ The board is the one of many small scenes that tests/test_board_check.py holds a
 
   1. each scene has the rows check_drc.py has names for, each with the keys its report has always had
   2. ...and the numbers: what was asked, what there is, how far short it falls
-  3. the passes of check_drc.py itself say the same of that board, but for two things KiCad does not say: a ring that the
-     board leaves out, and a distance short by just the half micron KiCad lets pass
+  3. the whole grade hands the same rows on, those of a rule that only warns as warnings that name it, and nothing of
+     what only the grade needed
   4. what check_drc.py asks beyond the board's rules: the fab's sizes, and room round a hole with no copper of its own
   5. its filters: the nets it is asked about, and its tolerance, which counts what it lets pass
   6. a board whose things have no uuids, and one whose tracks and vias are handed over, have the same rows
@@ -59,8 +59,8 @@ KEYS = {
     'items-not-allowed': 'item layer net1 rule severity via_loc'}
 
 
-def judged(path, margin=0.0005, passes=False, given=False, sizes=(None, None, None), nets=None):
-    """(the rows that count, the accepted ones, what the tolerance lets pass) of the board at PATH, by its own project; PASSES: as check_drc.py's own passes have them"""
+def judged(path, margin=0.0005, whole=False, given=False, sizes=(None, None, None), nets=None):
+    """(the rows that count, the accepted ones, what the tolerance lets pass) of the board at PATH, by its own project; WHOLE: as check_drc.py's grade hands them on"""
     import check_drc
     import drc_rows
     from kicad_parser import parse_kicad_pcb
@@ -71,15 +71,10 @@ def judged(path, margin=0.0005, passes=False, given=False, sizes=(None, None, No
     wanted = None if nets is None else {i for i, n in pcb.nets.items() if n.name in nets}
     token, counting = check_drc._ABS_MARGIN_MM.set(margin), check_drc._WITHIN_MARGIN.set({})
     try:
-        if not passes:
+        if not whole:
             return drc_rows.rows(path, pcb, 0.2, *floors, given=given, sizes=sizes, nets=wanted)[:3]
-        keep, raw = check_drc._severity_pass, []
-        check_drc._severity_pass = lambda _f, _p, violations, *_a, **_k: (raw.extend(violations) or violations, [], [])
-        try:
-            got = check_drc.run_drc(path, 0.2, None, False, True, *floors, pcb_data=pcb, print_summary=False, clearance_margin_mm=margin)
-        finally:
-            check_drc._severity_pass = keep
-        return raw, [r for r in got if r.get('accepted')], []
+        got = check_drc.run_drc(path, 0.2, None, False, True, *floors, pcb_data=pcb, print_summary=False, clearance_margin_mm=margin)
+        return [r for r in got if not r.get('accepted')], [r for r in got if r.get('accepted')], []
     finally:
         check_drc._ABS_MARGIN_MM.reset(token)
         check_drc._WITHIN_MARGIN.reset(counting)
@@ -111,8 +106,9 @@ def main():
             has = collections.Counter(r['type'] for r in per[what])
             check(what + (': ' + ', '.join(f'{k} {n}' for k, n in SAID[what].items()) if what in SAID else ': nothing'), has == SAID.get(what, {}), dict(has))
         check('nothing beside them, nothing accepted, nothing let pass', None not in per and not accepted and not within, (per.get(None), accepted, within))
-        odd = {r['type']: sorted(set(r) - {'type', 'required_mm'}) for r in bad if r['type'] in KEYS and set(r) - {'type', 'required_mm'} != set(KEYS[r['type']].split()) - {'required_mm'}}
+        odd = {r['type']: sorted(set(r) - {'type', 'required_mm', '_by'}) for r in bad if r['type'] in KEYS and set(r) - {'type', 'required_mm', '_by'} != set(KEYS[r['type']].split()) - {'required_mm'}}
         check('each row has its keys', not odd, odd)
+        check('...and who asked', all(r.get('_by', [''])[0] in ('board', 'class', 'rule', 'pair', 'pad', 'floor') for r in bad if r['type'] not in ('keepout', 'items-not-allowed')), [r for r in bad if '_by' not in r])
 
         print('2. the numbers')
         one = lambda what, kind: next(r for r in per[what] if r['type'] == kind)                    # noqa: E731
@@ -130,15 +126,14 @@ def main():
               size['via-annular']['ring'], size['via-annular']['min_ring']) == (0.1, 0.15, 0.45, 0.5, size['via-annular']['ring'], 0.1)
               and abs(size['track-width']['shortfall_mm'] - 0.05) < 1e-9 and abs(size['via-annular']['ring'] - 0.075) < 1e-9, size)
 
-        print('3. the passes of check_drc.py beside them')
-        raw, known, _ = judged(path, passes=True)
-        ours, theirs = (collections.Counter(map(places, rows)) for rows in (bad + accepted, [r for r in raw + known if r['type'] not in ('mask-opening', 'length-out-of-range')]))
-        more = {scene(r) for r in raw if places(r) in theirs - ours}
-        check('nothing that they do not say', not ours - theirs, ours - theirs)
-        check('they alone: a ring that is left out, half a micron', more == {'two tracks 0.1995 mm apart where 0.2 is asked for', 'a track under a via without its unused rings'}, more)
-        values = [(k, p.get(k), q.get(k)) for p in bad for q in raw if places(p) == places(q) for k in set(p) | set(q)
-                  if p.get(k) != q.get(k) and not (isinstance(p.get(k), float) and isinstance(q.get(k), float) and abs(p[k] - q[k]) < 2e-6)]
-        check('where both say a thing they say it with the same values', not values, values[:4])
+        print('3. the whole grade')
+        counted, known, _ = judged(path, whole=True)
+        warned = [r for r in bad if scene(r) == 'one whose rule only warns']
+        ours, theirs = (collections.Counter(map(places, rows)) for rows in ([r for r in bad if r not in warned], [r for r in counted if r['type'] != 'length-out-of-range']))
+        check('the same rows, but those of the rule that only warns', len(warned) == 3 and ours == theirs, (ours - theirs, theirs - ours))
+        said = [r for r in known if r['accepted'] == 'severity-warning']
+        check('...which are warnings, by its name', {places(r)[2:] for r in said} == {places(r)[2:] for r in warned} and {(r['kicad_severity'], r['severity_source']) for r in said} == {('warning', "rule 'said'")}, said)
+        check('nothing in them that only the grade needed', not [k for r in counted + known for k in r if k.startswith('_')])
 
         print('4. what the grade asks beyond the board')
         own = scenes.Board()
@@ -164,6 +159,13 @@ def main():
         from board_check import board_check
         where_ = two.write(os.path.join(d, 'two.kicad_pcb'))
         check('a hole beside a pad that KiCad names or not by what else is on the board: a row here, in the report none', [(r['type'], round(r['overlap_mm'], 6)) for r in judged(where_)[0]] == [('pad-hole', 0.15)]
+              and not board_check(where_, refill=False)['violations'], (judged(where_)[0], board_check(where_, refill=False)['violations']))
+
+        lost = scenes.Board()
+        lost.at('two tracks 0.4 mm apart, 0.5 by a rule of a file that says no version: KiCad loads none of it')
+        lost.wire(0, 0, 4, 0, 'WIDE'), lost.wire(-1, 0.6, 5, 0.6, 'B')
+        where_ = lost.write(os.path.join(d, 'lost.kicad_pcb'), '(rule "wide" (condition "A.NetName == \'*.WIDE\'") (constraint clearance (min 0.5mm)))\n')
+        check('the rules of a file that KiCad refuses hold here, as they do for the steps, and in the report they do not', {r['_by'][1] for r in judged(where_)[0]} == {'wide'}
               and not board_check(where_, refill=False)['violations'], (judged(where_)[0], board_check(where_, refill=False)['violations']))
 
         print('5. the filters')

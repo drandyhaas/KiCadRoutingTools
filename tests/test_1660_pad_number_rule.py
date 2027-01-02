@@ -395,7 +395,8 @@ class PadNumberRule(unittest.TestCase):
         self.assertEqual(pads_too_close(bare), {'1', 'A1'})
         self.assertEqual(pads_too_close(path), {'A1'})
 
-    def test_check_drc_grades_the_clearance_rule_as_unverified(self):
+    def test_check_drc_grades_the_clearance_rule(self):
+        """the pad the rule names is held to the rule's 0.05 mm, the other to its class, as KiCad has it (the test above)"""
         path = self._clearance_board('cd', '''(version 1)
 (rule "pad1" (condition "A.Pad_Number == '1' && B.Type == 'Track'")
   (constraint clearance (min 0.05mm)))
@@ -405,14 +406,11 @@ class PadNumberRule(unittest.TestCase):
                             os.path.join(REPO, 'py_router', 'check_drc.py'), path, '--json', out],
                            cwd=REPO, capture_output=True, text=True, encoding='utf-8', timeout=300)
         self.assertNotIn('Traceback', r.stdout + r.stderr)
-        self.assertIn('NOT GRADED', r.stdout)
-        self.assertIn('pad1', r.stdout)
+        self.assertNotIn('NOT GRADED', r.stdout)
         rows = [v for v in json.load(open(run_utils.evidence(out)))['items']
                 if v.get('type') == 'pad-segment']
-        tags = {v.get('pad_ref'): (v.get('unverified_rule'), v.get('unverified_binds'))
-                for v in rows}
-        self.assertEqual(tags.get('J3.1'), ('pad1', 'yes'), rows)
-        self.assertEqual(tags.get('J3.A1'), (None, None), rows)
+        self.assertEqual({v.get('pad_ref') for v in rows}, {'J3.A1'}, rows)
+        self.assertEqual({v.get('unverified_rule') for v in rows}, {None}, rows)
 
     def test_tools_read_the_rule(self):
         """The issue's two conditions bind the same pads, so every tool agrees."""

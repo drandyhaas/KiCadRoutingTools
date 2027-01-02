@@ -41,9 +41,9 @@ from synth import RoutingBoard  # noqa: E402
 PY = [sys.executable, '-X', 'utf8']
 FIXTURE = os.path.join(REPO, 'tests', 'fixtures', '1643', 'edge_gap.kicad_pcb')
 ORANGECRAB = os.path.join(REPO, 'kicad_files', 'orangecrab_ext_pll.kicad_pcb')
-#: a rule check_drc cannot model (a rule area) that binds nothing
+#: a rule check_drc cannot read (it knows nothing of component classes) that binds nothing
 FAR = ('(version 1)\n(rule "far_corner"\n  (constraint %s (min 0.1mm))\n'
-       "  (condition \"A.insideArea('far_zone')\"))\n")
+       "  (condition \"A.insideArea('far_zone') && A.hasComponentClass('x')\"))\n")
 failures = []
 
 

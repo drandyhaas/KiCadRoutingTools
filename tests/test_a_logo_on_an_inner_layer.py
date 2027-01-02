@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as td:
     across = os.path.join(td, 'b.kicad_pcb')
     board(across, f'  (segment (start 4 10) (end 16 10) (width 0.2) (layer "In1.Cu") (net 1) (uuid "{u()}"))\n')
     r = subprocess.run([sys.executable, '-X', 'utf8', tool('check_drc.py'), across, '--clearance', '0.2'], capture_output=True, text=True, encoding='utf-8')
-    check('2. a track across it is a violation', r.returncode == 1 and re.search(r'graphic', r.stdout) and 'LOGO1' in r.stdout, r.stdout[-600:])
+    check('2. a track across it is a violation', r.returncode == 1 and re.search(r'A <->.*Polygon\(LOGO1\)', r.stdout), r.stdout[-600:])
     out = os.path.join(td, 'c.kicad_pcb')
     r = subprocess.run([sys.executable, '-X', 'utf8', tool('route.py'), at, out, '--nets', 'A', '--layers', 'In1.Cu', '--track-width', '0.2', '--clearance', '0.2', '--via-size', '0.6', '--via-drill', '0.3'], capture_output=True, text=True, encoding='utf-8')
     if not os.path.exists(out):

@@ -4293,8 +4293,7 @@ class PadClearanceModel:
 
     The formula is check_drc's, and deliberately CALLS its code rather than
     mirroring it (`check_drc.pads_shared_layer_clearance`, `pad_copper_layers`,
-    and since #1575 `check_drc.PairRuleChannels.pair`, the resolution its
-    `_pad_pair_cl` grades with)::
+    and since #1575 `check_drc.PairRuleChannels.pair`)::
 
         base = max(global clearance, netclass(a), netclass(b))
         eff  = <the .kicad_dru rule scoped by net class / item type / net
@@ -4549,7 +4548,7 @@ class PadClearanceModel:
                              % (type(exc).__name__, exc))
             # #1575: check_drc's own pair-exact channels, built by ITS
             # constructor and priced through ITS `pair`, so this model grades a
-            # pad pair as `_pad_pair_cl` does rather than at the class value.
+            # pad pair as check_drc does rather than at the class value.
             try:
                 from check_drc import PairRuleChannels
                 channels, _ch_errors = PairRuleChannels.for_board(
@@ -4602,7 +4601,7 @@ class PadClearanceModel:
             layers = frozenset(pad_copper_layers(pad, self.board_copper))
         if ch is None:
             return PadFloor(float(ncl), float(lc), layers)
-        # check_drc's pad type default, `_pad_pair_cl`'s `or 'smd'`
+        # a pad of no type is a surface pad
         ptype = getattr(pad, 'pad_type', None) or 'smd'
         return PadFloor(float(ncl), float(lc), layers, net, 'pad', ptype,
                         self._rkey(net, 'pad', ptype, layers))
@@ -4725,7 +4724,7 @@ class PadClearanceModel:
         override: the class step, then `PairRuleChannels.pair` -- check_drc's
         own resolution -- asked as check_drc asks it: from the PAD's side (a
         pad against a via is judged on the pad's copper), and a track on its
-        own layer (`_pad_pair_cl(pad, net, layer=seg.layer, ...)`). #768:
+        own layer. #768:
         under a --clearance ceiling the class's implicit diff-pair value is
         capped with the class it belongs to."""
         eff = self.base
@@ -7567,7 +7566,7 @@ def _graphic_pad_channel(pcb_data, clearance: float, model,
 
 def own_pad_channel(pcb_data, routing_layers=None) -> Dict[str, object]:
     """One footprint's OWN pads touching on two different nets, as placement
-    keys (#1306). check_drc's `footprint_own_pad_census` at contact, so
+    keys (#1306). check_drc's `footprint_own_pad_census`, so
     check_drc, place_pose and check_assembly count the same pairs.
 
     Every other pad channel here is between two parts, so steppenprobe U1 --
@@ -7587,8 +7586,7 @@ def own_pad_channel(pcb_data, routing_layers=None) -> Dict[str, object]:
       `footprint.pads` that let check_assembly find the pair on --baseline.
     """
     from check_drc import footprint_own_pad_census
-    census = footprint_own_pad_census(pcb_data, contacts_only=True,
-                                      routing_layers=routing_layers or None)
+    census = footprint_own_pad_census(pcb_data, routing_layers or None)
     rows = []
     for r in census['rows']:
         row = {k: r[k] for k in ('ref', 'pad_a', 'pad_b', 'index_a',

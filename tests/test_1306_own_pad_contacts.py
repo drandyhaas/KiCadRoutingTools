@@ -129,10 +129,8 @@ def main():
         evidence(turned, 'U1 with its pads turned')
 
         print("1. the census")
-        healthy = footprint_own_pad_census(quiet(parse_kicad_pcb, esp),
-                                           contacts_only=True)['rows']
-        rows = footprint_own_pad_census(quiet(parse_kicad_pcb, turned),
-                                        contacts_only=True)['rows']
+        healthy = footprint_own_pad_census(quiet(parse_kicad_pcb, esp))['rows']
+        rows = footprint_own_pad_census(quiet(parse_kicad_pcb, turned))['rows']
         shorts = [r for r in rows if r['short']]
         check('the healthy board has no own-pad contact', healthy == [],
               str(healthy[:3]))
@@ -166,22 +164,14 @@ def main():
               own_pad_pair_exemption(a, b, [{'1', '2'}]) == 'net tie')
         board = synthetic([pad('1', 1, 'A', 0.0), pad('2', 2, 'B', 0.3),
                            pad('3', 3, 'C', 0.9)])
-        rows2 = footprint_own_pad_census(board, 0.2, ['F.Cu'])['rows']
+        rows2 = footprint_own_pad_census(board, ['F.Cu'])['rows']
         by = {(r['pad_a'], r['pad_b']): r for r in rows2}
-        check('1/2 overlap: a contact', ('1', '2') in by
-              and by[('1', '2')]['contact'] and by[('1', '2')]['short'],
-              str(by.get(('1', '2'))))
-        check('2/3 0.2 mm apart at clearance 0.2: inside the 5% margin, no row',
-              ('2', '3') not in by, str(by.get(('2', '3'))))
-        rows3 = footprint_own_pad_census(board, 0.3, ['F.Cu'])['rows']
-        by3 = {(r['pad_a'], r['pad_b']): r for r in rows3}
-        check('2/3 at clearance 0.3: a row, not a contact',
-              ('2', '3') in by3 and not by3[('2', '3')]['contact'],
-              str(by3.get(('2', '3'))))
+        check('1/2 overlap: a short; 2/3 stand 0.2 mm apart: no row',
+              set(by) == {('1', '2')} and by[('1', '2')]['short'], str(by))
         tied = synthetic([pad('1', 1, 'A', 0.0), pad('2', 2, 'B', 0.3)],
                          ties=[('1', '2')])
         check('the same contact inside a tie group makes no row',
-              footprint_own_pad_census(tied, 0.2, ['F.Cu'])['rows'] == [])
+              footprint_own_pad_census(tied, ['F.Cu'])['rows'] == [])
 
         print("3. check_drc")
         own = drc_json(turned, work, 'drc_turned')

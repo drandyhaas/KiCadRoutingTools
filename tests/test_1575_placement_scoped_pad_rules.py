@@ -5,15 +5,14 @@
 clearance and never read a `.kicad_dru` clearance rule scoped by net class or
 item type (the #1491 scoped channel), nor the net class's implicit "(diff
 pair)" rule that grades a pair's P against its N at the class diff_pair_gap
-(#1542). check_drc's `_pad_pair_cl` grades the same pair with both. So
+(#1542). check_drc grades the same pair with both. So
 place_pose refused a 0.38 mm gap between two 0402s of one pair (class 0.5)
 that check_drc and KiCad accept, and check_assembly printed "C1<->C2 requires
 0.5mm (netclass)" beside a note that the rule was "handled by the scoped
 channel".
 
-The model now builds check_drc's own `PairRuleChannels` and prices a pair
-through its `pair`, the resolution `_pad_pair_cl` grades with, so the two
-cannot drift.
+The model now builds check_drc's `PairRuleChannels` and prices a pair through
+its `pair`; the arms below hold the two to one answer.
 
 The fixture is cap_chain: C1 (DPA_P, DPB_P) and C2 (DPA_N, DPB_N), two 0402s
 of two pairs. Default 0.15; class HS (DP*) at clearance 0.5 and diff_pair_gap

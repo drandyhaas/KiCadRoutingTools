@@ -67,6 +67,18 @@ def _board(pad_size, drill, pad_type='thru_hole', layers=('*.Cu', '*.Mask'),
     return pcb
 
 
+#: the same part with a pad of 0.6 mm on a drill of 0.6 mm, as a board file, and a track whose edge is 0.15 mm from the hole's wall
+PEG_BOARD = """(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0") (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "/SIG")
+  (footprint "t:mh" (layer "F.Cu") (uuid "11111111-0000-4000-8000-000000000001") (at 10 10)
+    (property "Reference" "U4" (at 0 0 0) (layer "F.Cu") (hide yes) (uuid "11111111-0000-4000-8000-000000000002"))
+    (pad "MH" thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.6) (layers "*.Cu" "*.Mask") (uuid "11111111-0000-4000-8000-000000000003")))
+  (segment (start 8 10.5) (end 12 10.5) (width 0.1) (layer "F.Cu") (net 1) (uuid "11111111-0000-4000-8000-000000000004"))
+  (gr_rect (start 0 0) (end 30 30) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "11111111-0000-4000-8000-000000000005")))
+"""
+
+
 def t_a_ring_uncovered_plated_hole_is_seen():
     """vfo_ctrl's shape: 0.001mm of copper over a 2.5mm drill."""
     from single_ended_routing import _foreign_hole_capsules, _seg_foreign_hole_dist
@@ -141,22 +153,25 @@ def t_the_grader_holds_a_peg_at_the_board_hole_clearance():
     0.10 clearance is flagged when the board declares 0.20 and is clean when it
     declares 0.10 (the copper check already grades that distance)."""
     import tempfile
-    from kicad_parser import Segment, Net
     from check_drc import run_drc
     got = {}
     for hc in (0.1, 0.2):
-        pcb = _board(0.6, 0.6)
-        pcb.segments = [Segment(start_x=8.0, start_y=10.5, end_x=12.0, end_y=10.5,
-                                width=0.1, layer='F.Cu', net_id=1)]
-        pcb.nets = {1: Net(net_id=1, name='/SIG', pads=[])}
         out = os.path.join(tempfile.mkdtemp(), 'b.kicad_pcb')
+        with open(out, 'w', encoding='utf-8') as f:
+            f.write(PEG_BOARD)
         got[hc] = [v['type'] for v in run_drc(
             out, clearance=0.1, hole_clearance=hc, quiet=True, print_summary=False,
-            check_sizes=False, clearance_margin=0.0, pcb_data=pcb)]
+            check_sizes=False, clearance_margin=0.0)]
     check('t_the_grader_holds_a_peg_at_the_board_hole_clearance',
           got[0.2] == ['track-hole'] and got[0.1] == [],
           f'hole clearance 0.20 -> {got[0.2]} (must be one track-hole); '
           f'0.10 -> {got[0.1]} (must be none)')
+    # ...and the hole whose ring is smaller than it (#441), a track across it
+    out = os.path.join(tempfile.mkdtemp(), 'b.kicad_pcb')
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(PEG_BOARD.replace('(size 0.6 0.6) (drill 0.6)', '(size 0.001 0.001) (drill 2.5)').replace('10.5', '10'))
+    rows = [v['type'] for v in run_drc(out, clearance=0.1, quiet=True, print_summary=False, check_sizes=False)]
+    check('t_the_grader_sees_a_ring_uncovered_plated_hole', 'track-hole' in rows, f'a track across it -> {rows}')
 
 
 def t_a_properly_ringed_pad_is_not_a_hole():
@@ -181,8 +196,9 @@ def t_the_no_copper_population_still_qualifies():
           masked.size == 1, f'{masked.size} capsule(s) for a mask-only pad')
 
 
-def t_the_three_consumers_use_one_rule():
-    """The map, the grader and the movers must agree on 'exposed drill'.
+def t_the_maps_and_the_movers_use_one_rule():
+    """The map and the movers must agree on 'exposed drill' (the grader is the
+    compiled check, asked above).
 
     They branch on `kicad_parser.plated_drill_exposed` (#441) and
     `flush_drill_peg` (#1753), so the test that drifted is two functions.
@@ -194,13 +210,11 @@ def t_the_three_consumers_use_one_rule():
     calls = [re.compile(r'\bplated_drill_exposed\('), re.compile(r'\bflush_drill_peg\(')]
     inline = re.compile(r'max\((\w+)\.size_x,\s*\1\.size_y\)\s*[<>]=?\s*\1\.drill')
     # obstacle_map: the signal map and the plane via maps (#1514);
-    # single_ended_routing: the movers and the neck's exact standoffs;
-    # check_drc: the one copper-to-hole pass, board minimum and rules alike
-    # (#1850). obstacle_map has one more plated_drill_exposed call, the
+    # single_ended_routing: the movers and the neck's exact standoffs.
+    # obstacle_map has one more plated_drill_exposed call, the
     # incremental single-net map's eligibility guard (a net with an exposed
     # drill is built in full), which stamps nothing.
     for fname, who, sites in (('obstacle_map.py', 'the router\'s maps', (3, 2)),
-                              ('check_drc.py', 'the grader', (1, 1)),
                               ('single_ended_routing.py', 'the copper-movers', (2, 2))):
         with open(os.path.join(root, fname)) as f:
             src = f.read()
@@ -220,7 +234,7 @@ def main():
     t_the_grader_holds_a_peg_at_the_board_hole_clearance()
     t_a_properly_ringed_pad_is_not_a_hole()
     t_the_no_copper_population_still_qualifies()
-    t_the_three_consumers_use_one_rule()
+    t_the_maps_and_the_movers_use_one_rule()
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILURE(S): {', '.join(FAILS)}")

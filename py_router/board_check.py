@@ -87,8 +87,9 @@ def rules_of(project, names):
             {k: str(v) for k, v in (setup.get('rule_severities') or {}).items()})
 
 
-def beside(board):
-    """(the project beside the file BOARD as JSON, the text of its rules file, why KiCad loads none of those rules: the text is empty then)"""
+def beside(board, all_the_same=False):
+    """(the project beside the file BOARD as JSON, the text of its rules file, why KiCad loads none of those rules: the text is empty then, unless they are
+    wanted ALL_THE_SAME)"""
     try:
         with open(find_project(board), encoding='utf-8') as f:
             project = json.load(f)
@@ -100,7 +101,7 @@ def beside(board):
     except OSError:
         rules = ''
     refused = [r['reason'] for r in dru_refusals(rules, parse_dru(rules)[0])] if rules else []
-    rules = '' if refused else rules
+    rules = '' if refused and not all_the_same else rules
     return project, '\n'.join(filter(None, (profile_rules(board, project, rules), rules))), refused
 
 

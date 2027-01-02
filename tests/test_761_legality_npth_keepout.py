@@ -47,6 +47,7 @@ import io
 import math
 import os
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -175,6 +176,23 @@ def _hole_pair(wall_gap, lc=AUDIO1_LC, clearance=0.25, drill=H_DRILL):
                           pose_of=lambda r: poses[r],
                           seed_of=lambda r: poses[r])
     return make_pcb(footprints=fps), ctx, parts
+
+
+def _hole_pair_board(wall_gap, lc, drill=H_DRILL):
+    """The two parts of `_hole_pair` as a board file, 50 mm from its corner."""
+    cx = drill / 2.0 + wall_gap + 0.5
+    return f"""(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0") (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "N")
+  (footprint "t:H" (layer "F.Cu") (uuid "11111111-0000-4000-8000-000000000001") (at 50 50)
+    (property "Reference" "H1" (at 0 0 0) (layer "F.Cu") (hide yes) (uuid "11111111-0000-4000-8000-000000000002"))
+    (pad "" np_thru_hole circle (at 0 0) (size {drill} {drill}) (drill {drill}) (layers "*.Cu" "*.Mask")
+      {f'(clearance {lc})' if lc else ''} (uuid "11111111-0000-4000-8000-000000000003")))
+  (footprint "t:C" (layer "F.Cu") (uuid "11111111-0000-4000-8000-000000000004") (at {50 + cx:.6f} 50)
+    (property "Reference" "C1" (at 0 0 0) (layer "F.Cu") (hide yes) (uuid "11111111-0000-4000-8000-000000000005"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "N") (uuid "11111111-0000-4000-8000-000000000006")))
+  (gr_rect (start 0 0) (end 100 100) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "11111111-0000-4000-8000-000000000007")))
+"""
 
 
 class TestTheKeepOutIsTheRequirement(unittest.TestCase):
@@ -476,21 +494,23 @@ class TestParityWithTheChecker(unittest.TestCase):
                     ctx.pair_shortfall('C1', 'H1').hole > EPS, want_flag)
 
     def test_check_drc_grades_pad_copper_at_an_npth_hole_no_looser(self):
-        """check_drc's copper-to-hole pass grades a pad's copper against an
-        NPTH hole (#1850), at KiCad's value: the pad override floored at the
-        board minimum, else the minimum. legality's keep-out adds the copper
-        clearance and the fab floor on top, so wherever check_drc flags the
-        pair legality flags it too -- the generator is never looser than the
-        checker."""
-        from check_drc import hole_rule_grade
+        """check_drc grades a pad's copper against an NPTH hole (#1850) at
+        KiCad's value: the pad override floored at the board minimum, else the
+        minimum. legality's keep-out adds the copper clearance and the fab
+        floor on top, so wherever check_drc flags the pair legality flags it
+        too -- the generator is never looser than the checker."""
+        from check_drc import run_drc
         hc = 0.25
         for lc, clearance in ((AUDIO1_LC, 0.25), (0.0, 0.25), (0.0, 0.40)):
             check_req = max(lc, hc)
             for gap in (check_req - 0.01, check_req + 0.01):
-                pcb, ctx, _parts = _hole_pair(gap, lc=lc, clearance=clearance)
-                rows, _unread = hole_rule_grade(
-                    pcb, None, ['F.Cu', 'B.Cu'], clearance, 0.0,
-                    board_min=hc, no_copper_floor=hc)
+                _pcb, ctx, _parts = _hole_pair(gap, lc=lc, clearance=clearance)
+                with tempfile.TemporaryDirectory() as d:
+                    path = os.path.join(d, 'b.kicad_pcb')
+                    with open(path, 'w', encoding='utf-8') as f:
+                        f.write(_hole_pair_board(gap, lc))
+                    rows = run_drc(path, clearance, hole_clearance=hc, clearance_margin=0.0,
+                                   check_sizes=False, quiet=True, print_summary=False)
                 flagged = [r for r in rows if r['type'] == 'pad-hole']
                 with self.subTest(lc=lc, clearance=clearance, gap=round(gap, 4)):
                     self.assertEqual(bool(flagged), gap < check_req, rows)
@@ -500,20 +520,19 @@ class TestParityWithTheChecker(unittest.TestCase):
                         self.assertGreater(ctx.pair_shortfall('H1', 'C1').hole, EPS)
 
     def test_the_requirement_matches_check_drcs_own_expression(self):
-        """check_drc grades a TRACK at an NPTH hole through
-        `npth_track_clearance` (#1850: its one copper-to-hole pass calls it),
+        """check_drc grades a TRACK at an NPTH hole at
+        `npth_track_clearance` (#1850: what drc_rows gives the compiled check),
         which this compares against, imported rather than mirrored; the
-        source pin makes the comparison break loudly if the pass stops
-        calling it."""
+        source pin makes the comparison break loudly if that stops."""
         from check_drc import npth_track_clearance
-        src = io.open(os.path.join(_ROOT, 'py_router', 'check_drc.py'),
+        src = io.open(os.path.join(_ROOT, 'py_router', 'drc_rows.py'),
                       encoding='utf-8').read().splitlines()
         hits = [i + 1 for i, l in enumerate(src)
-                if 'floor = npth_track_clearance(' in l]
+                if "'bare_track': cd.npth_track_clearance(" in l]
         self.assertEqual(len(hits), 1,
-                         'check_drc\'s copper-to-hole pass no longer grades a '
-                         'track at an NPTH hole through npth_track_clearance '
-                         '(found at %r); the comparison below is stale' % hits)
+                         'check_drc no longer grades a track at an NPTH hole '
+                         'at npth_track_clearance (found at %r); the '
+                         'comparison below is stale' % hits)
         for board, ref in ((ULX3S, 'AUDIO1'), (FLAT_HIER, 'HOLE4')):
             pcb = parse_kicad_pcb(board)
             fp = pcb.footprints[ref]

@@ -1369,7 +1369,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     #     both -- zero occurrences in this corpus, but the pcbnew parse path
     #     emits them, so the GUI front would diverge from the CLI one (#722).
     #   * `pad.local_clearance` RAISES the floor: check_drc grades PAD-SEGMENT
-    #     at `_pad_pair_cl = max(local_clearance, pair)`. It is per-pad, so it
+    #     at max(local_clearance, pair). It is per-pad, so it
     #     cannot be hoisted the way the surface fan hoists its `margin` -- that
     #     is precisely why the surface fan cannot honour it and this does.
     # The fourth is a net TIE: `_seg_hits_pad` is net-blind, and obstacle_map's
@@ -1390,7 +1390,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     # deliberately, so it does not float above the pad (#195) -- and NOT on the
     # `layer` argument. The caller's #498 dru swap resolved `clearance` for the
     # ESCAPE layer, which is where the VIA lands, not where the stub's copper
-    # lives, and check_drc grades a segment with `_pair_cl(..., layer=seg.layer)`.
+    # lives, and check_drc grades a segment on its own layer.
     # So the stub's own pair clearance is the mount layer's rule.
     # PARTIAL, and the limit is worth stating: when footprint.layer IS ruled
     # this is exact, but when it is not, the fallback is `clearance` -- which
@@ -1869,7 +1869,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                                                      p, _pcl):
                     continue
                 # local_clearance is per-PAD and RAISES the floor, exactly as
-                # check_drc's `_pad_pair_cl = max(local_clearance, pair)`.
+                # check_drc grades it, at max(local_clearance, pair).
                 _eff = max(_pcl, pad_asks(p, seg.layer, seg.width, from_pin=True))
                 if check_pad_segment_overlap(p, seg, _eff, _board_cu)[0]:
                     return False
