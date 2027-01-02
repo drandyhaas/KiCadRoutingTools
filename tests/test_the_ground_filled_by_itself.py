@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ground_finish.Fills: KiCad fills the pours that have changed since the last question alone, and says of them what it says of the whole board.
+"""ground_finish.Fills: KiCad fills the pours that have changed since the last question alone, and our check says of them what it says of the whole board.
 
   python3 tests/test_the_ground_filled_by_itself.py          (exit 77 without a pcbnew of KiCad 10 or later)
 
@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
+import board_check  # noqa: E402
 import ground_finish as GF  # noqa: E402
 import kicad_exact_fill as KF  # noqa: E402
 import kicad_oracle  # noqa: E402
@@ -86,7 +87,7 @@ def main():
             return got
         KF.refill_changed = noted
         try:
-            first = GF.Said(text, path, nets, fills=fills, links=True)
+            first = GF.Said(text, path, nets, fills=fills)
             if not fills.apart:
                 print('SKIP: no pcbnew of KiCad 10 to fill some pours alone')
                 return 77
@@ -98,32 +99,32 @@ def main():
                 if board is tied:
                     pcb.vias.extend(vias)
                     fills.tie(now.fill, vias, SimpleNamespace(obstacle_clearance=lambda _n: 0.1, layer_clearance=lambda _l, mm: mm))
-                now, whole = first if board is text else GF.Said(board, path, nets, fills=fills, links=True), GF.Said(board, path, nets, fills=GF.Fills(path, None, nets))
+                now, whole = first if board is text else GF.Said(board, path, nets, fills=fills), GF.Said(board, path, nets, fills=GF.Fills(path, None, nets))
                 apart = {l: round(now.ground(l).symmetric_difference(whole.ground(l)).area, 3) for l in ('F.Cu', 'B.Cu')}
-                check(f'1. {what}: the same fill, the same links', max(apart.values()) <= 0.02 and now.open == whole.open is not None and now.fill.report is None, (apart, now.open, whole.open))
+                check(f'1. {what}: the same fill, the same links', max(apart.values()) <= 0.02 and now.open == whole.open is not None, (apart, now.open, whole.open))
             check('2. what has not changed is not filled again', given[0] == set(UID) and UID[2] not in given[1] and UID[1] in given[1], given)
             n = len(given)
             GF.Said(tied, path, nets, fills=fills)
             check('2. ...nor what is known', len(given) == n, given[n:])
             twin, double = GF.Fills(path, read(path), nets), text.replace(UID[1], UID[0])
             for again in range(2):
-                now, whole = GF.Said(double, path, nets, fills=twin, links=True), GF.Said(double, path, nets, fills=GF.Fills(path, None, nets))
+                now, whole = GF.Said(double, path, nets, fills=twin), GF.Said(double, path, nets, fills=GF.Fills(path, None, nets))
                 apart = {l: round(now.ground(l).symmetric_difference(whole.ground(l)).area, 3) for l in ('F.Cu', 'B.Cu')}
                 check('3. two pours with one uuid' + ', once more' * again, max(apart.values()) <= 0.02 and min(whole.ground(l).area for l in apart) > 100 and now.open == whole.open and twin.apart,
                       (apart, now.open, whole.open))
-            got, drc = {}, kicad_oracle.refilled_drc
+            got, whole_fill = {}, board_check.filled
             for way in ('by parts', 'whole'):
                 asked = [0]
 
                 def counted(*a, **k):
-                    asked[0] += not k.get('filled')
-                    return drc(*a, **k)
-                KF.refill_changed, kicad_oracle.refilled_drc = noted if way == 'by parts' else lambda *a, **k: None, counted
+                    asked[0] += 1
+                    return whole_fill(*a, **k)
+                KF.refill_changed, board_check.filled = noted if way == 'by parts' else lambda *a, **k: None, counted
                 try:
                     with contextlib.redirect_stdout(io.StringIO()):
                         got[way] = *GF.finish(text, read(path), nets, path, '', 0.5, 0.3), asked[0]
                 finally:
-                    kicad_oracle.refilled_drc = drc
+                    board_check.filled = whole_fill
             nameless = '  (zone (net 0) (net_name "") (layer "F.Mask") (hatch none 0.1) (connect_pads (clearance 0.1)) (min_thickness 0.1)\n    (fill yes) (polygon (pts (xy 20 14) (xy 22 14) (xy 22 16) (xy 20 16))))\n'
             masked = os.path.join(td, 'm.kicad_pcb')
             shutil.copy(path[:-len('kicad_pcb')] + 'kicad_pro', masked[:-len('kicad_pcb')] + 'kicad_pro')

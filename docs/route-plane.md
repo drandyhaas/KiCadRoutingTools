@@ -311,10 +311,10 @@ is `ground_finish.py`. It [ties the layers of the ground](#the-ground-of-the-lay
 
 **A pour the board came with stays as it is**, and so does a hole that says itself how it is joined (KiCad's *Pad
 connection*): to have one pin solid, or the whole ground, set it so on the board you route. A pour that this step has set stays as well
-when the board is finished again. It needs KiCad, five questions to it on
-most boards: for one about the distance KiCad 10 fills only the pours that have changed, for one about the spokes the whole board, as other
-KiCads do for each. Without a KiCad the ground stays as it was, and the run says so. So it does on a board with a picture drawn in areas that forbid
-pours (more than 20,000 corners in all): KiCad's check then takes minutes for each question.
+when the board is finished again. It needs KiCad to fill the pours, five times on
+most boards: for a question about the distance KiCad 10 fills only those that have changed, for one about the spokes the whole board, as other
+KiCads do for each. What is wrong with the board so filled [our own check](utilities.md#kicads-check-our-own-board_checkpy) says. Without a KiCad the
+ground stays as it was, and the run says so.
 
 ```
 Ground: In1.Cu/B.Cu 0.25 mm, F.Cu 0.15 mm off the other nets, 95 % of its area kept; 38 soldered pin(s) by spokes, 9 hole(s) solid

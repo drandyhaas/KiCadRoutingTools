@@ -125,24 +125,17 @@ def board_check(board, project_from=None, refill=True, fills=None):
 
 def filled(board, project_from=None):
     """The file BOARD, as bytes, with its pours filled anew by the project and the rules beside it, or beside PROJECT_FROM. THE ONE PLACE where a
-    check has a whole board filled: by KiCad as its own check fills it, and by our own fill (pour_fill) where there is no KiCad. A RuntimeError
+    check has a whole board filled: by KiCad (kicad_exact_fill), and by our own fill (pour_fill) where there is none. A RuntimeError
     says why there is none. What has no uuid in BOARD has none here: KiCad gives it another each time it saves"""
     import subprocess
     import tempfile
-    from kicad_exact_fill import EXACT_FILL_TIMEOUT, _filled_copy, _refill_by_cli, _stage_siblings, stage_bare
-    from kicad_oracle import find_kicad_cli
-    cli = find_kicad_cli(warn=False)
-    if cli is None:
+    from kicad_exact_fill import EXACT_FILL_TIMEOUT, _filled_copy, _no_kicad
+    if _no_kicad():
         from pour_fill import fill_board
         return fill_board(board, project_from=project_from)[1].encode('utf-8')
     with tempfile.TemporaryDirectory(prefix='filled_') as folder:
-        to = os.path.join(folder, 'b.kicad_pcb')
-        stage_bare(board, to)
-        _stage_siblings(board, folder, 'b', project_from)
         try:
-            r = _refill_by_cli(cli, to, EXACT_FILL_TIMEOUT)
-            if r.returncode:                        # (KiCad 9's check cannot fill a board: pcbnew can)
-                to, r = _filled_copy(board, folder, EXACT_FILL_TIMEOUT, project_from, bare=True)
+            to, r = _filled_copy(board, folder, EXACT_FILL_TIMEOUT, project_from, bare=True)
             why = ((r.stderr if r else '') or '').strip()[-200:]
         except subprocess.TimeoutExpired:
             to, why = None, f'not within {EXACT_FILL_TIMEOUT} s'

@@ -25,9 +25,9 @@ grounds (--net: of these nets), those the board GIVEN has not. No track and no o
 Four spokes of 0.2 mm carry 3 A on an outer layer of 35 um at 10 C more, 0.9 on an inner one of 17.5 um, by the usual formula for a long
 track (IPC-2221); a spoke is 0.5 mm long between two large pieces of copper, and carries more.
 
-KiCad is asked five questions on most boards and a dozen at most but for a hole here and there. For one about the distance it fills the pours
+Five questions are asked on most boards and a dozen at most but for a hole here and there. For one about the distance KiCad fills the pours
 that have changed since the last, for one about the spokes the whole board (Fills); a KiCad that cannot fill some pours alone fills all for each.
-Without a KiCad nothing changes, nor on a board with a picture in it (PICTURE), for which each question takes KiCad minutes.
+What is wrong with the board so filled our own check says (board_check), as KiCad's would. Without a KiCad nothing changes.
 """
 import argparse
 import json
@@ -52,9 +52,6 @@ SPOKE, GAPS = 0.2, (0.5, 0.4, 0.3)
 LEAST = 2
 #: the share of a layer's ground that may go in pieces with either change: crumbs in the corners between tracks
 CRUMBS = 0.01
-#: Corners of the areas that forbid pours past which nothing is asked: KiCad's check goes through all of them with each pour before it looks whether that is asked for at all
-#: (10.0.6; the fill itself does not). 318 areas that draw a badge's front had 115,000, and took it four minutes a question; the next board of 650 has 6,600
-PICTURE = 20000
 #: a part on record with more current than this keeps its solid joints: what four spokes carry on the two outer layers together
 AMPERES = 6.0
 
@@ -132,7 +129,7 @@ def hole(p):
 
 
 def staged(text, board, folder, near=False):
-    """the file in FOLDER with the board's TEXT, beside the project and the rules of BOARD; of KiCad's checks those of the links and of the spokes are on, with NEAR that of the distances too"""
+    """the file in FOLDER with the board's TEXT, beside the project and the rules of BOARD; of the check's kinds the links and the spokes are on, with NEAR the distances too"""
     from kicad_exact_fill import _effective_sibling
     from kicad_oracle import quiet_checks
     path, project = (os.path.join(folder, 'b' + x) for x in ('.kicad_pcb', '.kicad_pro'))
@@ -169,7 +166,7 @@ class Fills:
     """KiCad's fills of BOARD, PCB, which it is asked about again and again while the pours of its GROUNDS change, in a folder of their own. A pour is filled again when its text has changed, a
     via of another net has come near it or something over it has changed (kicad_exact_fill.refill_changed), and has the fill it had else: `at` {(uuid, text, the holes solid): (the file it is
     filled in, its fill, how many ties there were, whether that was a whole fill)}.
-    With spokes in the grounds all pours are filled together, by the run of KiCad's check that is asked about them (`whole`): KiCad gives a pad its spokes while the pours over the ground
+    With spokes in the grounds all pours are filled together (`whole`): KiCad gives a pad its spokes while the pours over the ground
     have their loose pieces yet, and does not look again when those have gone, so a spoke that ended in one is missing for good.
     An answer has `its` {uuid: (net, [(layer, whether KiCad says it hangs on no pad, outline)])}. Without PCB, or a pcbnew of KiCad 10, every fill is a whole one"""
 
@@ -178,8 +175,8 @@ class Fills:
         self.folder, self.at, self.nets, self.look, self.ties, self.n = tempfile.TemporaryDirectory(prefix='ground_'), {}, {}, set(), 0, 0
         self.zone, self.ids = ({z.uuid: z for z in pcb.zones}, {n.name: i for i, n in pcb.nets.items()}) if pcb else ({}, {})
 
-    def ask(self, text, near=False, spokes=False, solid=(), every=False, links=False, check=False):
-        """the fill of the board's TEXT, with SPOKES in its grounds and these holes SOLID; EVERY: as if every field of the grounds stayed; LINKS, CHECK: what else will be asked about it.
+    def ask(self, text, near=False, spokes=False, solid=(), every=False):
+        """the fill of the board's TEXT, with SPOKES in its grounds and these holes SOLID; EVERY: as if every field of the grounds stayed.
         None: no KiCad, or no answer, or none with every field"""
         from kicad_exact_fill import _without_fills, refill_changed
         from kicad_oracle import find_kicad_cli
@@ -196,48 +193,41 @@ class Fills:
             if '(keepout' not in head and uuid_of(head):
                 key[uuid_of(head)] = uuid_of(head), z, name_of(head) in self.grounds and (spokes, frozenset(solid))
         had, got, filled = {u: self.at[k] for u, k in key.items() if k in self.at}, None, beside(path, 'filled')
-        # (which fields are loose is known at once where all grounds are filled now, or are from a whole fill, which has none)
-        sure = all(had[u][3] for u in had if key[u][2])
-        checked = beside(path, 'checked') if check and sure else None
-        if self.apart and len(had) == len(key) == len(self.nets) and not self.look and not (sure and (links or check)):
-            got = {u: (net, None, True) for u, net in self.nets.items()}, None, False         # (all of it is known)
+        if self.apart and len(had) == len(key) == len(self.nets) and not self.look:
+            got = {u: (net, None, True) for u, net in self.nets.items()}, False               # (all of it is known)
         elif self.apart and (not spokes or len(had) == len(key)):
-            got = refill_changed(path, self.grounds, filled, {u: h[0] for u, h in had.items()}, self.look & set(had), spokes, every, None, links and sure, checked)
+            got = refill_changed(path, self.grounds, filled, {u: h[0] for u, h in had.items()}, self.look & set(had), spokes, every)
             self.apart = got is not None
-        whole, report = got is None, None
+        whole = got is None
         if whole and every:                                 # (it has them not)
             return None
         if whole:
-            its, report = self.whole(filled, path)
-            if report is None:
+            got = self.whole(filled, path), True
+            if got[0] is None:
                 return None
-            got, checked = (its, len(report['unconnected_items']), True), None
-        its, links, marked = got
+        its, marked = got
         self.nets = {u: net for u, (net, _fill, _sure) in its.items()}
         had.update({u: (filled, fill, self.ties, whole) for u, (_net, fill, _sure) in its.items() if fill is not None})
         self.at.update({key[u]: h for u, h in had.items() if u in key and its[u][2]})
         self.look = set()
-        return SimpleNamespace(path=path, checked=checked, report=report, links=links, was={u: h[0] for u, h in had.items()}, its={u: (net, had[u][1]) for u, (net, *_f) in its.items()},
+        return SimpleNamespace(path=path, whole=whole, report=None, was={u: h[0] for u, h in had.items()}, its={u: (net, had[u][1]) for u, (net, *_f) in its.items()},
                                anew=any(fill is not None for _net, fill, _sure in its.values()), out={} if all(had[u][3] for u, (net, *_f) in its.items() if net in self.grounds) else None,
                                marked=marked and all(had[u][2] == self.ties for u, (net, *_f) in its.items() if net in self.grounds))
 
     def whole(self, filled, path):
-        """(the fill of the board PATH, what KiCad's check says of it), by one run of it on the file FILLED; (None, None): it gives no answer. Of two pours that lie over each other KiCad fills
+        """the fill of the board PATH, all pours filled at once in the file FILLED; None: it gives no answer. Of two pours that lie over each other KiCad fills
         the lower one before it has the upper one now and then (one run of twenty on such a board, 10.0.6), and both over the whole layer: such an answer is none, and it is asked again"""
+        import board_check
         from kicad_exact_fill import points_in_poly
-        from kicad_oracle import find_kicad_cli, refilled_drc
         from shapely import Polygon
         for _again in range(3):
-            shutil.copyfile(path, filled)
-            refilled_drc(find_kicad_cli(), filled, filled + '.json', 1800, save=True, project_from=self.board)
-            its, over = {}, {}
             try:
-                with open(filled + '.json', encoding='utf-8') as f:
-                    report = json.load(f)
-                with open(filled, encoding='utf-8') as f:
-                    text = f.read()
-            except (OSError, ValueError):
+                text = board_check.filled(path).decode('utf-8')
+            except RuntimeError:
                 break
+            with open(filled, 'w', encoding='utf-8', newline='') as f:
+                f.write(text)
+            its, over = {}, {}
             for n, (a, b) in enumerate(blocks(text)):
                 z = text[a:b]
                 head = z.split('(polygon', 1)[0]
@@ -252,8 +242,8 @@ class Fills:
                     ring = Polygon(ring if len(ring) > 2 else None).buffer(0)
                     over.setdefault(layer, []).extend(() if ring.is_empty else ring.representative_point().coords)
             if not any(points_in_poly(*zip(*over[layer]), p).any() for net, fill, _sure in its.values() if net in self.grounds for layer, _loose, p in fill if over.get(layer)):
-                return its, report
-        return None, None
+                return its
+        return None
 
     def out(self, fill):
         """{uuid: {layer: [numbers]}}: which outlines of the FILL KiCad leaves out, for they hang on no pad. It has marked them where it has filled all grounds at once and no tie has been laid
@@ -276,14 +266,22 @@ class Fills:
                     n[u, layer] += 1
         return fill.out
 
+    def _stays(self, fill):
+        """[(a pour's uuid, or its net where it has none, its net, layer, outline)]: the FILL as KiCad leaves it"""
+        out, gone, n = [], self.out(fill), Counter()
+        for u, (net, fields) in fill.its.items():
+            for layer, _loose, p in fields:
+                if n[u, layer] not in gone.get(u, {}).get(layer, ()):
+                    out.append((u if '-' in u else net, net, layer, p))
+                n[u, layer] += 1
+        return out
+
     def left(self, fill, nets):
         """{layer: [outline]}: the FILL of the pours of NETS as KiCad leaves it"""
-        its, gone, n = {}, self.out(fill), Counter()
-        for u, (net, fields) in fill.its.items():
-            for layer, _loose, p in fields if net in nets else ():
-                if n[u, layer] not in gone.get(u, {}).get(layer, ()):
-                    its.setdefault(layer, []).append(p)
-                n[u, layer] += 1
+        its = {}
+        for _u, net, layer, p in self._stays(fill):
+            if net in nets:
+                its.setdefault(layer, []).append(p)
         return its
 
     def fields_of(self, fill):
@@ -293,7 +291,7 @@ class Fills:
         from shapely import Polygon
         big, out = lambda p: len(p) > 2 and _polygon_area(p) >= _MIN_ISLAND_AREA_MM2, {}                          # noqa: E731
         its, kept = {u: fields for u, (_net, fields) in fill.its.items()}, {}
-        if fill.report:
+        if fill.whole:
             every = beside(fill.path, 'fields')
             got = refill_changed(fill.path, self.grounds, every, {u: f for u, f in fill.was.items() if fill.its[u][0] not in self.grounds}, every=True) if self.apart else None
             if got is None:
@@ -317,29 +315,11 @@ class Fills:
                     out.setdefault((net, layer), []).append(p)
         return out
 
-    def missing(self, fill):
-        """how many links the FILL misses"""
-        from kicad_exact_fill import refill_changed
-        if fill.links is None:
-            got = refill_changed(fill.path, self.grounds, beside(fill.path, 'links'), fill.was, (), True, False, self.out(fill), True)
-            fill.links = got and got[1]
-        return fill.links
-
     def said(self, fill):
-        """what KiCad's check says of the FILL: its report, None where it gives none"""
-        from kicad_exact_fill import refill_changed
-        from kicad_oracle import find_kicad_cli, refilled_drc
+        """the report of our check on the FILL, in KiCad's form"""
+        from board_check import board_check
         if fill.report is None:
-            if not fill.checked:
-                fill.checked = beside(fill.path, 'checked')
-                refill_changed(fill.path, self.grounds, beside(fill.path, 'again'), fill.was, (), True, False, self.out(fill), False, fill.checked)
-            refilled_drc(find_kicad_cli(), fill.checked, fill.checked + '.json', 1800, filled=True)
-            try:
-                with open(fill.checked + '.json', encoding='utf-8') as f:
-                    fill.report = json.load(f)
-                os.remove(fill.checked)
-            except (OSError, ValueError):
-                pass
+            fill.report = board_check(fill.path, fills=[(u, layer, p) for u, _net, layer, p in self._stays(fill)])
         return fill.report
 
     def tie(self, fill, vias, config):
@@ -362,12 +342,12 @@ class Fills:
 
 
 class Said:
-    """what KiCad says of the board's TEXT, standing beside BOARD: `open`, how many links it misses (None: no KiCad),
+    """what our check, which says what KiCad's does, finds on the board's TEXT, standing beside BOARD, as KiCad fills it: `open`, how many links it misses (None: no KiCad),
     `islands` {layer: [(N, 2) array]}, the fill of NETS, and `starved` {(layer, (x, y))}, the pads it names for fewer spokes than LEAST, or than the project or a rule asks; a spoke that ends
     in a piece of the pour with nothing else on it does not count there; `loose` [{(x, y)}], the pads that each missing link of theirs ends at (a hole none of whose spokes finds the
     pour is no starved one to KiCad, but one that is not joined); `ends` {layer, by the board's word for it: whether it is a pad or a track that a missing link of theirs ends at there, and not the pour alone};
-    `near` {layer, by that word: how often their pour stands nearer to other copper than it is to, but for another pour's}, where NEAR asks for it: that check takes KiCad as long as
-    all the rest and more, twice that on a large board, so it is asked where the pour can do so (two_on_one_place).
+    `near` {layer, by that word: how often their pour stands nearer to other copper than it is to, but for another pour's}, where NEAR asks for it, which is where the pour can do so
+    (two_on_one_place).
     FILLS: KiCad's fills of the board so far, and WHAT its `ask` is to know. The rest is asked for when somebody wants it. `asked` counts how often KiCad has filled something for it"""
     asked = 0
 
@@ -381,8 +361,6 @@ class Said:
             self.islands = self.fills.left(self.fill, self.nets) if self.fill else {}
         elif what == 'near' and not self.near_too:
             self.near = Counter()
-        elif what == 'open' and self.fill and self.fill.report is None and not self.fill.checked:
-            self.open = self.fills.missing(self.fill)
         elif what in ('open', 'starved', 'loose', 'ends', 'near'):
             self.__dict__ = {**self._read(self.fill and self.fills.said(self.fill)), **self.__dict__}
         else:
@@ -390,7 +368,7 @@ class Said:
         return self.__dict__[what]
 
     def _read(self, report):
-        """{a word of the class's text: what the REPORT of KiCad's check has for it}; without a report nothing is known"""
+        """{a word of the class's text: what the check's REPORT has for it}; without a report nothing is known"""
         rows, links = (report['violations'], report['unconnected_items']) if report else ((), ())
         starved = {(m[1], (round(i['pos']['x'], 2), round(i['pos']['y'], 2))) for v in rows if v['type'] == 'starved_thermal'
                    for m in [re.search(r'\(layer ([^;]+);', v['description'])] if m for i in v['items']}
@@ -530,16 +508,13 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None, fills=
            'spokes': None, 'holes': 0, 'by_spokes': {}, 'solid': [], 'open': [], 'fills': 0, 'left': ''}
     if not its:
         return text, {**did, 'left': 'no pour of the run on a ground net'}
-    drawn_with = sum(text[a:b].count('(xy ') for a, b in blocks(text) if '(copperpour not_allowed)' in text[a:b])
-    if drawn_with > PICTURE:
-        return text, {**did, 'left': f'its areas without pours are drawn with {drawn_with} corners, and KiCad would take minutes for each question'}
     ids = {i for i, n in pcb.nets.items() if n.name in did['nets']}
     Said.asked, fills = 0, fills or Fills(board, pcb, {*board_grounds(pcb), *did['nets']})
     ask = lambda text_, near=False, **what: Said(text_, board, did['nets'], near, fills, **what)               # noqa: E731
     say("The ground by KiCad's own fill...")
     near = two_on_one_place(pcb)
     spoked = asks_for_spokes(pcb, ids, board)
-    was = ask(text, near, spokes=spoked, links=True)
+    was = ask(text, near, spokes=spoked)
     if was.open is None:
         return text, {**did, 'left': 'no KiCad to fill it'}
     layers, chosen, thin = list(dict.fromkeys(l for _u, l, _c, _t in its)), {u: c for u, _l, c, _t in its}, {l: t for _u, l, _c, t in its}
@@ -571,7 +546,7 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None, fills=
     def asked(gap, few):
         """(the text with the spokes over GAP and the holes FEW solid too, what KiCad says of it, the holes that have to be solid besides)"""
         text_, open_ = drawn(text, chosen, gap, much + few), [k for k in copper if k not in few]
-        fill = ask(text_, spokes=True, solid=much + few, check=True)
+        fill = ask(text_, spokes=True, solid=much + few)
         stay = {where[q] for _l, q in fill.starved if q in where} & set(open_)
         for link in [] if holds(fill) else [link for link in fill.loose if link not in was.loose]:
             # (of the two pads at its ends the one that the fill touches nowhere)
@@ -588,14 +563,14 @@ def settle(text, pcb, nets, board, given_text='', progress_callback=None, fills=
         link names back to where they were, if it holds then too. KiCad names the pad, and the pour nearest to it on whatever layer; the pour alone: then it is the layer with a piece cut
         off that holds a pad"""
         nonlocal chosen, stands
-        run = last[1] if last[0] == chosen else ask(drawn(text, chosen), spokes=spoked, links=True)
+        run = last[1] if last[0] == chosen else ask(drawn(text, chosen), spokes=spoked)
         if run.open is None or holds(run):
             return False
         named = [l for l in layers if any(run.ends.get(w) for w in words[l]) or words[l] & set(run.ends) and cut_off(pcb, ids, l, run)]
         ways = [w for d in DISTANCES[1:] for w in [{u: max(c, min(chosen[u], d)) for u, _l, c, _t in its}] if w != chosen]
-        near, run = next(((w, r) for w in ways for r in [ask(drawn(text, w), spokes=spoked, links=True)] if holds(r)), ({u: c for u, _l, c, _t in its}, was))
+        near, run = next(((w, r) for w in ways for r in [ask(drawn(text, w), spokes=spoked)] if holds(r)), ({u: c for u, _l, c, _t in its}, was))
         back = {u: near[u] if l in named else chosen[u] for u, l, _c, _t in its}
-        again = ask(drawn(text, back), spokes=spoked, links=True) if named and back != near else None
+        again = ask(drawn(text, back), spokes=spoked) if named and back != near else None
         chosen, run = (back, again) if again and holds(again) else (near, run)
         stands = dict.fromkeys(layers, run)
         return True
@@ -668,7 +643,7 @@ def finish(text, pcb, nets, board, given_text='', size=None, drill=None, progres
     if new != text:
         had = ties['ties']
         new, ties, _places = tied(new, places, last and last.fill)
-        run = Said(new, board, did['nets'], fills=fills, spokes=bool(did['spokes']), solid=solid, check=True) if ties['ties'] and did['open'] else None
+        run = Said(new, board, did['nets'], fills=fills, spokes=bool(did['spokes']), solid=solid) if ties['ties'] and did['open'] else None
         while run and run.open is not None:
             did['fills'], did['open'] = did['fills'] + 1, [did['open'][0], run.open]
             few = sorted(k for k in (did['by_spokes'].pop(q, None) for q in {q for _l, q in run.starved}) if k)
@@ -676,7 +651,7 @@ def finish(text, pcb, nets, board, given_text='', size=None, drill=None, progres
                 break
             new, did['holes'], solid = drawn(new, solid=few), did['holes'] - len(few), solid + few
             did['solid'] += [f'{k[0]}.{k[1]}' for k in few]
-            run = Said(new, board, did['nets'], fills=fills, spokes=True, solid=solid, check=True)
+            run = Said(new, board, did['nets'], fills=fills, spokes=True, solid=solid)
         ties['ties'] = had + ties['ties']
     did.pop('by_spokes')
     did.update({k: v for k, v in ties.items() if k != 'left'}, tied=GT.in_words(ties))

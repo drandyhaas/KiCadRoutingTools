@@ -235,22 +235,9 @@ with open(ask['pieces'], 'w', encoding='utf-8') as f:
                 s = p.Outline(i).Format(False)
                 s = s[s.index('{') + 1:s.rindex('}')].replace('VECTOR2I(', '').replace(')', '').replace(',', '')
                 f.write(f'{names[l]}\\t{int(zones[k].IsIsland(l, i))}\\t{s}\\n')
-if ask['links'] or ask['save'] or fresh:
-    take(k for k in held if ground[k])
 if fresh:
+    take(k for k in held if ground[k])
     plain.SaveBoard(ask['after'], board, None)
-if ask['links'] or ask['save']:      # (without the loose fields, as KiCad itself leaves the board)
-    for k in range(len(zones)):
-        for l in on[k] if ground[k] else ():
-            p, out = zones[k].GetFilledPolysList(l), ask['out'].get(ids[k], {}).get(names.get(l), ())
-            for i in reversed(range(p.OutlineCount())):
-                if i in out or k in fresh and marked and zones[k].IsIsland(l, i) and goes(k, p.Outline(i)):
-                    p.DeletePolygon(i)
-if ask['links']:
-    board.BuildConnectivity()
-    print('LINKS', board.GetConnectivity().GetUnconnectedCount(False))
-if ask['save']:
-    plain.SaveBoard(ask['save'], board, None)
 print('REFILL_OK', len(fresh), flush=True)
 """
 
@@ -753,19 +740,6 @@ def memoized_refill_islands(board_file: str, project_from: str = None
     return _own_islands(_REFILL_MEMO[_mk])
 
 
-def _links_told(r, filled: str) -> Optional[int]:
-    """What the process R that filled the board FILLED said of the links left:
-    pcbnew counts them, kicad-cli lists them in the report beside the board."""
-    said = re.search(r'^LINKS (\d+)$', r.stdout or '', re.M)
-    if said:
-        return int(said.group(1))
-    try:
-        with open(filled + '.json', encoding='utf-8') as f:
-            return len(json.load(f)['unconnected_items'])
-    except (OSError, ValueError, KeyError):
-        return None
-
-
 def _without_fills(text: str) -> str:
     """Board text without the pours' stored fills."""
     kept, pos = [], 0
@@ -986,13 +960,12 @@ _CHANGED_NOT_HERE: List[bool] = []
 
 
 def refill_changed(staged: str, grounds, after: str, was: Dict[str, str] = None, look=(), hold: bool = False,
-                   every: bool = False, out: Dict[str, dict] = None, links: bool = False, save: str = None,
-                   timeout: int = 1800):
+                   every: bool = False, timeout: int = 1800):
     """KiCad's fill of the board STAGED, whose project and rules stand beside
     it and which no one is given, where some of its pours have their fill
     already: ({a pour's uuid: (its net, its fill, True)}, in the order of
-    KiCad's writer; how many links are missing, None where LINKS does not ask;
-    whether LOOSE below holds), or None where no pcbnew of KiCad 10 answers.
+    KiCad's writer; whether LOOSE below holds), or None where no pcbnew of
+    KiCad 10 answers.
 
     A fill is [(layer, loose, (N, 2) array of an outline)], None for a pour
     that has the one it had. LOOSE: a field of a pour of the nets GROUNDS that
@@ -1005,10 +978,8 @@ def refill_changed(staged: str, grounds, after: str, was: Dict[str, str] = None,
     and what lies under them if they have changed, but for the grounds with
     HOLD. EVERY: a pour under a loose field of a ground stands beside that, as
     if the field stayed; False in the place of True tells which do. AFTER: the
-    file to write, with every field, where a pour was filled anew; SAVE: one
-    for KiCad's check. OUT {uuid: {layer: [numbers]}}: the outlines of the
-    pours in WAS that KiCad would leave out, which neither has nor LINKS
-    counts. `_CHANGED_SCRIPT` has how."""
+    file to write, with every field, where a pour was filled anew.
+    `_CHANGED_SCRIPT` has how."""
     import numpy as np
     kpy = find_kicad_python()
     if kpy is None or _CHANGED_NOT_HERE:
@@ -1018,8 +989,8 @@ def refill_changed(staged: str, grounds, after: str, was: Dict[str, str] = None,
     with open(script, 'w', encoding='utf-8') as f:
         f.write(_CHANGED_SCRIPT)
     with open(ask, 'w', encoding='utf-8') as f:
-        json.dump({'board': staged, 'grounds': sorted(grounds), 'was': was or {}, 'look': sorted(look), 'hold': hold, 'every': every, 'out': out or {},
-                   'pieces': pieces, 'links': links, 'save': save, 'after': after}, f)
+        json.dump({'board': staged, 'grounds': sorted(grounds), 'was': was or {}, 'look': sorted(look), 'hold': hold, 'every': every,
+                   'pieces': pieces, 'after': after}, f)
     try:
         r = run_child([kpy, script, ask], timeout=timeout, env=pcbnew_env())
     except subprocess.TimeoutExpired:
@@ -1038,7 +1009,7 @@ def refill_changed(staged: str, grounds, after: str, was: Dict[str, str] = None,
                 layer, loose, xy = line.split('\t')
                 its[uid][1].append((layer, loose == '1', np.fromstring(xy, np.int64, sep=' ').reshape(-1, 2) / 1e6))
     os.remove(pieces)
-    return its, _links_told(r, staged), 'MARKED 1' in r.stdout
+    return its, 'MARKED 1' in r.stdout
 
 
 def write_filled_board(board_file: str, dst_file: str,

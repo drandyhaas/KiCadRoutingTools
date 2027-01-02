@@ -28,7 +28,7 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
 13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
     by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board;
 14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end;
-15. a board with a picture of areas that forbid pours stays as it is, KiCad unasked, and says why;
+15. a board with a picture of areas that forbid pours is done as any other;
 16. ITS OWN SPOKES: a surface pad that asks for spokes by its own word, a track on either side of it, has one into the open and one into the strip between it and the
     next pad. At 0.2 mm the strip is gone and the pad has too few by KiCad's check: that face goes to 0.15 mm, the other to 0.25;
 17. SLOT, with ties: a signal goes between two pads 4 mm wide that part the ground of its face. As near as a run pours it the ground passes there beside the line, 0.25 mm off it
@@ -167,9 +167,9 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             two = [GF.two_on_one_place(parse_kicad_pcb(p)) for p in (path, written(at('one'), free))]
         check('13. ...which it is asked where two pads lie on one place, and nowhere else', two == [True, False], two)
-        import kicad_oracle
+        import board_check
         import threading
-        at_once, most, real = [0], [0], kicad_oracle.refilled_drc
+        at_once, most, real = [0], [0], board_check.filled
         lock = threading.Lock()
 
         def counted(*a, **k):
@@ -181,11 +181,11 @@ def main():
             finally:
                 with lock:
                     at_once[0] -= 1
-        kicad_oracle.refilled_drc = counted
+        board_check.filled = counted
         try:
             settled(written(at('one'), lambda b: pocket(b, True)))
         finally:
-            kicad_oracle.refilled_drc = real
+            board_check.filled = real
         check('12. one KiCad at a time', most[0] == 1, most[0])
         _t, new, said = settled(written(at('edge'), edge))
         check('4. a hole that would keep one spoke stays solid', said['solid'] == ['E1.1'] and new.count('(zone_connect 2)') == 1, said)
@@ -313,18 +313,17 @@ def main():
         check('10. nothing to do: the board stays, ungraded, and that is said', got == ('old', was, None) and told == [{'result': 'no pour of the run on a ground net'}], (got, told))
         got, _asked, told = chain([('new', {'left': 'no pour of the run on a ground net', 'said': 'so', 'open': [], 'ties': [{'kind': 'gap'}]}, {'open': 1, 'drc': 0})])
         check('10. a pour that stays may get its ties: that board is graded and ships', got == ('new', {'open': 1, 'drc': 0}, None) and told[-1] == ('ground_finish', True, 'so'), (got, told))
-        ring = ' '.join(f'(xy {5 + 0.001 * k:g} {5 + k % 2})' for k in range(GF.PICTURE + 1))
-        picture = (f'\t(zone (net 0) (net_name "") (layer "F.Cu") (uuid "synth-picture") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'
-                   f'\t\t(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
-                   f'\t\t(polygon (pts {ring})))\n')
+        import math
+        picture = ''.join(f'\t(zone (net 0) (net_name "") (layer "F.Cu") (uuid "{n:08d}-0000-4000-8000-000000000015") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)\n'
+                          f'\t\t(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n\t\t(polygon (pts '
+                          + ' '.join(f'(xy {9 + n % 20 * 0.5 + 0.1 * math.cos(k / 16):.4f} {1 + n // 20 * 0.3 + 0.1 * math.sin(k / 16):.4f})' for k in range(100)) + ')))\n' for n in range(200))
         path = written(at('picture'), free)
         with open(path, encoding='utf-8') as f:
             plain = f.read()
         end = plain.rindex(')')
-        asked = GF.Said.asked = 0
         with contextlib.redirect_stdout(io.StringIO()):
-            now, did = GF.settle(plain[:end] + picture + plain[end:], parse_kicad_pcb(path), {'GND'}, path)
-        check('15. a board with a picture in it is left as it is', now == plain[:end] + picture + plain[end:] and f'{GF.PICTURE + 1} corners' in did['left'] and GF.Said.asked == asked, did)
+            (now, did), (_now, other) = (GF.settle(text, parse_kicad_pcb(path), {'GND'}, path) for text in (plain[:end] + picture + plain[end:], plain))
+        check('15. a board with a picture in it is done as any other', picture in now and not did['left'] and did['distance'] == other['distance'] and did['holes'] == other['holes'], (did, other))
         own = ('  (footprint "synth:SS" (layer "F.Cu") (uuid "synth-ss") (at 22 6)\n    (property "Reference" "SS" (at 0 -2 0) (layer "F.SilkS") (uuid "synth-ssr"))\n'
                '    (pad "1" smd rect (at 0 0) (size 1.6 0.8) (layers "F.Cu" "F.Mask") (net 1 "GND") (zone_connect 1) (thermal_gap 0.2) (thermal_bridge_width 0.2) (uuid "synth-ss1"))\n'
                '    (pad "2" smd rect (at 0 1.28) (size 1.6 0.8) (layers "F.Cu" "F.Mask") (net 2 "T") (uuid "synth-ss2"))\n  )\n')
