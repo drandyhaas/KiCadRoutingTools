@@ -981,15 +981,8 @@ def _point_in_poly(x: float, y: float, poly) -> bool:
 
 def _point_to_polys_distance(x: float, y: float, polys) -> float:
     """Min distance from a point to any of the polygons (0 if inside one)."""
-    best = float('inf')
-    for poly in polys:
-        if _point_in_poly(x, y, poly):
-            return 0.0
-        for (x1, y1), (x2, y2) in _sides_near(poly, (x, y)):
-            d = point_to_segment_distance(x, y, x1, y1, x2, y2)
-            if d < best:
-                best = d
-    return best
+    lines = _edge_lines(polys)
+    return 0.0 if lines.holds(x, y) else lines.point_distance(x, y)
 
 
 def _nearest_point_on_polys(x: float, y: float, polys) -> Tuple[float, float]:
@@ -7725,6 +7718,7 @@ class EdgeRings(list):
 
 
 _RINGS_KEPT: Dict[int, tuple] = {}
+_RINGS_SIDES = [0]                      # (how many sides they have together: 200,000 at the most, some 20 MB)
 
 
 def _edge_lines(rings):
@@ -7735,8 +7729,11 @@ def _edge_lines(rings):
     at = [(len(r), *r[0]) for r in rings if len(r)]
     hit = _RINGS_KEPT.get(id(rings))
     if hit is None or hit[0] is not rings or hit[1] != at:
-        if len(_RINGS_KEPT) > 8:
+        sides = sum(map(len, rings)) + 1
+        if _RINGS_SIDES[0] + sides > 200_000:
             _RINGS_KEPT.clear()
+            _RINGS_SIDES[0] = 0
+        _RINGS_SIDES[0] += sides
         hit = _RINGS_KEPT[id(rings)] = rings, at, EdgeRings(rings)
     return hit[2].lines
 
