@@ -7,7 +7,7 @@
    layer, which steps between the layers where a via fits; both answers come up, on one layer alone and only by way of a third;
 2. the way asked for is there exactly then;
 3. the grade (supply_cuts) asks for the board without the lanes only where a load is not reached on the board with them, and for those loads alone: one reached
-   there is cut off, one that was not is none of the lanes'.
+   there is cut off, one that was not is none of the lanes'. And a load whose way is found point by point (awx/way_out.py) is asked of no raster.
 """
 import os
 import sys
@@ -89,11 +89,14 @@ check('2. the way is there exactly then', not ways, ways[:5])
 # ---- 3: an island with three loads, C1 on its balls' piece
 import kicad_exact_fill as KF  # noqa: E402
 import kicad_parser as KP  # noqa: E402
+import way_out  # noqa: E402
 
 square = [(0, 0), (10, 0), (10, 10), (0, 10)]
 loads = {n: NS(component_ref=n, pad_number='1', global_x=float(k + 2), global_y=5.0, size_x=0.4, size_y=0.4, net_id=1, layers=['F.Cu']) for k, n in enumerate(('C1', 'C2', 'C3'))}
 island = NS(nets={1: NS(name='V', pads=list(loads.values()))}, footprints={})
-asked = []
+asked, by_points = [], []
+RB._CageCrop = lambda pcb, _keep: pcb
+way_out.Room = lambda *_a, **_k: NS(into=lambda pad, *_b: pad.component_ref in by_points)
 RB.supply_islands = lambda _pcb: [('In1.Cu', 1, square, (0, 0, 10, 10))]
 RB._balls_piece = lambda *_a: ([], [], {'pads': [loads['C1']], 'islands': [0]}, [('In1.Cu', [(40, 40), (41, 40), (41, 41)])])
 RB._fixed_nets, RB._cut_box, RB._clip_box = (lambda *_a: ()), (lambda *_a: [0, 0, 1, 1]), (lambda *_a: [])
@@ -111,5 +114,7 @@ def reached(now, before):
 check('3. every load is reached: nobody asks for the board without the lanes', reached(('C2', 'C3'), ()) == ([], ['fill', 'C2', 'C3']), asked)
 check('3. ...one is not and was: it is cut off, and asked for alone', reached(('C2',), ('C3',)) == (['C3.1 (V)'], ['fill', 'C2', 'C3', 'bare', 'fill', 'C3']), asked)
 check('3. ...and one that was not either', reached(('C2',), ()) == ([], ['fill', 'C2', 'C3', 'bare', 'fill', 'C3']), asked)
+by_points.append('C2')
+check('3. ...and one whose way is found point by point is asked of no raster', reached((), ('C2', 'C3')) == (['C3.1 (V)'], ['fill', 'C3', 'bare', 'fill', 'C3']), asked)
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
