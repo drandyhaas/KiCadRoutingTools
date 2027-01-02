@@ -9,8 +9,8 @@ much more track than two single lines would is refused, and who stands in the wa
 2. WHO STANDS IN THE WAY: one layer; the pair LONG is laid across the board first, SHORT has to come from one side of it to the other. The only way
    round LONG is four times as long as SHORT's two pads are apart: refused, LONG taken up, SHORT laid straight and LONG a little round it
 3. A WALL THAT NOBODY MAY TAKE UP (locked), one layer: a way round its end that asks for too much is not laid where two single lines find a gap
-   each, too narrow for the pair; by the hybrid (a coupled middle with single legs) neither, and the two are laid as single lines, which the run
-   says. Where they would have to go round the wall too the pair is laid, and round a shorter one at once
+   each, too narrow for the pair; by the hybrid (a coupled middle with single legs) neither: the two lines go side by side from end to end, each
+   through its gap. Where they would have to go round the wall too the pair is laid round it, and round a shorter one at once
 4. ENDS THAT NEED OPPOSITE HANDS, each in a passage closed behind it but for a way of 18 mm: led out by its back, either end gives the other hand, and
    a way of some 75 mm for 30. The pair crosses at a layer change on the way instead; with the passages open behind the ends it goes out by the back
 """
@@ -122,11 +122,10 @@ def main():
         alone, both = {'SHORT': across['SHORT']}, {'SHORT': [(60, 11, True), (60, 19, True)]}
         for hybrid in (False, True):
             mm, said, got = laid(td, f'wide{hybrid:d}', ['SHORT'], both, [(2, 58), (59, 61), (62, 118)], hybrid, width=120)
-            # Mutation: no due in the hybrid (due = math.inf) -- 'coupled', 120 mm.
-            check(f"{'...by the hybrid neither' if hybrid else 'a way round that asks for too much is not laid'}",
-                  got['SHORT'] == 'deferred' and mm['SHORT'] < 12 and 'as the ground is' in said, (got, mm))
-            if not hybrid:
-                check('...and the run says why, and that no coupled route failed', 'longer-than-two-lines' in said and 'COUPLED ROUTE FAILED' not in said)
+            # Mutation: no due in the hybrid (due = math.inf) -- 120 mm round the wall. No last resort without a middle -- 'deferred'.
+            check(f"{'...by the hybrid neither' if hybrid else 'a way round that asks for too much is not laid'}: two lines side by side",
+                  got['SHORT'] == 'coupled' and 8 < mm['SHORT'] < 12 and 'TWO LINES SIDE BY SIDE' in said and ('not laid at that price' in said) != hybrid,
+                  (got, mm))
         mm, said, got = laid(td, 'wall', ['SHORT'], alone, [(3, 37)])
         # Mutation: no `_dear` -- 'deferred'.
         check('on one layer two single lines would go round it too: the pair is laid', got['SHORT'] == 'coupled' and 34 < mm['SHORT'] < 50, (got, mm))
