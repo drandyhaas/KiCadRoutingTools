@@ -4214,7 +4214,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # is re-routed when ripped, so it needs its terminal too.
     from art_terminals import add_art_terminals
     if add_art_terminals(pcb_data, (list(net_names) + list(rip_existing_nets or []))
-                         if net_names else None):
+                         if net_names else None, (board_edge_clearance or clearance) + track_width / 2.0 + 0.005):
         _ART_TERMINAL_BOARDS.append(pcb_data)
     if final_reconcile:
         from rip_up_reroute import reset_run_ledgers

@@ -1031,6 +1031,7 @@ def warn_targets_outside_board(pcb_data: PCBData,
     Returns the list of (net_name, where, x, y, kind) flagged pads ('outside' or
     'near-edge'); also prints a human-readable warning block when non-empty.
     """
+    from art_terminals import EDGE_REF_PREFIX
     bounds = getattr(pcb_data.board_info, 'board_bounds', None)
     if not bounds:
         return []
@@ -1062,6 +1063,8 @@ def warn_targets_outside_board(pcb_data: PCBData,
             ref = getattr(pad, 'component_ref', '') or ''
             padnum = getattr(pad, 'pad_number', '')
             where = f"{ref}.{padnum}" if ref else f"pad {padnum}"
+            if not inside and f'{EDGE_REF_PREFIX}{where}' in pcb_data.footprints:
+                continue        # (its copper reaches onto the board, and the run routes to that: art_terminals)
             if not inside:
                 # Distinguish pads the router will actually SKIP (clearly
                 # outside, issue #291) from pads grazing the outline (kept

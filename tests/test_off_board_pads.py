@@ -14,8 +14,15 @@ are now dropped from every routing endpoint set:
 - plane_obstacle_builder.identify_target_pads: route_planes.py taps
 - plane_pad_tap.find_unconnected_plane_pads: repair_planes.py
 
+A pad whose middle is off the board and whose copper reaches onto it -- a half
+hole at the edge, a land that overhangs it -- is routed to where that copper is
+(art_terminals.off_board_pads_that_reach_in), and no nearer to the edge than a
+track may come. One that reaches in less than that is skipped as the others are.
+
     python3 tests/test_off_board_pads.py
 """
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -132,7 +139,34 @@ def run():
     onboard_mp = [s for s in routed.segments if s.net_id == 2]
     check("on-board multipoint pair still routed", len(onboard_mp) >= 1)
 
+    # --- a pad with its middle off the board, whose copper reaches onto it ---
+    half = (' (footprint "test:U3" (layer "F.Cu") (at 31.2 8)\n  (property "Reference" "U3" (at 0 -2) (layer "F.SilkS"))\n'
+            '  (pad "1" thru_hole circle (at 0 0) (size 4.2 4.2) (drill 3) (layers "*.Cu") (net 1 "HALF"))\n )')
+    land = (' (footprint "test:U4" (layer "B.Cu") (at 31.3 15)\n  (property "Reference" "U4" (at 0 -2) (layer "B.SilkS"))\n'
+            '  (pad "1" smd rect (at 0 0) (size 4 1.4) (layers "B.Cu") (net 2 "LAND"))\n'
+            '  (pad "2" smd rect (at -0.6 5) (size 1.6 1) (layers "B.Cu") (net 3 "SHORT"))\n )')
+    nets = [(1, 'HALF'), (2, 'LAND'), (3, 'SHORT')]
+    with open(inp, 'w') as f:
+        f.write(_board([half, land] + [_fp(f'R{n}', 8, 5 * n, [('1', 0, 0, n, name), ('2', 3, 0, n, name)]) for n, name in nets], nets))
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        batch_route(inp, outp + '2', [n for _i, n in nets], layers=['F.Cu', 'B.Cu'], track_width=0.2, clearance=0.2, grid_step=0.1)
+    edge = parse_kicad_pcb(outp + '2')
+    from check_connected import check_net_connectivity
+    joined = {n: check_net_connectivity(i, [s for s in edge.segments if s.net_id == i], [v for v in edge.vias if v.net_id == i],
+                                        edge.pads_by_net[i], pcb_data=edge)['connected'] for i, n in nets}
+    check(f"a half hole and an overhanging land are joined, a pad that hardly reaches in is not {joined}",
+          joined == {'HALF': True, 'LAND': True, 'SHORT': False})
+    reach = max(max(s.start_x, s.end_x) + s.width / 2 for s in edge.segments)
+    check(f"...and no track comes nearer to the edge than it may ({reach:.3f} of 30)", 27 < reach <= 30 - 0.2 + 1e-6)
+    said = said.getvalue()
+    check("the run names them, and the third as skipped", 'edge~U3.1' in said and 'edge~U4.1' in said and 'SHORT (U4.2)' in said and 'SKIPPED' in said
+          and 'HALF (U3.1)' not in said)
+    check("the board keeps no terminal of the run", not [r for r in edge.footprints if r.startswith('edge~')])
+
     # --- plane tools skip off-board pads ---
+    with open(inp, 'w') as f:
+        f.write(board)
     from plane_obstacle_builder import identify_target_pads
     from plane_pad_tap import find_unconnected_plane_pads
     pcb2 = parse_kicad_pcb(inp)
