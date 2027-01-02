@@ -24,8 +24,9 @@ edge), at two grids:
      the other's blocked;
   6. the cells of both are those nearer to the area (its outline less its
      holes) than the copper's reach, by shapely's distance from each centre;
-  7. what an area closes is kept (`_area_runs`): one raster a ring for both
-     reaches, none when a map asks again, one more for another width, and the
+  7. what an area closes is kept (`_area_runs`): one raster a ring of an area
+     with holes for both reaches, one without found by columns once a reach,
+     nothing when a map asks again, one more for another width, and the
      same cells when nothing can be kept (#2347: of the rasters themselves
      only a few fit, and a rescue at a fine grid made each of them five times).
 
@@ -203,13 +204,14 @@ for grid in (0.1, 0.05):
        by_hand.content_digest() == by_runs.content_digest() != fresh().content_digest())
 
 # 7: kept.
-rings = sum(1 + len(q['holes']) for q in KEEPOUTS)
+rings = sum(1 + len(q['holes']) for q in KEEPOUTS if q['holes'])
 obstacle_map._INTERIOR_RUNS.clear()
 obstacle_map._INTERIOR_RUNS_ROWS = 0
-first, again, wider = (counted('_rasterize_polygon_box', run) for run in (
-    lambda: stamp(fresh(), 0.1), lambda: stamp(CellsOnly(fresh()), 0.1), lambda: stamp(fresh(), 0.1, width=0.45)))
-ok('7: one raster a ring, none the second time, and for another width those the tracks need', first == rings > again == 0 < wider < rings,
-   (rings, first, again, wider))
+asked = [(counted('_rasterize_polygon_box', lambda: columns.append(counted('edge_ring_columns', run))), columns.pop()) for columns in ([],) for run in (
+    lambda: stamp(fresh(), 0.1), lambda: stamp(CellsOnly(fresh()), 0.1), lambda: stamp(fresh(), 0.1, width=0.45))]
+(first, plain), again, (wider, tracks) = asked
+ok('7: one raster a ring of the area with holes and the columns of the others, neither the second time, and for another width those the tracks need',
+   first == rings > 0 and again == (0, 0) and 0 < wider <= rings and plain > tracks > 0, (rings, asked))
 kept, tight, most = fresh(), fresh(), obstacle_map._INTERIOR_RUNS_MAX_ROWS
 stamp(kept, 0.1)
 stamp(kept, 0.1, width=0.45)
