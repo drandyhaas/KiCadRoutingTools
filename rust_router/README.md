@@ -1339,5 +1339,5 @@ pad is rasterized from its own polygons (#188). Track cells are blocked within
 half the track width plus the clearance, resolved per layer (net classes,
 `.kicad_dru` layer rules, the pad's own clearance override), and where a step
 of the search from the cell would pass the pad's corner nearer than that
-(`shut_by_steps`); via cells within half the via size plus that clearance. So a via lands between fine-pitch QFN
+(`pad_columns`); via cells within half the via size plus that clearance. So a via lands between fine-pitch QFN
 pads only where it clears every one of them.
