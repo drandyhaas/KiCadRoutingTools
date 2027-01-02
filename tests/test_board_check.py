@@ -305,6 +305,22 @@ def main():
                                            ('with a constraint that KiCad does not know none of its rules holds, and the report says why', rule + '(rule "x" (constraint via_hole (min 1mm)))\n', 0, 1)):
             got = board_check(near.write(os.path.join(d, 'near.kicad_pcb'), rules), refill=False)
             check(what, (len(got['violations']), len(got['refused_rules']), got['unread_rules']) == (many, refused, []), (got['violations'], got['refused_rules'], got['unread_rules']))
+        for what, word, unread in (('a rule that asks for what is not read here is named', "A.Pin_Type == 'passive'", True), ('...one that no thing on the board fits is not', "A.Pad_Shape == 'Oval'", False)):
+            got = board_check(near.write(os.path.join(d, 'near.kicad_pcb'), rule.replace("A.NetName == '*.WIDE'", f"A.NetName == '*.B' && {word}")), refill=False)
+            check(what, (got['violations'], [r[0] for r in got['unread_rules']]) == ([], ['wide'] if unread else []), (got['violations'], got['unread_rules']))
+
+        # (KiCad counts the nets of a file without a table of them as their names come)
+        net = Board()
+        net.at('a track that says net 1, 0.05 mm from a pad of the second net')
+        net.part([(0, 0, 'A', SMD), (3, 0, 'B', SMD)])
+        net.track(2.55, -1, 2.55, 1)
+        where = net.write(os.path.join(d, 'net.kicad_pcb'))
+        with open(where, encoding='utf-8') as f:
+            text = f.read()
+        with open(where, 'w', encoding='utf-8') as f:
+            f.write(re.sub(r'(\(segment .*)\(net "[^"]*"\)', r'\1(net 1)', text))
+        got = [v for v in board_check(where, refill=False)['violations'] if v['type'] == 'clearance']
+        check("a net by its number where no table says whose it is", [sorted(i['net'] for i in v['items']) for v in got] == [['20/20.A', '20/20.B']], got)
 
         print('5. a tuning profile, and the layer of a pad')
         def pair(w, gap):

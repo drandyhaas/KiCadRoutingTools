@@ -37,6 +37,17 @@ impl Cond {
             Cond::Open => false,
         }
     }
+
+    /// is every word of it KNOWN
+    pub fn reads(&self, known: &impl Fn(&Term) -> bool) -> bool {
+        match self {
+            Cond::And(l, r) | Cond::Or(l, r) => l.reads(known) && r.reads(known),
+            Cond::Not(c) => c.reads(known),
+            Cond::Cmp(_, l, r) => known(l) && known(r),
+            Cond::Is(t) => known(t),
+            Cond::Open => false,
+        }
+    }
 }
 
 pub const EQ: u8 = 0;

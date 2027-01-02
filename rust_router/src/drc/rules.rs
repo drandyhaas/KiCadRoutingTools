@@ -86,6 +86,8 @@ pub struct Rule {
     pub name: String,
     /// the layers its clause names (`None`: it has none)
     pub on: Option<Layers>,
+    /// its condition as written, and as read
+    pub src: String,
     pub cond: Option<Cond>,
     pub cons: Vec<Con>,
     pub severity: Option<String>,
@@ -285,8 +287,7 @@ impl Rules {
                 c.up_to(0);
                 continue;
             }
-            let mut r = Rule { name: c.value().map(plain).unwrap_or_default(), on: None, cond: None, cons: Vec::new(), severity: None };
-            let mut why = None;
+            let mut r = Rule { name: c.value().map(plain).unwrap_or_default(), on: None, src: String::new(), cond: None, cons: Vec::new(), severity: None };
             c.each(|c, t| {
                 let Tok::List(h) = t else { return };
                 match h {
@@ -302,12 +303,8 @@ impl Rules {
                         });
                     }
                     b"condition" => {
-                        let src = c.value().map(plain).unwrap_or_default();
-                        let cond = expr::read(&src);
-                        if cond.is_none() {
-                            why = Some(src);
-                        }
-                        r.cond = Some(cond.unwrap_or(Cond::Open));
+                        r.src = c.value().map(plain).unwrap_or_default();
+                        r.cond = Some(expr::read(&r.src).unwrap_or(Cond::Open));
                     }
                     b"constraint" => {
                         let w = c.value().map(plain).unwrap_or_default();
@@ -332,12 +329,7 @@ impl Rules {
                 }
             });
             c.up_to(0);
-            if let Some(src) = why {
-                self.unread.push((r.name.clone(), src));
-            }
-            if r.severity.as_deref() != Some("ignore") || true {
-                self.rules.push(r);
-            }
+            self.rules.push(r);
         }
     }
 
@@ -380,6 +372,15 @@ impl Rules {
         self.class_said = self.pairs_differ || self.has(K::Clearance);
         self.reach = self.far(b, K::Clearance, |r, n| r.mins.clearance.max(r.class_clr(n).0));
         self.hole_reach = self.far(b, K::HoleClearance, |r, _| [r.mins.hole_clearance, r.floors.bare, r.floors.bare_track, r.floors.bare_via, r.floors.peg].into_iter().fold(0.0, f64::max));
+        // (a word that no property and no question has is unknown of any thing: the first of the board's will do)
+        let one = b.items.first().map(|i| Thing::Item(0, i));
+        let known = |t: &Term| match (t, &one) {
+            (Term::Ask(who, what, with), Some(x)) if what != "getfield" => self.ask(b, K::Other, *who, what, with, x, Some(x), Some(0)).is_some(),
+            (t, Some(x)) => !matches!(self.value(b, t, x, Some(x), Some(0)), Val::Open),
+            _ => true,
+        };
+        let unread = self.rules.iter().filter(|r| r.cond.as_ref().is_some_and(|c| !c.reads(&known)));
+        self.unread = unread.map(|r| (r.name.clone(), r.src.clone())).collect();
     }
 
     /// By net: the most the rules of a kind may ask of a thing of it, LEAST where none fits

@@ -576,13 +576,15 @@ impl Board {
         }
     }
 
-    /// the net an item says: a name, a number, or both (then the number, where the board has a table of them)
+    /// the net an item says: a name, a number, or both (then the number, where the board has a table of them). In a file without a table KiCad
+    /// counts the names as they come
     fn net_of(&mut self, c: &mut Cur) -> u32 {
         if c.is_text() {
             let raw = c.value().unwrap_or(b"");
             return self.net_named(raw);
         }
-        let n = c.num().and_then(|n| self.by_number.get(&(n as i64)).copied());
+        let met = if self.by_number.is_empty() { self.nets.len() as i64 } else { 0 };
+        let n = c.num().and_then(|n| self.by_number.get(&(n as i64)).copied().or((1..met).contains(&(n as i64)).then_some(n as u32)));
         if let (None, true) = (n, c.is_text()) {
             let raw = c.value().unwrap_or(b"");
             return self.net_named(raw);
