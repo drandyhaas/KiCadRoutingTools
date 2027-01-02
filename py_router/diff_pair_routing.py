@@ -4109,10 +4109,6 @@ def pose_router_of(config, spacing_mm):
     return PoseRouter(**pose_kwargs)
 
 
-@_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
-              lambda a: () if a.get('leg_obstacles') is a['obstacles'] else (a.get('leg_obstacles'),))
-@_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
-              lambda a: (a['obstacles'],), centerline=True)
 def _beside_now(pcb_data, diff_pair, config) -> bool:
     """Is it time for the last resort of a pair, its two lines side by side (`config.lines_beside`)?"""
     if config.lines_beside is not None:
@@ -4121,6 +4117,10 @@ def _beside_now(pcb_data, diff_pair, config) -> bool:
     return not narrow_pair_rungs(config, pcb_data, diff_pair)
 
 
+@_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
+              lambda a: () if a.get('leg_obstacles') is a['obstacles'] else (a.get('leg_obstacles'),))
+@_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
+              lambda a: (a['obstacles'],), centerline=True)
 def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_names,
                                  leg_obstacles=None, endpoints=None, terminal_pads=None,
                                  leg_fallback=None, defer_via_landing=False):
