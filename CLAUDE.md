@@ -78,6 +78,16 @@ Validate routed boards against the *real* spec, with the right checker — most
 - **Connectivity is orthogonal to DRC.** A DRC-clean board can be fully
   disconnected (isolated copper has no clearance conflicts). Always run
   `check_connected.py` in addition to `check_drc.py` before calling a route clean.
+- **The chain asks no KiCad.** The pours are filled by our own fill (`pour_fill.py`,
+  compiled: the islands KiCad's filler leaves, spokes, holes and necks joined again)
+  and checked by our own check (`board_check.py`: `kicad-cli pcb drc`'s kinds, words and
+  uuids, `check_drc.py`'s rows among them), so a board routes the same with and without a
+  KiCad on the machine. **KiCad stays the judge of both**: a change to either is held
+  against it board by board (`tests/stress/kicad_drc_compare.py`, `check_complete.py`, and
+  a corpus arm is graded by `kicad-cli`), never against itself. A difference is ours to
+  mend where ours claims a join or a clearance KiCad does not give, even where KiCad's
+  answer hangs on the order of its own lists. What the fill cannot read is named in the
+  log of the run. In the plugin the live board is filled by KiCad's own filler.
 - **Grade DRC at the clearance the board was actually routed to** — the route
   step's `--clearance` (recorded in `redo_commands.sh`), or the board's
   `.kicad_pro`/netclass — never a guessed/round value. Grading stricter than the
@@ -358,12 +368,11 @@ Validate routed boards against the *real* spec, with the right checker — most
   arms at one commit): real DRC **21 vs 21**, unconnected nets **86 -> 85** --
   one board better (orangecrab, which carries 180 recorded promises), **none
   worse**, out of 16 eligible boards (BGA fanout + planes). Positive but under
-  the two-board bar. Note also that a SINGLE replay pair cannot judge this at
-  all: **two replays of IDENTICAL code over orangecrab's recorded 15-command
-  chain graded 1 vs 3 DRC and 8 vs 14 connectivity issues.** That is the chain's own run-to-run spread (the
-  oracle/kicad-cli stage jitters reported anchors), so a single-run
-  comparison on it measures the spread, not the change -- **grade a plane /
-  oracle chain change by a corpus A/B, never by one replay pair.** Same rule
+  the two-board bar. (Then the links came from KiCad's own fill and check, which
+  name other ends from run to run, and two replays of identical code differed by
+  more than that. Both are ours since 2027-01-02 and say the same each time, but
+  one replay still tells of one board: **grade a plane / oracle chain change by a
+  corpus A/B, never by one replay pair.**) Same rule
   as `KICAD_ORACLE_SUMMARY`: disclosure may depend on the environment, copper
   may not. No CLI flag and no GUI control either way.
 - **Per-layer clearance comes from the board's `.kicad_dru` (#498) and OUTRANKS
