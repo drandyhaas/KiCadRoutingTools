@@ -258,6 +258,12 @@ def main():
         anew = kinds(board_check(bare))
         check('filled anew they join, go round what is in the way, and give up the piece with nothing on it',
               not anew['two pads joined by a pour'] and not anew['a pour over a track of another net and its pads, as the file has it filled'] and not anew['a piece of a pour with nothing on it'], anew)
+        ways = Board()
+        ways.at('a pour round a track')
+        ways.area(-1, -1, 6, 3, 'G', more='yes'), ways.part([(0, 2, 'G', SMD)]), ways.wire(2, 1, 5, 1, 'A')
+        near, far = (ways.write(os.path.join(d, n, 'b.kicad_pcb'), clearance=mm) for n, mm in (('near', 0.1), ('far', 0.4)) if os.mkdir(os.path.join(d, n)) is None)
+        check('filled by the project they are judged by: a board whose own asks for less, by that of another', [len(board_check(near, by)['violations']) for by in (near, far)] == [0, 0],
+              [v['description'] for v in board_check(near, far)['violations']])
         old = os.path.join(d, 'old.kicad_pcb')
         with open(old, 'w', encoding='utf-8') as f:
             f.write(OLD)
