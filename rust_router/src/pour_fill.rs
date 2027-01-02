@@ -24,6 +24,8 @@ type Box4 = [f64; 4];
 const MORE: f64 = 500.0;
 /// A pour is opened a second time where the outline of a higher one comes nearer than this and its least width, nm.
 const BESIDE: f64 = 1.0055e6;
+/// What is smaller is no copper: nm2, a square of a micrometre.
+const SLIVER: f64 = 1e6;
 
 // ---- the board -----------------------------------------------------------------------------------------------------
 
@@ -439,7 +441,8 @@ impl Board {
         let mut s = overlay(&flat(&positive), &turned(&z.rings), OverlayRule::Intersect, FillRule::NonZero);
         let over: Vec<Contour> = friends.iter().filter(|&&j| self.zones[j].rank > z.rank).flat_map(|&j| turned(&self.zones[j].rings)).collect();
         if !over.is_empty() { s = overlay(&flat(&s), &over, OverlayRule::Difference, FillRule::NonZero); }
-        Ok(Fill::new(s.into_iter().flatten().collect()))
+        // (without the slivers that two edges a nanometre apart leave)
+        Ok(Fill::new(s.into_iter().filter(|p| area(&p[0]) > SLIVER).flatten().filter(|r| area(r).abs() > SLIVER).collect()))
     }
 
     /// Lays everything the pour keeps clear of, and round its own pads the reliefs, which it gives back: the pad, the ring. And
