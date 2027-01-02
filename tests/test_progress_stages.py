@@ -374,7 +374,9 @@ def main():
         outer(True)
     except ValueError:
         pass
-    check("in a run and in one within it, and as often as before after the last of them, one that failed too", set(seen) == {PS.SELDOM} and was == after == gc.get_threshold() != PS.SELDOM,
+    # (the third number of some Pythons is 0 whatever is set)
+    check("in a run and in one within it, and as often as before after the last of them, one that failed too",
+          {s[:2] for s in seen} == {PS.SELDOM[:2]} and was == after == gc.get_threshold() and was[:2] != PS.SELDOM[:2],
           (was, seen, after, gc.get_threshold()))
 
     print()
