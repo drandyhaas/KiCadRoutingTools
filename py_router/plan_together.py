@@ -158,7 +158,8 @@ a signal give way to one another before either is laid. (KICAD_PLAN_TAPS=0, for 
 ends: the nets alone.) A PLANE CLOSED TO THE ROUTES (a layer cost below 0: the autorouter's first pass keeps the signals
 off the ground planes) takes its own net's vias all the same (plan_routes' `shut`). Read as no layer at all, it left the
 most numerous supply pads of a board to the plane step, after every signal, and most of the nets a planned pass left open
-were that ground.
+were that ground. A via where no pour of its net lies joins nothing (off_the_pours): the ground of a part beside an antenna passed
+for joined by the vias of its exposed pad, and no way from there to the plane was held for it.
 
 TAPS OF ONE NET ARE NO FOES (siblings): each is found with its net's other taps near it lifted, a step on their copper
 costing KIN of a step and a via at theirs next to nothing, so two pins side by side share one way out and one via. Each on
