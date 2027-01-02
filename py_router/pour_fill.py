@@ -132,16 +132,26 @@ def _pads(pcb_data):
 
 
 def _project(path):
-    """(the board's own rules, its Default class's clearance) from the project beside `path`"""
+    """(the board's own rules, its Default class's clearance, the largest of all classes) from the project beside `path`"""
     try:
         with open(find_project(path), encoding='utf-8') as fh:
             pro = json.load(fh)
     except (OSError, ValueError, TypeError):
         pro = {}
     rules = ((pro.get('board') or {}).get('design_settings') or {}).get('rules') or {}
-    default = next((c for c in (pro.get('net_settings') or {}).get('classes') or () if c.get('name') == 'Default'), {})
-    gap = default.get('clearance')
-    return rules, CLEARANCE if gap is None else float(gap)          # (a class may ask for none at all)
+    classes = (pro.get('net_settings') or {}).get('classes') or ()
+    gap = next((c for c in classes if c.get('name') == 'Default'), {}).get('clearance')
+    # (a class may ask for none at all)
+    return rules, CLEARANCE if gap is None else float(gap), max((float(c.get('clearance') or 0) for c in classes), default=0.0)
+
+
+def _widest(pcb_data, rules, of_classes, design):
+    """The largest clearance that anything on the board asks for, mm, and 1 at least: a pour is opened a second time where a higher one of
+    another net comes about that near. A class without nets counts as well, and so does a rule that binds nothing here."""
+    its = [rules.get(k) for k in ('min_clearance', 'min_hole_clearance', 'min_copper_edge_clearance', 'min_hole_to_hole')]
+    its += [(r.constraints.get(k) or {}).get('min') for r in design for k in ('clearance', 'hole_clearance', 'edge_clearance', 'hole_to_hole', 'physical_clearance', 'physical_hole_clearance')]
+    its += [x.clearance for x in (*pcb_data.zones, *pcb_data.footprints.values())] + [p.local_clearance for p in _pads(pcb_data)]
+    return max(1.0, of_classes, *(float(v or 0) for v in its))
 
 
 def _bare_hole(pad):
@@ -360,9 +370,10 @@ def board_arrays(pcb_data, board_file=None):
         for held in ('_zone_edge_rules', '_zone_rule_clearances', '_board_design_rules'):
             vars(pcb_data).pop(held, None)
     path = getattr(pcb_data, 'source_path', '') or ''
-    rules, default = _project(path)
+    rules, default, of_classes = _project(path)
     # a file of rules that KiCad finds a fault in it does not load at all: then none of them holds for a fill
-    ruled = not getattr(board_design_rules(pcb_data), 'model_refused', None)
+    design = board_design_rules(pcb_data)
+    ruled = not getattr(design, 'model_refused', None)
     info = pcb_data.board_info
     layers = info.copper_layers
     num = {l: i for i, l in enumerate(layers)}
@@ -503,4 +514,4 @@ def board_arrays(pcb_data, board_file=None):
         zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, laid, held, hole_rule, edge_rule) if ruled else [], 4),
         outlines=[whole(q) for q in outer or ()], cutouts=[whole(q) for q in cutouts],
         edges=table([(*a, *b) for a, b in on_edge or [s for q in outline for s in zip(q, [*q[1:], q[0]])] if a != b], 4) * NM,
-        net_gap=net_gap, least=float(rules.get('min_clearance') or 0) * NM, hole_gap=hole_rule * NM, max_error=float(rules.get('max_error') or MAX_ERROR) * NM)
+        net_gap=net_gap, widest=_widest(pcb_data, rules, of_classes, getattr(design, 'rules', ()) if ruled else ()) * NM, least=float(rules.get('min_clearance') or 0) * NM, hole_gap=hole_rule * NM, max_error=float(rules.get('max_error') or MAX_ERROR) * NM)

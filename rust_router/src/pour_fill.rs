@@ -23,8 +23,6 @@ type Box4 = [f64; 4];
 
 /// What KiCad adds to every clearance, nm.
 const MORE: f64 = 500.0;
-/// A pour is opened a second time where the outline of a higher one comes nearer than this and its least width, nm.
-const BESIDE: f64 = 1.0055e6;
 /// By how much a finished fill may come nearer than it should, nm: what rounding can do.
 const NEARER: f64 = 100.0;
 /// What is smaller is no copper: nm2, a square of a micrometre.
@@ -112,6 +110,8 @@ pub(crate) struct Board {
     pub(crate) cutouts: Vec<Ring>,
     pub(crate) edges: Vec<(Pt, Pt)>,
     pub(crate) net_gap: Vec<f64>,
+    /// the largest clearance that anything on the board asks for
+    pub(crate) widest: f64,
     pub(crate) least: f64,
     pub(crate) hole_gap: f64,
     pub(crate) e: f64,
@@ -586,7 +586,7 @@ impl Board {
         let all = KEEP | RELIEF | PIECE;
         let higher: Vec<(usize, &Zone, &Fill)> = self.zones.iter().enumerate().filter(|(_, o)| o.layer == z.layer && o.net != z.net && o.rank > z.rank)
             .filter_map(|(j, o)| above[j].as_ref().filter(|f| !f.rings.is_empty()).map(|f| (j, o, f))).collect();
-        let twice = higher.iter().any(|(_, o, _)| touch(&z.rings[0], &o.rings[0], z.mw + BESIDE));
+        let twice = higher.iter().any(|(_, o, _)| touch(&z.rings[0], &o.rings[0], z.mw + self.widest + self.e + MORE));
         let near = |b: &Box4, m: f64| meet(b, bx, m + r);
         let free = |kind: u32, i: usize| !self.free.is_empty() && self.free.contains(&(kind, i as u32, z.net));
         g.region(&ground.iter().map(|q| { let mut q = q.clone(); q.reverse(); q }).collect::<Vec<_>>(), Off::Nothing, true, all, true, 1);
@@ -973,16 +973,16 @@ impl Fills {
 
 /// The fill of every pour of a board. The arrays, nm, are those of `pour_fill.board_arrays`, which says what stands in their columns.
 #[pyfunction]
-#[pyo3(signature = (tracks, vias, pads, forms, rings, plates, bans, free, zones, zone_rings, asked, outlines, cutouts, edges, net_gap, least, hole_gap, max_error))]
+#[pyo3(signature = (tracks, vias, pads, forms, rings, plates, bans, free, zones, zone_rings, asked, outlines, cutouts, edges, net_gap, widest, least, hole_gap, max_error))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn fill_pours<'py>(
     py: Python<'py>, tracks: PyReadonlyArray2<'py, f64>, vias: PyReadonlyArray2<'py, f64>, pads: PyReadonlyArray2<'py, f64>, forms: PyReadonlyArray2<'py, f64>,
     rings: Vec<PyReadonlyArray2<'py, f64>>, plates: PyReadonlyArray2<'py, f64>, bans: PyReadonlyArray2<'py, f64>, free: PyReadonlyArray2<'py, f64>,
     zones: PyReadonlyArray2<'py, f64>, zone_rings: Vec<Vec<PyReadonlyArray2<'py, f64>>>, asked: PyReadonlyArray2<'py, f64>,
     outlines: Vec<PyReadonlyArray2<'py, f64>>, cutouts: Vec<PyReadonlyArray2<'py, f64>>, edges: PyReadonlyArray2<'py, f64>,
-    net_gap: Vec<f64>, least: f64, hole_gap: f64, max_error: f64,
+    net_gap: Vec<f64>, widest: f64, least: f64, hole_gap: f64, max_error: f64,
 ) -> PyResult<Fills> {
-    let mut b = Board { net_gap, least, hole_gap, e: max_error, ..Default::default() };
+    let mut b = Board { net_gap, widest, least, hole_gap, e: max_error, ..Default::default() };
     for r in tracks.as_array().rows() { b.tracks.push(Track { a: (r[0], r[1]), b: (r[2], r[3]), h: r[4], layer: r[5] as u32, net: r[6] as i32 }); }
     for r in vias.as_array().rows() { b.vias.push(Via { at: (r[0], r[1]), r: r[2], hole: r[3], net: r[4] as i32, layers: r[5] as u64 }); }
     for r in pads.as_array().rows() {
