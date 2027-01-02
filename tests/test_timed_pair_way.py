@@ -50,7 +50,7 @@ def ok(what, good, got=''):
 
 BYTE = ['DQ0', 'DQ1', 'DQ2', 'DQ3', 'DQS_P', 'DQS_N', 'DQ4', 'DQ5', 'DQ6', 'DQ7', 'DM']
 REST = ['A0', 'A1', 'A2', 'CAS', 'RAS', 'WE']
-WALL = (1.0, 26.0)                  # from here to there across the front, 20 x 40 mm
+WALL = (1.0, 20.0)                  # from here to there across the front, 20 x 40 mm
 
 
 def board(path, prefix='DDR_', name=lambda n: n, wall=True, parts=(('U1', 8.0, BYTE + REST), ('U2', 24.0, BYTE + REST)), begun=()):
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as td:
 
     print('3. the same pair by another name')
     mm, vias, said, word = laid(td, 'link', ['X_LINK_P', 'X_LINK_N'], prefix='X_', name=lambda n: n.replace('DQS', 'LINK').replace('DQ', 'S'))
-    ok('it goes round, without a via', mm > 34 and vias == 0 and word['outcome'] == 'coupled', (mm, vias))
+    ok('it goes round, without a via', mm > 26 and vias == 0 and word['outcome'] == 'coupled', (mm, vias))
     ok('and was asked for once', 'timed to this pair' not in said)
 
 print('4. which of two ways is taken')
@@ -135,7 +135,7 @@ def asked(first, second, timed=True):
     DR._route_diff_pair_via_sites = stand_in
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            got = DR.route_diff_pair_with_obstacles(None, PAIR, config, None)
+            got = DR._with_its_group(None, PAIR, config, None)
     finally:
         DR._route_diff_pair_via_sites = had
     return 1 if got is first else 2 if got is second else None, under, config

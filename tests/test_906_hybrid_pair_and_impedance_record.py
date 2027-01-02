@@ -174,6 +174,18 @@ def test_protection_candidates_admits_the_hybrid():
 # --------------------------------------------------------------------------
 # 2. END TO END on the board that really takes the hybrid path.
 # --------------------------------------------------------------------------
+#: route_diff, every coupled route of a whole pair refused
+BY_THE_HYBRID = r'''
+import os, runpy, sys
+sys.path.insert(0, os.path.join(sys.argv[1], 'py_router'))
+import diff_pair_loop
+diff_pair_loop.route_diff_pair_with_obstacles = lambda *a, **k: {
+    'failed': True, 'iterations': 0, 'blocked_cells_forward': [], 'blocked_cells_backward': []}
+sys.argv = [os.path.join(sys.argv[1], 'py_router', 'route_diff.py')] + sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+
+
 def _run(argv, verbose=False):
     r = subprocess.run([sys.executable, '-X', 'utf8'] + argv, cwd=ROOT,
                        capture_output=True, text=True, encoding='utf-8',
@@ -188,16 +200,19 @@ def test_a_hybrid_pair_is_recorded_in_the_project():
     td = tempfile.mkdtemp()
     fan = os.path.join(td, 'fan.kicad_pcb')
     out = os.path.join(td, 'diff.kicad_pcb')
-    # The SAME chain tests/test_watchy_diff_hybrid_escape.py runs -- that file
-    # is what established this board takes the hybrid path, and inventing my
-    # own fanout arguments produced no board at all on the first attempt -- but
-    # for the gap, 0.05 mm wider: at 0.15 the pair is led out coupled now.
+    # The SAME chain tests/test_watchy_diff_hybrid_escape.py runs (inventing my
+    # own fanout arguments produced no board at all on the first attempt). The
+    # pair is led out coupled now, so the driver refuses it that way, and the
+    # hybrid lays it.
     _run(['py_router/qfn_fanout.py', board, '--component', 'U4',
           '--nets', '*', '!GND', '!+3V3', '--width', '0.1', '--output', fan])
     if not (os.path.exists(fan) and os.path.getsize(fan) > 0):
         check('qfn_fanout produced a board', False)
         return
-    txt = _run(['py_router/route_diff.py', fan, '--nets', 'USB_D+', 'USB_D-',
+    drv = os.path.join(td, 'by_the_hybrid.py')
+    with open(drv, 'w', encoding='utf-8') as fh:
+        fh.write(BY_THE_HYBRID)
+    txt = _run([drv, ROOT, fan, '--nets', 'USB_D+', 'USB_D-',
                 '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu',
                 '--track-width', '0.1', '--diff-pair-gap', '0.2',
                 '--clearance', '0.1', '--via-size', '0.3', '--via-drill', '0.2',

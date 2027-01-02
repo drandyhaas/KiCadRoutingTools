@@ -113,6 +113,8 @@ def told(td, tag, answer, nets=NETS[1:], singly=None):
     lines = []
 
     def two(term_a, term_b):
+        if not term_a[0].net_name.startswith('CHAIN'):
+            return real['_two_lines_mm'](term_a, term_b)
         lines.append(real['_two_lines_mm'](term_a, term_b))
         return lines[-1] if singly is None else singly
     M._two_lines_mm = two

@@ -2813,9 +2813,10 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
                          preferred_angles=None, direction_label=None, is_backward=False,
                          prox_h_cost=0, flip_source=False, flip_target=False,
                          forced_source_dir=None, forced_target_dir=None,
-                         corridor_diag=None):
+                         corridor_diag=None, steps=None):
     """
-    Attempt to route a diff pair in one direction.
+    Attempt to route a diff pair in one direction, in no more than STEPS by what the ground says; without, straight for the target for
+    LOOK_STEPS, to see who stands in the way.
 
     corridor_diag: optional dict the caller owns; when the coupled launch fails
     at a terminal that a SINGLE track could still launch from, it is stamped with
@@ -3146,7 +3147,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
     # Use 8x iterations for diff pairs due to larger pose-based search space
     # Pass via spacing in grid units so router can check P/N via positions
     via_spacing_grid = _via_probe_cells(via_spacing, config)
-    max_iters = max_iterations_override if max_iterations_override is not None else config.max_iterations * 8
+    max_iters = max_iterations_override if max_iterations_override is not None else steps or LOOK_STEPS
 
     # Try angle combinations - only during probe phase (max_iterations_override set)
     # During full search, use preferred_angles if provided, otherwise best angle
@@ -3222,8 +3223,8 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         t_theta = direction_to_theta_idx(-t_dx, -t_dy)
 
         tick()
-        # (a whole search goes by what the ground leaves to the target, a probe only looks whether the ends open)
-        guide = None if is_probe_attempt else PoseGuide(t_gx, t_gy, tgt_layer, s_gx, s_gy, src_layer, via_spacing_grid, GUIDE_WEIGHT)
+        # (a whole search goes by what the ground leaves to the target; a probe only looks whether the ends open, a look who shuts them in)
+        guide = PoseGuide(t_gx, t_gy, tgt_layer, s_gx, s_gy, src_layer, via_spacing_grid, GUIDE_WEIGHT) if steps else None
         path, iters, blocked, gnd_via_dirs = pose_router.route_pose_with_frontier(
             obstacles, s_gx, s_gy, src_layer, s_theta,
             t_gx, t_gy, tgt_layer, t_theta,
@@ -4035,6 +4036,13 @@ LAUNCH_RETRIES_PARTNER_PAD = 4
 #: as good it follows one and does not open them all.
 GUIDE_WEIGHT = 1.3
 
+#: Steps of a search that only looks who stands in the way of a pair: straight for the target, without what the ground says, so that whoever stands between
+#: stops it. (By what the ground says a search opens no cell that leads nowhere, so it cannot tell.)
+LOOK_STEPS = 50000
+
+#: Steps of a whole search from one end of a pair before the other end has had as many
+FEW_STEPS = 100000
+
 
 # Net-filtered keep-outs: the hybrid's coupled middle is laid for BOTH members,
 # so a region binding either is stamped into its map at the centreline
@@ -4083,6 +4091,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     """
     if PoseRouter is None:
         return None
+    from diff_pair_multipoint import get_diff_pair_terminals, its_due_mm
     coord = GridCoord(config.grid_step)
     p_net_id, n_net_id = diff_pair.p_net_id, diff_pair.n_net_id
     spacing_mm = (config.track_width + config.diff_pair_gap) / 2
@@ -4326,6 +4335,23 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     # of a cleaner (usually inner) layer, but a pair that self-grazes on EVERY layer
     # still couples on its least-bad layer instead of dropping to single-ended.
     _selfgraze_fallback = None
+    def _comes_to(a, b):
+        """what a middle that starts on layer A and ends on B comes to by what the ground says, with its legs: their way to it, and the
+        vias of an end that has nothing on that layer; inf where the ground lets none through"""
+        s, t = _closest_launch(s_gx0, s_gy0, t_gx0, t_gy0, a), _closest_launch(t_gx0, t_gy0, s_gx0, s_gy0, b)
+        if s is None or t is None or s == t:
+            return math.inf
+        left = PoseGuide(*t, b, *s, a, via_spacing_grid, GUIDE_WEIGHT).left(pr, obstacles, *s, a)
+        legs = 2000 * (math.dist(s, (s_gx0, s_gy0)) + math.dist(t, (t_gx0, t_gy0)))
+        return math.inf if left is None else left + legs + 2 * config.via_cost_units() * sum(l not in its for l, its in ((a, s_has), (b, t_has)))
+
+    s_has, t_has = ({end[4]} | (_endpoint_launch_layer_indices(pcb_data, p_net_id, end[5], end[6], config)
+                                & _endpoint_launch_layer_indices(pcb_data, n_net_id, end[7], end[8], config)) for end in (src, tgt))
+    worth = {ab: _comes_to(*ab) for ab in layer_pairs}
+    near = min(worth.values(), default=0.0) + 2 * config.via_cost_units()
+    layer_pairs.sort(key=lambda ab: max(worth[ab], near))   # (those no dearer than the least by more than a change of layer first, in the order above)
+    ends = get_diff_pair_terminals(pcb_data, p_net_id, n_net_id) if terminal_pads is None else ()
+    lines, due = its_due_mm(*ends) if len(ends) == 2 else (0.0, math.inf)
     # #1542: (layers, source / target launch steps skipped, retries so far).
     _attempts = [(a, b, 0, 0, 0) for a, b in layer_pairs]
     _partner_pad_graze = [None]
@@ -4358,12 +4384,11 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         obstacles.add_source_target_cell(s_gx, s_gy, a_layer)
         obstacles.add_source_target_cell(t_gx, t_gy, b_layer)
         # Middle angle selection (issue #244). The straight src->tgt line is the
-        # HISTORICAL heading -- route it FIRST at the full budget so already-routable
-        # pairs get the exact same middle (no DRC drift). Only if the straight line
-        # finds NO path do we scan the escape heading and a +-45 fan; those are tried
-        # at the cheap probe budget first so a WRONG heading can't burn the full iter
-        # cap (a bad launch dead-ended D1 for 1.6M iters), then the first "promising"
-        # combo (hit the probe cap still searching) is re-run at full budget.
+        # HISTORICAL heading -- route it FIRST. Only if it finds NO path in a few
+        # steps do we scan the escape heading and a +-45 fan, at the cheap probe
+        # budget so a WRONG heading can't burn the full iter cap (a bad launch
+        # dead-ended D1 for 1.6M iters); then the straight line and the first of the
+        # fan get all their steps, each where its few ran out.
         straight_t = direction_to_theta_idx(_slx, _sly)
         guide = PoseGuide(t_gx, t_gy, b_layer, s_gx, s_gy, a_layer, via_spacing_grid, GUIDE_WEIGHT)      # (one for all headings: the map stays as it is)
 
@@ -4376,28 +4401,22 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             return pr.route_pose(
                 obstacles, s_gx, s_gy, a_layer, st, t_gx, t_gy, b_layer, tt,
                 budget, diff_pair_via_spacing=via_spacing_grid, guide=guide)
-        path, iters, _g = _pose(straight_t, straight_t, max_iters)
-        iters = iters or 0
-        if path is None:
-            promising = None
-            for st in src_thetas:
-                for tt in tgt_thetas:
-                    if st == straight_t and tt == straight_t:
-                        continue                 # already tried at full budget
-                    p, it, _g = _pose(st, tt, probe_cap)
-                    iters += it
-                    if p:
-                        path = p
-                        break
-                    if it >= probe_cap and promising is None:
-                        promising = (st, tt)
+        few = min(FEW_STEPS, max_iters)
+        path, iters, _g = _pose(straight_t, straight_t, few)
+        if path is None and guide.left(pr, obstacles, s_gx, s_gy, a_layer) is not None:
+            unspent = [(straight_t, straight_t)] if iters >= few else []
+            for st, tt in ((st, tt) for st in src_thetas for tt in tgt_thetas if not st == tt == straight_t):
+                path, it, _g = _pose(st, tt, probe_cap)
+                iters += it
                 if path:
                     break
-            if path is None and promising is not None:
-                st, tt = promising
-                p, it, _g = _pose(st, tt, max_iters)
+                if it >= probe_cap and len(unspent) < 2:
+                    unspent.append((st, tt))
+            for st, tt in unspent if path is None else ():
+                path, it, _g = _pose(st, tt, max_iters)
                 iters += it
-                path = p
+                if path:
+                    break
         obstacles.clear_allowed_cells()
         obstacles.clear_source_target_cells()
         if not path:
@@ -4414,6 +4433,10 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             continue
         centerline_float = [(coord.to_float(gx, gy)[0], coord.to_float(gx, gy)[1], lyr)
                             for gx, gy, lyr in simplified]
+        mm = sum(math.dist(a[:2], b[:2]) for a, b in zip(centerline_float, centerline_float[1:]))
+        if mm > due:                    # (a pair at any price is none: route_diff_pair_with_obstacles)
+            _rej(a_layer, b_layer, f"coupled middle of {mm:.1f} mm for two single lines of {lines:.1f}")
+            continue
         # Choose which offset side is P (no coupled polarity stage here). Pick the
         # assignment that minimises terminal-leg crossings: put the P track on the
         # side P's vias are actually on. A genuine side-swap (P-via on opposite
@@ -4903,6 +4926,10 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                    # the half worth disclosing. Pure disclosure: no routing
                    # code branches on it.
                    'hybrid_escape': True}
+        over = asks_too_much(pcb_data, diff_pair, _result, config) if len(ends) == 2 else None
+        if over:
+            _rej(a_layer, b_layer, over)
+            continue
         _msg = (f"  DIRECT HYBRID: coupled middle on {_mid_desc} + "
                 f"{len(leg_segs)} leg seg(s) ({best['iters']} iters){_pol_note}")
         # #269: reject a coupled middle that self-grazes (its own P/N pinch below
@@ -6169,7 +6196,35 @@ def route_diff_pair_with_obstacles(pcb_data: PCBData, diff_pair: DiffPairNet,
     longer than that straight way the pair is asked for once more, its vias as
     much cheaper as its length is dearer, and of the two the way is taken that
     comes to less in all (`_worth_with_its_group`).
+
+    A PAIR AT ANY PRICE IS NONE: asked for as a whole, between its two terminals, a way that asks for much more track than two single lines
+    would (`asks_too_much`) is refused as one that was not found, with who stands in the way of a nearer one: once those are taken up the
+    pair has its short way and they have theirs. (A search that finds every way there is led two pairs of a card's edge 90 mm round all the
+    others, for 43.)
     """
+    result = _with_its_group(pcb_data, diff_pair, config, obstacles, *args, **kwargs)
+    over = None if kwargs or not _is_a_way(result) else asks_too_much(pcb_data, diff_pair, result, config)
+    if over is None:
+        return result
+    print(f"  The pair {over}: not laid at that price")
+    look = _route_diff_pair_via_sites(pcb_data, diff_pair, config, obstacles, *args, look=True)
+    if not _is_a_way(look):
+        return look
+    return look if asks_too_much(pcb_data, diff_pair, look, config) is None else {
+        'failed': True, 'iterations': look.get('iterations', 0), 'blocked_cells_forward': [], 'blocked_cells_backward': []}
+
+
+def asks_too_much(pcb_data, diff_pair, result, config) -> Optional[str]:
+    """how much more the way of a pair of two terminals asks for than two single lines would, in words (diff_pair_multipoint._leg_asks);
+    None where it is no more than its due"""
+    from diff_pair_multipoint import _leg_asks, get_diff_pair_terminals
+    ends = get_diff_pair_terminals(pcb_data, diff_pair.p_net_id, diff_pair.n_net_id)
+    over = _leg_asks(result, diff_pair, *ends, config) if len(ends) == 2 else None
+    return over and over[2]
+
+
+def _with_its_group(pcb_data, diff_pair, config, obstacles, *args, **kwargs):
+    """the way of a pair, or a shorter one with more vias where the nets that are timed to it gain more by that (`route_diff_pair_with_obstacles`)"""
     others, longest = config.timed_pairs.get(diff_pair.p_net_id, (0, 0.0))
     if not others:
         return _route_diff_pair_via_sites(pcb_data, diff_pair, config, obstacles, *args, **kwargs)
@@ -6328,6 +6383,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                                     force_swap: bool = False,
                                     force_no_swap: bool = False,
                                     force_hand: Optional[int] = None,
+                                    look: bool = False,
                                     ) -> Optional[dict]:
     """
     Route a differential pair using centerline + offset approach.
@@ -6362,6 +6418,8 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
     searched, and do not read a hand off the ends. The polarity crossover
     routes its spans with it: each span's hand is the crossover's, which
     the end it joins cannot misread (#1055).
+
+    look: internal - only see who stands in the way (LOOK_STEPS).
     """
     p_net_id = diff_pair.p_net_id
     n_net_id = diff_pair.n_net_id
@@ -6564,98 +6622,43 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                     'iterations_backward': second_probe_iters if first_label == "forward" else first_probe_iters,
                 }
 
-            # Both probes reached max - do full search on first direction
-            promising_src, promising_tgt, promising_label = first_src, first_tgt, first_label
-            fallback_src, fallback_tgt, fallback_label = second_src, second_tgt, second_label
-            promising_probe_iters, promising_blocked = first_probe_iters, first_blocked
-            fallback_probe_iters, fallback_blocked = second_probe_iters, second_blocked
-            promising_best_combo, fallback_best_combo = first_best_combo, second_best_combo
-
-            print(f"  Probe: {first_label}={first_probe_iters}, {second_label}={second_probe_iters} iters, trying {promising_label} with full iterations...")
-
-            # Mix best angles from both probes:
-            # - Forward probe's selected_src is best angle at physical source
-            # - Backward probe's selected_src is best angle at physical target
-            # best_combo is (src_idx, tgt_idx, src_candidate, tgt_candidate)
-            if promising_best_combo and fallback_best_combo:
-                # Use promising direction's source angle + fallback direction's source angle (as target)
-                preferred = (promising_best_combo[2], fallback_best_combo[2])
-            elif promising_best_combo:
-                preferred = (promising_best_combo[2], promising_best_combo[3])
-            else:
-                preferred = None
-
-            # Full search on promising direction with best angles from probe
-            route_data, full_iters, blocked_cells, _ = _try_route_direction(
-                promising_src, promising_tgt, pcb_data, config, obstacles, base_obstacles,
-                coord, layer_names, spacing_mm, p_net_id, n_net_id,
-                neighbor_stubs=unrouted_stubs, preferred_angles=preferred,
-                direction_label=None, is_backward=(promising_label == "backward"),
-                prox_h_cost=prox_h_cost,
-                flip_source=flip_source, flip_target=flip_target,
-        forced_source_dir=forced_source_dir, forced_target_dir=forced_target_dir,
-        corridor_diag=_corridor_diag
-            )
-            total_iterations = first_probe_iters + second_probe_iters + full_iters
-
-            if route_data is not None:
-                if promising_label == first_label:
-                    first_blocked_cells = []
-                    first_iterations = promising_probe_iters + full_iters
-                    second_blocked_cells = fallback_blocked
-                    second_iterations = fallback_probe_iters
-                else:
-                    first_blocked_cells = fallback_blocked
-                    first_iterations = fallback_probe_iters
-                    second_blocked_cells = []
-                    second_iterations = promising_probe_iters + full_iters
-                routing_backwards = (promising_label == "backward")
-            else:
-                # Promising direction failed, try fallback (we know both reached max, so fallback is worth trying)
-                print(f"  No route found after {full_iters} iterations ({promising_label}), trying {fallback_label}...")
-                # Mix best angles: fallback's source + promising's source (as target)
-                if fallback_best_combo and promising_best_combo:
-                    fallback_preferred = (fallback_best_combo[2], promising_best_combo[2])
-                elif fallback_best_combo:
-                    fallback_preferred = (fallback_best_combo[2], fallback_best_combo[3])
-                else:
-                    fallback_preferred = None
-                route_data, fallback_full_iters, fallback_full_blocked, _ = _try_route_direction(
-                    fallback_src, fallback_tgt, pcb_data, config, obstacles, base_obstacles,
-                    coord, layer_names, spacing_mm, p_net_id, n_net_id,
-                    neighbor_stubs=unrouted_stubs, preferred_angles=fallback_preferred,
-                    direction_label=None, is_backward=(fallback_label == "backward"),
-                    prox_h_cost=prox_h_cost,
-                    flip_source=flip_source, flip_target=flip_target,
-        forced_source_dir=forced_source_dir, forced_target_dir=forced_target_dir,
-        corridor_diag=_corridor_diag
-                )
-                total_iterations += fallback_full_iters
-
+            # Both probes reached max: the whole search from either end, with few steps each at first. What shuts a search in at one end is
+            # mostly soon passed from the other, and one that finds a way finds it soon: of 370 searches of a board's pairs 15 ran to the end
+            # of their steps, three quarters of all steps, where the other end had a way in a few thousand. Where neither finds one, both
+            # look who stands in the way.
+            # (Each starts at the angle that served its own end best, and ends at the one that served the other's:
+            # best_combo is (src_idx, tgt_idx, src_candidate, tgt_candidate))
+            print(f"  Probe: {first_label}={first_probe_iters}, {second_label}={second_probe_iters} iters, trying {first_label} with full iterations...")
+            combos = [first_best_combo, second_best_combo]
+            both = [(first_src, first_tgt, first_label), (second_src, second_tgt, second_label)]
+            spent, met = [first_probe_iters, second_probe_iters], [first_blocked, second_blocked]
+            left = [True, True]             # (whether the search from that end had more to see when its steps were over)
+            for steps in ((min(FEW_STEPS, config.max_iterations * 8), config.max_iterations * 8) if not look else ()) + (None,):
+                for k, (src, tgt, label) in enumerate(both):
+                    own, other = combos[k], combos[1 - k]
+                    if steps and not left[k]:
+                        continue
+                    route_data, more, cells, _ = _try_route_direction(
+                        src, tgt, pcb_data, config, obstacles, base_obstacles,
+                        coord, layer_names, spacing_mm, p_net_id, n_net_id,
+                        neighbor_stubs=unrouted_stubs,
+                        preferred_angles=(own[2], other[2] if other else own[3]) if own else None,
+                        direction_label=None, is_backward=(label == "backward"),
+                        prox_h_cost=prox_h_cost,
+                        flip_source=flip_source, flip_target=flip_target,
+                        forced_source_dir=forced_source_dir, forced_target_dir=forced_target_dir,
+                        corridor_diag=_corridor_diag, steps=steps)
+                    spent[k] += more
+                    if route_data is not None:
+                        routing_backwards = (label == "backward")
+                        break
+                    met[k], left[k] = cells, more >= (steps or 0)
+                    if k == 0 and steps:
+                        print(f"  No route found after {more} iterations ({label}), trying {second_label}...")
                 if route_data is not None:
-                    if fallback_label == first_label:
-                        first_blocked_cells = []
-                        first_iterations = fallback_probe_iters + fallback_full_iters
-                        second_blocked_cells = blocked_cells
-                        second_iterations = promising_probe_iters + full_iters
-                    else:
-                        first_blocked_cells = blocked_cells
-                        first_iterations = promising_probe_iters + full_iters
-                        second_blocked_cells = []
-                        second_iterations = fallback_probe_iters + fallback_full_iters
-                    routing_backwards = (fallback_label == "backward")
-                else:
-                    # Both full searches failed
-                    if promising_label == first_label:
-                        first_blocked_cells = blocked_cells
-                        first_iterations = promising_probe_iters + full_iters
-                        second_blocked_cells = fallback_full_blocked
-                        second_iterations = fallback_probe_iters + fallback_full_iters
-                    else:
-                        first_blocked_cells = fallback_full_blocked
-                        first_iterations = fallback_probe_iters + fallback_full_iters
-                        second_blocked_cells = blocked_cells
-                        second_iterations = promising_probe_iters + full_iters
+                    break
+            (first_iterations, second_iterations), (first_blocked_cells, second_blocked_cells) = spent, met
+            total_iterations = sum(spent)
 
     if route_data is None:
         print(f"  No route found after {total_iterations} iterations (both directions)")

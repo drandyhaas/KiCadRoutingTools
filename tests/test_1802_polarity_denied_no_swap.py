@@ -15,8 +15,8 @@ allowing the swap would not have coupled it either.
        detector forced to suspect a swap, in-process): the no-swap candidate
        routes it as a plain coupled route -- no failed ladder, no hybrid
        escape, not listed as denied. Before: the hybrid escape.
-    2. a denied pair whose every candidate fails at the terminal, at a grid
-       where the hybrid escape is rejected too: the ladder has its no-swap
+    2. a denied pair whose every candidate fails at the terminal, the hybrid
+       escape refused too (by the driver: this router lays one): the ladder has its no-swap
        row and a probed pad swap that fails, the pair reads
        `polarity-mismatch` (not `polarity-swap-denied`), and its
        pair_reports row carries a `retry_hint` naming --grid-step.
@@ -53,7 +53,12 @@ _orig = d._detect_polarity
 def _suspect(*a, **k):
     p_sign, _need, lc = _orig(*a, **k)
     return p_sign, True, lc
-d._detect_polarity = _suspect
+if sys.argv[2] == '--no-hybrid':
+    del sys.argv[2]
+    import diff_pair_loop
+    diff_pair_loop._route_direct_coupled_middle = lambda *a, **k: None
+else:
+    d._detect_polarity = _suspect
 if sys.argv[2] == '--only-the-swap-routes':
     # every candidate the policy allows fails, and the denied swap's probe
     # routes: the case polarity-swap-denied is for. The probe is never
@@ -124,7 +129,10 @@ def geometry_failure(td):
     print('2. a denied pair every candidate fails on geometry, the probed swap included')
     board = _copy(td, 'glasgow_revC.kicad_pcb')
     out, js = os.path.join(td, 'z0.kicad_pcb'), os.path.join(td, 'z0.json')
-    r = run_utils.check(PY + [os.path.join(REPO, 'py_router', 'route_diff.py'), board, out,
+    drv = os.path.join(td, 'no_hybrid.py')
+    with open(drv, 'w', encoding='utf-8') as fh:
+        fh.write(FORCED_DRIVER)
+    r = run_utils.check(PY + [drv, REPO, '--no-hybrid', board, out,
                               '--nets', '/IO_Banks/Z0_*', '--no-bga-zones',
                               '--grid-step', '0.05', '--json-out', js], accept=True)
     lines = r.stdout.splitlines()

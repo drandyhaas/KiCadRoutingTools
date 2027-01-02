@@ -1089,15 +1089,21 @@ def _leg_asks(result, pair: DiffPairNet, term_a, term_b, config) -> Optional[Tup
     that found no place for its via beside its partner went 24 mm back along the leg before, dived there and came back, for a leg of 3.)
     -> (mm more than the two lines, whether that is no more than one change of layer costs, a via a line, which single lines pay too where something stands in their way, in words)"""
     from diff_pair_custody import COUPLED_GAP_FACTOR
-    from match_lengths import ROUND
     from net_queries import diff_pair_coupling
     p, n = ([s for s in result.get('new_segments') or () if s.net_id == i] for i in (pair.p_net_id, pair.n_net_id))
     got = diff_pair_coupling(None, pair.p_net_id, pair.n_net_id, gap_max=COUPLED_GAP_FACTOR * config.diff_pair_gap, p_tracks=p, n_tracks=n, obstruction=False)
     asked = got['length_p_mm'] + got['length_n_mm'] - got['coupled_mm']
-    lines = _two_lines_mm(term_a, term_b)
-    if asked <= max(ROUND[0] * lines, lines + 2 * ROUND[1]):
+    lines, due = its_due_mm(term_a, term_b)
+    if asked <= due:
         return None
     return asked - lines, asked <= lines + 2 * config.via_cost * REFERENCE_GRID_STEP, f'asks for {asked:.1f} mm, two single lines for {lines:.1f}'
+
+
+def its_due_mm(term_a, term_b) -> Tuple[float, float]:
+    """(mm of two single lines between two terminals, how much a pair may ask for between them at the most)"""
+    from match_lengths import ROUND
+    lines = _two_lines_mm(term_a, term_b)
+    return lines, max(ROUND[0] * lines, lines + 2 * ROUND[1])
 
 
 def _two_lines_mm(term_a, term_b) -> float:
