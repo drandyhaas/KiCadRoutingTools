@@ -21,6 +21,7 @@ import lane_ways as LW  # noqa: E402
 import one_search as OS  # noqa: E402
 import one_sides as SI  # noqa: E402
 import round_room  # noqa: E402
+from book_by_hand import passages  # noqa: E402
 
 BAD, NCHK = [], [0]
 
@@ -82,10 +83,9 @@ STRIP = ('F', ('B', 'C1', 'N', 7, 1), True)
 def settled(room, widths, found=True):
     """a search's half with lanes `widths` {name: width} in one strip with `room`: (whom lane x would put off for it before and after relieve, what was laid again, is it kept)"""
     asked = []
-    Q = types.SimpleNamespace(lanes={k: types.SimpleNamespace(width=v) for k, v in {**widths, 'x': 1.0}.items()}, p={k: 1.0 + n for n, k in enumerate(widths)}, _through=None, strips=False,
-                              way={**{k: ('F', 0, 0, 0, 0, {'mid': ('F', False, 0.0, (), {STRIP: room, ('F', 1): 9.0})}) for k in widths}, 'x': None}, log=lambda *_a, **_k: None)
-    Q.through, Q.lanes_laid = lambda: OS.Search.through(Q), lambda: [(k, w) for k, w in Q.way.items() if w is not None]
-    Q.too_many = lambda *its: OS.Search.too_many(Q, *its)
+    Q = types.SimpleNamespace(lanes={k: types.SimpleNamespace(width=v) for k, v in {**widths, 'x': 1.0}.items()}, p={k: 1.0 + n for n, k in enumerate(widths)}, strips=False, log=lambda *_a, **_k: None,
+                              way={**{k: ('F', ('F', 'F'), 0, 0, (0, 0), {'mid': ('F', False, 0.0, (), {STRIP: room, ('F', 1): 9.0}), 'on': (), 'thru': None}) for k in widths}, 'x': None})
+    passages(Q)
     Q.lay_again = lambda keys: (asked.append((list(keys), Q.strips)), found)[1]
     before = OS.Search.full(Q, {STRIP: room}, 'x')
     OS.Search.relieve(Q)

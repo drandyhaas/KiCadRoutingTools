@@ -54,6 +54,7 @@ sys.path.insert(0, os.path.join(ROOT, 'awx'))
 import one_search as OS  # noqa: E402
 import lattice_ends as FL1  # noqa: E402
 import one_sides as OS1  # noqa: E402
+from book_by_hand import passages  # noqa: E402
 
 BAD, NCHK = [], [0]
 
@@ -360,19 +361,14 @@ check('11. drawn in two steps where nothing stands beside it, or a via that shut
 # (a passage two lanes fit in: the third puts off the one that costs least; one it does not use, or with room, nobody)
 
 there = lambda *g: ('F', ('F', 'F'), 0, 0, (0, 0), {'mid': ('F', False, 0.0, (), {('F', i): 2 for i in g}), 'on': (), 'thru': None})        # noqa: E731
-flat = types.SimpleNamespace(place=lambda *a: [])
-passages = lambda: dict(_through={}, _load={}, _mids={}, _under={}, _rank={}, strips=False)         # noqa: E731  (the lanes as they stand: Search.stands_in)
-fake = types.SimpleNamespace(lanes={k: OS.Lane(k, 0, [], 0) for k in 'abcd'}, way={'a': there(1), 'b': there(1, 2), 'c': None, 'd': there(2)}, p={'a': 3.0, 'b': 5.0, 'd': 1.0},
-                             gap_of=dict.fromkeys('abcd', flat), **passages())
-for k in fake.lanes:
-    OS.Search.stands_in(fake, k)
-fake.too_many = lambda *its: OS.Search.too_many(fake, *its)
+fake = passages(types.SimpleNamespace(lanes={k: OS.Lane(k, 0, [], 0) for k in 'abcd'}, way={'a': there(1), 'b': there(1, 2), 'c': None, 'd': there(2)}, p={'a': 3.0, 'b': 5.0, 'd': 1.0}, strips=False))
 check('12. a full passage: the one that costs least is put off; with room in it, nobody', OS.Search.full(fake, {('F', 1): 2}, 'c') == {'a'} and OS.Search.full(fake, {('F', 1): 3}, 'c') == set()
       and OS.Search.full(fake, {('F', 1): 2}, 'a') == set() and OS.Search.full(fake, {('F', 1): 1}, 'c') == {'a', 'b'} and OS.Search.full(fake, {}, 'c') == set())
 
 # (who stands in each passage is listed once a change: lanes laid, taken off, laid by another way and counted dearer, a hundred times over, and each time asked against the list made anew)
-Z = types.SimpleNamespace(_laid=None, _still=(None, {}), moved=[], untold={}, bus_of=lambda k: 0, changed=lambda k: OS.Search.changed(Z, k), while_still=lambda *its: OS.Search.while_still(Z, *its), lanes_laid=lambda: OS.Search.lanes_laid(Z), gap_of=dict.fromkeys('abcdef', flat), stands_in=lambda k: OS.Search.stands_in(Z, k), too_many=lambda *its: OS.Search.too_many(Z, *its), off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
-                          p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None, **passages())
+Z = types.SimpleNamespace(_laid=None, _still=(None, {}), moved=[], untold={}, bus_of=lambda k: 0, changed=lambda k: OS.Search.changed(Z, k), while_still=lambda *its: OS.Search.while_still(Z, *its), strips=False, off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
+                          p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None)
+passages(Z)
 rng_, bad_ = np.random.default_rng(5), []
 
 
@@ -608,7 +604,7 @@ def cut_off(nl, each, old=None, lim=None, long=20000, least=0):
     Q, _A, _B = bus(nl, list(range(nl)), nj=2 * nl + 8)
     Q.EACH, Q.LONG, Q.LEAST = each / nl, long, least
     Q.shut_ways(True)
-    Q.way, Q.cu, Q.off_grid, Q.off_vias, Q._laid, Q._through = {}, {}, {}, {}, None, None
+    Q.way, Q.cu, Q.off_grid, Q.off_vias, Q._laid = {}, {}, {}, {}, None
     return Q.turns(lim, old=old), Q.placings, len(Q.left)
 
 
