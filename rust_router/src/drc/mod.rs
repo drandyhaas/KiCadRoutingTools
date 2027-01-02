@@ -139,6 +139,8 @@ impl BoardCheck {
                     continue;
                 }
                 let t = Instant::now();
+                c.outline();
+                c.pads();
                 c.edges();
                 c.numbers();
                 let edges = t.elapsed().as_secs_f64();
@@ -321,6 +323,11 @@ fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
             let pos = z.rings.first().map_or(geom::P::default(), |r| r[0]);
             let words = if z.teardrop { format!("Teardrop [{}] on {}", net(z.net), b.copper[l as usize]) } else { format!("Zone{name} [{}] on {}, priority {}", net(z.net), b.copper[l as usize], z.priority) };
             (b.uuid(z.id).to_string(), words, pos)
+        }
+        Who::Board => (String::new(), "PCB".into(), geom::P::default()),
+        Who::Part(k) => {
+            let f = &b.fps[k as usize];
+            (b.uuid(f.id).to_string(), format!("Footprint {}", f.reference), f.pos)
         }
         Who::Line(k) => {
             let l = &b.lines[k as usize];

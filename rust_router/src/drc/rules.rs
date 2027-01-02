@@ -216,7 +216,7 @@ pub struct Rules {
 }
 
 /// so far (nm) a thing has to come into a courtyard to count as in it
-const YARD: f64 = 5_000.0;
+pub const YARD: f64 = 5_000.0;
 
 /// The name of a net's partner in a pair and what the two have in common: the last letter but for digits and lines underneath decides
 fn partner_name(n: &str) -> Option<(String, String)> {
@@ -388,7 +388,7 @@ impl Rules {
         // (an older project has another name for the distance of two holes)
         let older = if key == "hole_to_hole" { self.severities.get("hole_near_hole") } else { None };
         self.severities.get(key).or(older).map_or(match key {
-            "hole_to_hole" | "holes_co_located" | "isolated_copper" | "track_dangling" | "via_dangling" => "warning",
+            "hole_to_hole" | "holes_co_located" | "isolated_copper" | "track_dangling" | "via_dangling" | "padstack" => "warning",
             "track_not_centered_on_via" => "ignore",
             _ => "error",
         }, |s| s.as_str())

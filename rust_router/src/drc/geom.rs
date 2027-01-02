@@ -385,8 +385,12 @@ pub fn arc_points(a: P, m: P, b: P, err: f64) -> Vec<P> {
     let (ax, ay) = (a.x as f64, a.y as f64);
     let (bx, by) = (m.x as f64 - ax, m.y as f64 - ay);
     let (cx, cy) = (b.x as f64 - ax, b.y as f64 - ay);
+    // (an arc that ends where it starts is the whole circle)
+    if a == b && m != a {
+        return circle_points(p(((a.x as i64 + m.x as i64) / 2) as i32, ((a.y as i64 + m.y as i64) / 2) as i32), a.to(m) / 2.0, err);
+    }
     let d = 2.0 * (bx * cy - by * cx);
-    if d == 0.0 || a == b && (bx == 0.0 && by == 0.0) {
+    if d == 0.0 {
         return vec![a, b];
     }
     let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);

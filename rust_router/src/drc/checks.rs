@@ -16,6 +16,8 @@ pub enum Who {
     /// a pour, and the layer meant
     Zone(u32, u8),
     Line(u32),
+    Part(u32),
+    Board,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +89,10 @@ fn over(pool: &[P], s: &[Prim], t: &[Prim], by: f64) -> bool {
 
 /// so many sides of a pour's border are looked at together first
 const RUN: usize = 16;
+/// a piece of the outline as small as this (nm) is none
+const NULL: i32 = 1_000;
+/// and so far apart two ends of its lines may be and still meet
+const ENDS_MEET: f64 = 10_000.0;
 
 /// do two shapes touch: as KiCad joins copper, where round ends only meet they do not
 pub fn touch(pool: &[P], s: &[Prim], t: &[Prim]) -> bool {
@@ -163,8 +169,7 @@ impl<'a> Checks<'a> {
             let (o, n) = it.shape;
             if it.kind == Kind::Track {
                 let s = &b.prims[o as usize];
-                let _ = n;
-                match s.core {
+                    match s.core {
                     Core::Line => grid.cells_of_line(s.a, s.b, s.r + far, &mut see),
                     _ => grid.cells_of_box(&wide, &mut see),
                 }
@@ -591,7 +596,7 @@ impl<'a> Checks<'a> {
             let line = match e.who {
                 Who::Line(k) => Thing::Line(&b.lines[k as usize]),
                 Who::Item(k) => Thing::Item(k, &b.items[k as usize]),
-                Who::Zone(..) => continue,
+                _ => continue,
             };
             let wide = e.bx.grown(far.ceil() as i32);
             // (two nanometres are left to the rounding of corners)
@@ -679,6 +684,99 @@ impl<'a> Checks<'a> {
         }
         for ((who, l), (g, lim, line, at)) in nearest_of {
             self.too_near_the_edge(&lim, g, line, who, at, l);
+        }
+    }
+
+    /// Pads that are wrong by themselves
+    pub fn pads(&mut self) {
+        let b = self.b;
+        for (k, i) in b.items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Pad) {
+            let p = &b.pads[i.of as usize];
+            let mut say = |kind, what: &str| self.say(kind, what.into(), vec![Who::Item(k as u32)], i.pos, 0, From::Board);
+            let mut odd = |what: &str| say("padstack", &format!("Padstack is questionable ({what})"));
+            if [p.size.0, p.size.1].into_iter().any(|w| w > 0 && p.paste.0 as f64 + p.paste.1 * w as f64 <= -w as f64) {
+                odd("negative solder paste margin is larger than pad; no solder paste mask will be generated");
+            }
+            if p.below_nothing {
+                odd("negative local clearance values have no effect");
+            }
+            let on = |front: u32, back: u32| (i.on >> front & 1 == 1, i.on >> back & 1 == 1);
+            match p.ty {
+                PadType::Through if p.drilled && p.drill.0 == 0 => say("through_hole_pad_without_hole", "Through hole pad has no hole"),
+                PadType::Through if p.drill.0 <= 4 => say("padstack_invalid", "Padstack is not valid (PTH pad hole size must be larger than 0.000004 mm)"),
+                PadType::Through if matches!(p.shape, CIRCLE | OVAL) && p.drill.0 >= p.size.0 && p.drill.1 >= p.size.1 => odd("PTH pad hole leaves no copper"),
+                PadType::Smd if i.on & b.all_cu() != 0 => {
+                    let (cu, mask, paste) = (on(0, b.back() as u32), on(F_MASK, B_MASK), on(F_PASTE, B_PASTE));
+                    if cu == (true, true) {
+                        odd("SMD pad has copper on both sides of the board");
+                    } else if cu == (false, false) {
+                        odd("SMD pad has no outer layers");
+                    } else {
+                        let other = |q: (bool, bool)| q.0 && !cu.0 || q.1 && !cu.1;
+                        if other(mask) {
+                            odd("SMD pad has copper and mask layers on different sides of the board");
+                        }
+                        if other(paste) {
+                            odd("SMD pad has copper and paste layers on different sides of the board");
+                        }
+                    }
+                }
+                PadType::Connector if on(F_PASTE, B_PASTE) != (false, false) => odd("connector pads normally have no solder paste; use a SMD pad instead"),
+                _ => {}
+            }
+        }
+    }
+
+    /// What is wrong with the outline itself: there is none, a piece of no size, a chain of lines that does not come back to its start
+    /// (KiCad also names lines of it that cross: none of some hundred boards had any)
+    pub fn outline(&mut self) {
+        let b = self.b;
+        let say = |me: &mut Self, what: String, who: Vec<Who>, at: P| me.say("invalid_outline", format!("Board has malformed outline ({what}"), who, at, 0, From::Board);
+        // (what ends where: its two ends and half its line)
+        let mut open: Vec<(u32, P, P, i32)> = Vec::new();
+        let mut any = false;
+        for (k, e) in b.lines.iter().enumerate().filter(|(_, e)| e.on >> EDGE & 1 == 1 && e.what != "text") {
+            any = true;
+            let shape = b.line_shape(e);
+            let (Some(s), Some(t)) = (shape.first(), shape.last()) else { continue };
+            let size = (e.bx.x1 - e.bx.x0 - 2 * e.half).max(e.bx.y1 - e.bx.y0 - 2 * e.half);
+            let (word, of, much) = match e.what {
+                "circle" => ("circle", "radius", size / 2),
+                "rect" => ("rectangle", "size", size),
+                "line" => ("segment", "length", s.a.to(s.b).round() as i32),
+                "arc" => ("arc", "size", size),
+                _ => ("", "", NULL + 1),
+            };
+            if much <= if word == "rectangle" { 0 } else { NULL } {
+                say(self, format!("{word} has null or very small {of}: {much} nm)"), vec![Who::Line(k as u32)], e.pos);
+            } else if matches!(e.what, "line" | "arc" | "curve") {
+                open.push((k as u32, s.a, t.b, e.half));
+            }
+        }
+        if !any {
+            say(self, "no edges found on Edge.Cuts layer)".into(), vec![Who::Board], P::default());
+        }
+        let near = |a: P, b: P| a.to(b) <= ENDS_MEET;
+        while !open.is_empty() {
+            let (first, mut start, mut end, r) = open.remove(0);
+            let (mut left, mut right) = ((first, r), (first, r));
+            while !near(start, end) {
+                // (on from its end, then from its start)
+                let next = |at: P| open.iter().position(|o| near(o.1, at) || near(o.2, at));
+                let (at_end, k) = match (next(end), next(start)) {
+                    (Some(k), _) => (true, k),
+                    (None, Some(k)) => (false, k),
+                    _ => break,
+                };
+                let (o, a, z, r) = open.remove(k);
+                let at = if at_end { end } else { start };
+                let far = if near(a, at) { z } else { a };
+                if at_end { (end, right) = (far, (o, r)) } else { (start, left) = (far, (o, r)) }
+            }
+            if !near(start, end) {
+                let gap = if left.0 == right.0 { 0.0 } else { start.to(end) - (left.1 + right.1) as f64 };
+                say(self, format!("not a closed shape){}", if gap > 0.0 { format!(" (gap {:.4} mm)", gap * 1e-6) } else { String::new() }), vec![Who::Line(left.0), Who::Line(right.0)], start);
+            }
         }
     }
 
@@ -819,7 +917,8 @@ impl<'a> Checks<'a> {
     /// Places where a thing may not be: the board's rule areas and its own rules
     pub fn forbidden(&mut self) {
         let b = self.b;
-        let mut poured = vec![false; b.zones.len()];
+        // (but for a track a thing is named once, however many such areas it is in)
+        let mut told: rustc_hash::FxHashSet<Who> = Default::default();
         for z in b.zones.iter() {
             let Some(q) = &z.keepout else { continue };
             let Some((r, holes)) = z.rings.split_first() else { continue };
@@ -836,12 +935,32 @@ impl<'a> Checks<'a> {
                 // (a pour may come into it by the play, and is named once)
                 let place = Area::of(&z.rings, PLAY);
                 for (f, fill) in b.fills.iter().enumerate() {
-                    if z.on >> fill.layer & 1 == 0 || !fill.bx.meets(&bx) || poured[fill.zone as usize] || b.zones[fill.zone as usize].teardrop {
+                    let who = Who::Zone(fill.zone, 0);
+                    if z.on >> fill.layer & 1 == 0 || !fill.bx.meets(&bx) || told.contains(&who) || b.zones[fill.zone as usize].teardrop {
                         continue;
                     }
                     if place.entered(&self.rings[f], &fill.ring) {
-                        poured[fill.zone as usize] = true;
+                        told.insert(who);
                         self.say("items_not_allowed", area.clone(), vec![Who::Zone(fill.zone, fill.layer)], fill.ring[0], fill.layer, From::Board);
+                    }
+                }
+            }
+            if q.parts {
+                // (a part is where its courtyard is, on its own side; one without is nowhere)
+                let place = Area::of(&z.rings, YARD);
+                for (k, f) in b.fps.iter().enumerate() {
+                    let on = if f.back { b.back() } else { 0 };
+                    if z.on >> on & 1 == 0 || z.fp == k as u32 || told.contains(&Who::Part(k as u32)) {
+                        continue;
+                    }
+                    for yard in super::rules::closed(&f.yard[f.back as usize]) {
+                        let mut at = Bx::NONE;
+                        yard.iter().for_each(|&c| at.add(c));
+                        if at.meets(&bx) && place.entered(&Ring::of(&yard, at), &yard) {
+                            told.insert(Who::Part(k as u32));
+                            self.say("items_not_allowed", area.clone(), vec![Who::Part(k as u32)], f.pos, on, From::Board);
+                            break;
+                        }
                     }
                 }
             }
@@ -861,17 +980,19 @@ impl<'a> Checks<'a> {
                 // (a bare hole goes by the layers its pad says it is on)
                 let bare = i.cu == 0 && i.hole.is_some();
                 let on = if bare { i.on & b.all_cu() } else { i.cu } & z.on;
-                if !asked || on == 0 || !i.bx.meets(&bx) {
+                let track = matches!(i.kind, Kind::Track | Kind::Arc);
+                if !asked || on == 0 || !i.bx.meets(&bx) || !track && told.contains(&Who::Item(j)) {
                     continue;
                 }
                 let l = on.trailing_zeros() as u8;
                 let hole = [i.hole.map_or(Prim::disc(i.pos, 0), |h| h.prim())];
                 let shape = if bare { &hole[..] } else { b.shape_on(i, l) };
                 // (a track may touch it, anything else come into it by the play)
-                let by = if matches!(i.kind, Kind::Track | Kind::Arc) { 0.0 } else { PLAY };
+                let by = if track { 0.0 } else { PLAY };
                 let inside = shape.iter().any(|s| if s.r as f64 > by { ring.meets(r, &b.pool, &Prim { r: s.r - by as i32, ..*s }) } else { comes_in(&b.pool, s, r, by) });
                 if inside && !holes.iter().any(|h| lies_in(b, shape, h)) {
-                    let words = if matches!(i.kind, Kind::Track | Kind::Arc) { "Items not allowed".into() } else { area.clone() };
+                    let words = if track { "Items not allowed".into() } else { area.clone() };
+                    told.insert(Who::Item(j));
                     self.say("items_not_allowed", words, vec![Who::Item(j)], i.pos, l, From::Board);
                 }
             }
@@ -903,6 +1024,8 @@ impl<'a> Checks<'a> {
     pub fn pours(&mut self) {
         let b = self.b;
         let wide = self.reach.iter().copied().max().unwrap_or(0) as f64;
+        // (of the pieces a pour has on a layer the nearest to each thing's copper, and to its hole)
+        let mut found: std::collections::BTreeMap<(u32, u8, u32), (f64, f64)> = Default::default();
         for f in 0..b.fills.len() as u32 {
             let fill = &b.fills[f as usize];
             let (z, l) = (&b.zones[fill.zone as usize], fill.layer);
@@ -928,35 +1051,34 @@ impl<'a> Checks<'a> {
                 if it.kind == Kind::Drawn && it.fp != NONE && z.net != 0 && self.tied_net(it.fp, z.net) {
                     continue;
                 }
-                let (ti, tz) = (Thing::Item(i, it), Thing::Zone(fill.zone, z));
-                let who = vec![Who::Item(i), Who::Zone(fill.zone, l)];
-                if it.cu >> l & 1 == 1 {
-                    let g = shape.iter().filter_map(|s| ring.gap(&fill.ring, &b.pool, s, most)).fold(f64::MAX, f64::min);
-                    if g < f64::MAX {
-                        let g = g.round();
-                        let lim = self.r.clearance(b, &ti, &tz, l);
-                        if g == 0.0 {
-                            self.across.push((i, b.items.len() as u32 + f));
-                        }
-                        if g < lim.min - PLAY || g == 0.0 {
-                            let (a, c) = told(lim.min, g);
-                            let words = format!("Clearance violation ({} clearance {a}; actual {c})", self.origin(&lim));
-                            let before = self.out.len();
-                            self.say("clearance", words, who.clone(), it.pos, l, lim.from);
-                            self.ours_if(lim.min <= 0.0, NO_CLEARANCE, before);
-                        }
-                    }
+                let copper = if it.cu >> l & 1 == 1 { shape.iter().filter_map(|s| ring.gap(&fill.ring, &b.pool, s, most)).fold(f64::MAX, f64::min) } else { f64::MAX };
+                let hole = it.hole.filter(|_| self.hole_reach > 0.0 && holed >> l & 1 == 1).and_then(|h| ring.gap(&fill.ring, &b.pool, &h.prim(), most)).unwrap_or(f64::MAX);
+                if copper.round() == 0.0 {
+                    self.across.push((i, b.items.len() as u32 + f));
                 }
-                if let Some(h) = it.hole.filter(|_| self.hole_reach > 0.0 && holed >> l & 1 == 1) {
-                    if let Some(g) = self.rings[f as usize].gap(&fill.ring, &b.pool, &h.prim(), most) {
-                        let g = g.round();
-                        let lim = self.r.hole_clearance(b, &ti, &tz, l);
-                        if lim.min > 0.0 && g < lim.min - PLAY {
-                            let (a, c) = told(lim.min, g);
-                            let words = format!("Hole clearance violation ({}clearance {a}; actual {c})", self.hole_origin(&lim));
-                            self.say("hole_clearance", words, who, it.pos, l, lim.from);
-                        }
-                    }
+                if copper.min(hole) < f64::MAX {
+                    let w = found.entry((fill.zone, l, i)).or_insert((f64::MAX, f64::MAX));
+                    *w = (w.0.min(copper), w.1.min(hole));
+                }
+            }
+        }
+        for ((zone, l, i), (copper, hole)) in found {
+            let (ti, tz, at) = (Thing::Item(i, &b.items[i as usize]), Thing::Zone(zone, &b.zones[zone as usize]), b.items[i as usize].pos);
+            let who = vec![Who::Item(i), Who::Zone(zone, l)];
+            if copper < f64::MAX {
+                let (g, lim) = (copper.round(), self.r.clearance(b, &ti, &tz, l));
+                if g < lim.min - PLAY || g == 0.0 {
+                    let (a, c) = told(lim.min, g);
+                    let before = self.out.len();
+                    self.say("clearance", format!("Clearance violation ({} clearance {a}; actual {c})", self.origin(&lim)), who.clone(), at, l, lim.from);
+                    self.ours_if(lim.min <= 0.0, NO_CLEARANCE, before);
+                }
+            }
+            if hole < f64::MAX {
+                let (g, lim) = (hole.round(), self.r.hole_clearance(b, &ti, &tz, l));
+                if lim.min > 0.0 && g < lim.min - PLAY {
+                    let (a, c) = told(lim.min, g);
+                    self.say("hole_clearance", format!("Hole clearance violation ({}clearance {a}; actual {c})", self.hole_origin(&lim)), who, at, l, lim.from);
                 }
             }
         }
@@ -1128,7 +1250,9 @@ impl<'a> Checks<'a> {
                 for (j, at) in hits {
                     self.bridge(side, Who::Item(i), Who::Item(j), at, cu);
                 }
-                if m + cover as i32 > 0 && !bare(x) {
+                // (a pad that is not on this side may have the pour lie in its opening)
+                let away = x.cu >> cu & 1 == 0;
+                if (m + cover as i32 > 0 || away) && !bare(x) {
                     let mut told_of: Vec<u32> = Vec::new();
                     for k in 0..self.fills_on[cu as usize].len() {
                         let f = self.fills_on[cu as usize][k];
@@ -1138,7 +1262,7 @@ impl<'a> Checks<'a> {
                             continue;
                         }
                         let least = m as f64 + cover;
-                        if shape.iter().filter_map(|s| self.rings[f as usize].gap(&fill.ring, &b.pool, s, least)).any(|g| g.round() < least) {
+                        if shape.iter().filter_map(|s| self.rings[f as usize].gap(&fill.ring, &b.pool, s, least)).any(|g| g.round() < least || away && g == 0.0) {
                             told_of.push(fill.zone);
                             self.bridge(side, Who::Item(i), Who::Zone(fill.zone, cu), x.pos, cu);
                         }

@@ -9,6 +9,8 @@ pub type Layers = u64;
 pub const MAX_CU: usize = 32;
 pub const F_MASK: u32 = 32;
 pub const B_MASK: u32 = 33;
+pub const F_PASTE: u32 = 34;
+pub const B_PASTE: u32 = 35;
 pub const EDGE: u32 = 38;
 pub const MARGIN: u32 = 39;
 pub const F_CRTYD: u32 = 40;
@@ -96,6 +98,12 @@ pub struct Pad {
     pub size: (i32, i32),
     pub rot: f64,
     pub drill: (i32, i32),
+    /// how much larger than itself its own word makes its opening for paste: nm, and a share of its sides
+    pub paste: (i32, f64),
+    /// it asks for a clearance below 0
+    pub below_nothing: bool,
+    /// the file says something of its hole
+    pub drilled: bool,
     pub mask_margin: Option<i32>,
     pub zone_connect: Option<u8>,
     pub thermal_gap: Option<i32>,
@@ -443,7 +451,7 @@ impl Board {
             b"*.Cu" => self.all_cu(),
             b"F&B.Cu" => 1 | 1 << self.back(),
             b"*.Mask" | b"F&B.Mask" => 1 << F_MASK | 1 << B_MASK,
-            b"*.Paste" | b"F&B.Paste" => 1 << 34 | 1 << 35,
+            b"*.Paste" | b"F&B.Paste" => 1 << F_PASTE | 1 << B_PASTE,
             b"*.SilkS" | b"F&B.SilkS" => 1 << 36 | 1 << 37,
             b"*.CrtYd" | b"F&B.CrtYd" => 1 << F_CRTYD | 1 << B_CRTYD,
             b"*.Fab" | b"F&B.Fab" => 1 << 42 | 1 << 43,
@@ -943,7 +951,7 @@ impl Board {
         let mut base = PadShape { shape: shape_of(c.value().unwrap_or(b"rect")), chamfer: 0.2, ..Default::default() };
         let mut x = Pad { number, ty, shape: base.shape, size: (0, 0), rot: 0.0, drill: (0, 0), mask_margin: None, zone_connect: None, thermal_gap: None,
                           thermal_width: None, thermal_angle: None, property: String::new(), cut_unused: false, keep_ends: false, poured: 0, plain: 0, function: String::new(),
-                          open_sides: (None, None) };
+                          open_sides: (None, None), paste: (0, 0.0), below_nothing: false, drilled: false };
         let (mut at, mut on, mut net, mut id, mut clr, mut slot) = (P::default(), 0u64, 0, 0, None, false);
         let mut layers_of: Vec<(Layers, PadShape)> = Vec::new();
         c.each(|c, t| {
@@ -966,9 +974,15 @@ impl Board {
                     });
                     let w = got.first().copied().unwrap_or(0);
                     x.drill = (w, if slot { got.get(1).copied().unwrap_or(w) } else { w });
+                    x.drilled = true;
                 }
                 b"solder_mask_margin" => x.mask_margin = c.nm(),
-                b"clearance" => clr = c.nm(),
+                b"solder_paste_margin" => x.paste.0 = c.nm().unwrap_or(0),
+                b"solder_paste_margin_ratio" => x.paste.1 = c.num().unwrap_or(0.0),
+                b"clearance" => {
+                    clr = c.nm();
+                    x.below_nothing = clr.is_some_and(|v| v < 0);
+                }
                 b"zone_connect" => x.zone_connect = c.num().map(|v| v as u8),
                 b"thermal_gap" => x.thermal_gap = c.nm(),
                 b"thermal_width" | b"thermal_bridge_width" => x.thermal_width = c.nm(),
