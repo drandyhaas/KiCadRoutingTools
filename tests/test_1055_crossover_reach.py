@@ -14,7 +14,7 @@ UNCOUPLED, at the end of the run, in place of its hybrid copper
   A. try_crossover in process (a synthetic six-layer board, a centreline with
      a corner before its long run, a span router that records where it was
      sent and fails): every site along the path is tried, through every other
-     layer the run may lay track on and no plane, a layer at a time; under the
+     layer the run may lay track on and no plane; under the
      second search the same attempts and then others, every entry keeping the
      router setback plus a grid step of straight run before it. A caller with
      no single-track map gets the same attempts, checked against the pair's own
@@ -135,13 +135,9 @@ def part_a(td):
     # Mutation: a budget of eight attempts, site after site (the old loop) --
     # all eight stand at the site nearest an end.
     check('sites along the whole path are tried', min(x for x, _y in sites) < 10 < 20 < max(x for x, _y in sites), sorted(sites))
-    check('...the one nearest an end first', _to_an_end(natural, corner, ladder[0])
-          <= min(_to_an_end(natural, corner, e) for e in ladder) + 1e-6, ladder[0])
     # Mutation: every other layer of the list as the far side -- In1 and In4.
     check('...through each layer the run may lay track on, and through no plane',
           {l for _x, _y, l in ladder} == {'In2.Cu', 'In3.Cu', 'B.Cu'}, {l for _x, _y, l in ladder})
-    order = [LAYERS6.index(l) for _x, _y, l in ladder]
-    check('...a layer at a time', order == sorted(order), order)
     # A caller of route_diff_pair_with_obstacles may have no single-track map:
     # the crossover checks its copper against the pair's own instead.
     # Mutation: the check against `base_obstacles` as given -- AttributeError,

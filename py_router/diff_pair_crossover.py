@@ -31,12 +31,15 @@ import math
 from typing import List, Optional, Sequence, Tuple
 
 from kicad_parser import Segment, Via
+from routing_config import REFERENCE_GRID_STEP
 
 Pt = Tuple[float, float]
 
 # The steps one search of a pair takes at most, in --max-iterations: 8 each way
 # (diff_pair_routing._try_route_direction).
 SEARCH_STEPS = 16
+# ...and the crossings that route of which the cheapest is taken, where the first costs more than it has to: so many, so many mm apart
+COMPARED, APART = 5, 3.0
 
 # The second search (`second_search`): set only while a pair the hybrid escape
 # left uncoupled is routed again at the end of the run (diff_pair_loop.
@@ -382,6 +385,21 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
             return None
         return segs, vias
 
+    via_mm = config.via_cost * REFERENCE_GRID_STEP
+    layer_price = [cost / 1000 for cost in config.get_layer_costs()]
+    path_price = 2 * sum(math.hypot(b[0] - a[0], b[1] - a[1]) * layer_price[int(a[2])] for a, b in zip(centerline, centerline[1:]))
+
+    def price(res):
+        """What the router's own prices make of a result: the mm of the pair's
+        two lines, each at its layer's, and their vias. (Of a pair that others
+        are timed to, a strobe or a clock, that is what its group is drawn out
+        by as well: such a pair is asked for once more with its vias as much
+        cheaper, route_diff_pair_with_obstacles.)"""
+        own = (p_id, n_id)
+        return (sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) * layer_price[layer_map[s.layer]]
+                    for s in res['new_segments'] if s.net_id in own)
+                + sum(v.net_id in own for v in res['new_vias']) * via_mm)
+
     steps = []
 
     def counted(*args, **kwargs):
@@ -441,32 +459,44 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
 
     done = set()
 
-    def crossing(approach):
-        """The first that routes of all crossings along the path, THE ONE THAT
-        COSTS LEAST first, and not the one nearest an end: there a pair may
-        have to turn round once to arrive at its pads in the other order. One
-        laid that loop round the pin between its own two pads, 7 mm a line
-        longer than its crossing at the far end. The rest are left once they
-        have taken the steps of one search of the pair, for some spans take
-        long to fail. `approach`: the straight line of its run that a run
-        site keeps before its entry and after its exit."""
-        before = sum(steps)
+    def crossings(approach):
+        """[(price, result)] of crossings that route, THE SITES TRIED IN THE
+        ORDER OF WHAT THE GROUND SAYS THEY COST: the pair crosses where that
+        costs least, not at the site nearest an end. What the ground does not
+        say is that a pair may have to turn round once to arrive at its pads in
+        the other order. One laid that loop round the pin between its own two
+        pads, 7 mm a line longer than its crossing at the far end. So the first
+        that routes is the one unless it costs more than the path itself with
+        as many vias and a crossing's length; then it is the cheapest of a few.
+        The rest are left once they have taken the steps of one search of the
+        pair, for some spans take long to fail. `approach`: the straight line of
+        its run that a run site keeps before its entry and after its exit."""
+        found, before = [], sum(steps)
         sites = _sites(centerline, span_in, span_out, margin, margin, config.grid_step, approach=approach)
         for _cost, site, opt in sorted((o for site in sites for o in options(site)), key=lambda o: o[0]):
             if sum(steps) - before > SEARCH_STEPS * config.max_iterations:
-                return None
-            if (round(site[1][0], 6), round(site[1][1], 6), site[3], opt[0], opt[1]) not in done:
-                res = attempt(site, opt)
-                if res is not None:
-                    return res
-        return None
+                break
+            if ((round(site[1][0], 6), round(site[1][1], 6), site[3], opt[0], opt[1]) in done
+                    or any(math.dist(site[1], res['crossover']['at']) < APART for _price, res in found)):
+                continue
+            res = attempt(site, opt)
+            if res is not None:
+                found.append((round(price(res), 1), res))
+                vias = sum(v.net_id in (p_id, n_id) for v in res['new_vias'])
+                if len(found) == COMPARED or found[-1][0] <= path_price * 1.02 + vias * via_mm + span_in + span_out:
+                    break
+        return found
 
     # The second search runs only under `second_search` (a pair the hybrid escape
     # left uncoupled), after the first, with steps of its own.
     for approach in (0.0, router_setback + config.grid_step) if second else (0.0,):
-        res = crossing(approach)
-        if res is not None:
-            return res
+        found = crossings(approach)
+        if found:
+            cost, best = min(found, key=lambda f: f[0])
+            if verbose and len(found) > 1:
+                print("  Crossover: of {} that route the cheapest taken, at ({:.2f},{:.2f}) {}->{}: {} mm with its vias, the first {}".format(
+                    len(found), *best['crossover']['at'], *best['crossover']['layers'], cost, found[0][0]))
+            return best
     if verbose:
         print(f"  Crossover: no site routed ({tried} geometry option(s), {len(done)} routed attempt(s))")
     return None
