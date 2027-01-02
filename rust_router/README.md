@@ -454,7 +454,10 @@ Asked through `awx/compiled.py`, which stops and says so where the loaded binary
 lacks one of them. Python keeps the search itself: who is asked next, who is put
 off, what is kept. Every sum is made in one order and without a fused
 multiply-add: of two ways as dear the search takes the first, so a last digit
-decides which.
+decides which. What a pair's two legs cost is reckoned in whole steps of 2^-30
+of a via, so that no sum depends on its order and equal ways cost the same; the
+places where they may come out then have a hair each on their price, or every
+pair would take the first of equals.
 
 | Class or function | Computes | Called by |
 |---|---|---|
