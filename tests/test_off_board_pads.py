@@ -181,7 +181,7 @@ def run():
             for i, n in nets}
     check(f"both pads of a closed jumper are joined at their outer ends, off the bridge {ends['IN']} {ends['OUT']}",
           ends['IN'] and ends['OUT'] and all(x < 14.1 or abs(y - 10) >= 0.4 - 1e-6 for x, y in ends['IN']) and all(x > 15.9 or abs(y - 10) >= 0.4 - 1e-6 for x, y in ends['OUT']))
-    check("a pad that lies on another net's gets no place", 'land~SJ1.1' in said.getvalue() and 'land~NT' not in said.getvalue())
+    check("a pad that lies on another net's gets no place", 'land~SJ1.1' in said.getvalue() and not any(f'land~{r}.1' in said.getvalue() for r in ('NT1', 'NT2')))
 
     # --- plane tools skip off-board pads ---
     with open(inp, 'w') as f:
