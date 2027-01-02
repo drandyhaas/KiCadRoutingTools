@@ -1,0 +1,241 @@
+"""Our own fill of a board's pours: what KiCad's fill of them gives, in a fraction of a second and without KiCad.
+
+`fill` hands the board to the compiled `grid_router.fill_pours`, which fills every pour in the order of their priority,
+each beside the fill of the higher ones, and takes out the pieces that hang on no pad. What a pour keeps clear of, and
+by how much, how its pads are joined and which pieces stay was measured on KiCad 10.0.6, question by question, on boards
+made for it.
+
+Where the two differ:
+- the hole of a pad on spokes is cut before the thin parts are taken out and not after: up to 0.08 mm, on the pad's own ring;
+- a piece or a neck within a micrometre or so of the least width may stay in the one and go in the other;
+- two pours of one net that overlap grow together here also where a pour of another net comes between them in priority;
+- a pad without its unused rings, in another net's pour, where a pour of its own net reaches its hole.
+What is not read, and so not filled as KiCad does: hatched pours and smoothed corners, copper text, a via without its unused
+rings, a `.kicad_dru` rule on spokes or on how a pad is joined, an alignment target drawn on the board's edge.
+"""
+import json
+import math
+import os
+import sys
+
+import numpy as np
+
+import plane_fill_model as model
+from check_drc import board_edge_geometry, graphic_own_pad_nets
+from connectivity import copper_reaches_pad_hole, pad_unflashed_layers
+from fix_kicad_drc_settings import find_project
+from geometry_utils import via_on_layer
+from kicad_parser import pad_drill_capsule, pad_is_plated_through
+from list_nets import net_clearance_map_by_id
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
+import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
+from grid_router import fill_pours  # noqa: E402
+
+NM = 1e6
+#: How a pour joins its pads, as the compiled side reads it.
+JOIN = {None: -1, 'none': 0, 'thermal': 1, 'solid': 2, 'thru_hole_only': 3}
+#: KiCad's own values where the project leaves them out, mm: the Default class's clearance and the error of an arc.
+CLEARANCE, MAX_ERROR = 0.2, 0.005
+
+
+def fill(pcb_data, board_file=None):
+    """The fill of every pour: for each of `pcb_data.zones` its pieces, for each piece its rings as (N, 2) arrays of whole
+    nanometres, the outline first and then its holes. `board_file`: the file whose project and rules hold, where that is
+    not the one `pcb_data` was read from."""
+    return fill_pours(**board_arrays(pcb_data, board_file))
+
+
+def _project(path):
+    """(the board's own rules, its Default class's clearance) from the project beside `path`"""
+    try:
+        with open(find_project(path), encoding='utf-8') as fh:
+            pro = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        pro = {}
+    rules = ((pro.get('board') or {}).get('design_settings') or {}).get('rules') or {}
+    default = next((c for c in (pro.get('net_settings') or {}).get('classes') or () if c.get('name') == 'Default'), {})
+    return rules, float(default.get('clearance') or CLEARANCE)
+
+
+def _bare_hole(pad):
+    """Whether an unplated pad has no copper: a round one on a round hole or an oval one on an oval hole, no larger than it
+    and not beside it. (An oval pad on a round hole has, of whatever size.)"""
+    if pad.hole_x is not None or pad.shape not in ('circle', 'oval') or (pad.shape == 'oval') != bool(pad.drill_w):
+        return False
+    size, hole = sorted((pad.size_x, pad.size_y)), sorted((pad.drill_w or pad.drill, pad.drill_h or pad.drill))
+    return size[0] <= hole[0] + 1e-6 and size[1] <= hole[1] + 1e-6
+
+
+def _asked(pcb_data, pads, hole_rule, edge_rule):
+    """What the clearance rules beside the board set, in place of the clearances: rows of pour, kind (0 a track, 1 a via, 2 a
+    via's hole, 3 a pour: by net; 4 a pad, 5 its hole: by its number), which, nm."""
+    rows, held, at = [], {}, None
+    for i, z in enumerate(pcb_data.zones):
+        nc = model.zone_net_clearances(pcb_data, z)
+        if not isinstance(nc, model._Asked):
+            continue
+        for k, kind in enumerate(('track', 'via', 'hole')):
+            rows += [(i, k, n, mm * NM) for n, mm in model._ruled(nc)[kind].items()]
+        others = {o.net_id for o in pcb_data.zones if o.layer == z.layer and o.net_id != z.net_id}
+        rows += [(i, 3, n, mm * NM) for n in others if (mm := nc.of(n, 'zone')) is not None]
+        # the pads that come as near as any rule asks
+        if at is None:
+            at = np.array([(p.global_x, p.global_y, math.hypot(p.size_x, p.size_y) / 2 + (p.drill or 0)) for p in pads]).reshape(-1, 3)
+            far = max([float((r.constraints.get(k) or {}).get('min') or 0) for r in nc.rules.rules for k in ('clearance', 'hole_clearance')] + [edge_rule])
+        ring = np.array(z.polygon, float)
+        lo, hi = ring.min(0) - far, ring.max(0) + far
+        near = (at[:, 0] + at[:, 2] >= lo[0]) & (at[:, 0] - at[:, 2] <= hi[0]) & (at[:, 1] + at[:, 2] >= lo[1]) & (at[:, 1] - at[:, 2] <= hi[1])
+        said = held.setdefault((z.net_id, z.layer), {})
+        for k in np.flatnonzero(near).tolist():
+            p = pads[k]
+            if p.net_id == z.net_id and p.net_id:
+                continue
+            if k not in said:
+                hole = nc.hole_of_pad(p, hole_rule) if p.drill and not p.local_clearance else hole_rule
+                said[k] = nc.of_pad(p), None if hole == hole_rule else max(hole, edge_rule) if _unplated_slot(p) else hole
+            rows += [(i, 4 + j, k, mm * NM) for j, mm in enumerate(said[k]) if mm is not None]
+    return rows
+
+
+def _unplated_slot(pad):
+    """(KiCad keeps a slot without plating as far off as the board's edge)"""
+    return pad.pad_type == 'np_thru_hole' and bool(pad.drill_w) and abs(pad.drill_w - pad.drill_h) > 1e-9
+
+
+def board_arrays(pcb_data, board_file=None):
+    """The board as `grid_router.fill_pours` reads it, its keyword arguments. Lengths in nm, layers as bits by their place in
+    the stack (a track's and a pour's as that place itself), one row each:
+    tracks    x1, y1, x2, y2, half the width, layer, net (a drawing's lines too, net 0)
+    vias      x, y, radius, hole's radius, net, layers
+    pads      net, its own clearance, its hole x1, y1, x2, y2, radius, the hole's clearance, layers, the layers its ring is
+              on for other nets, how it is joined (JOIN), its relief, spoke width and angle (NaN: as the pour says), its turn,
+              whether it is round, its two sides, the middle of its copper, whether it is plated through
+    forms     a pad's copper: pad, layers, kind, and for 0 a capsule x1, y1, x2, y2, radius; for 1 a rectangle its middle, half
+              sides, direction, corner radius; for 2 the number of its ring
+    plates    a filled drawing: its ring, layers
+    bans      where no pour may be: the ring of its outline, how many rings with its holes' behind it, layers
+    free      a drawing that is copper of a net as well: 0 a track or 1 a plate, its number, the net
+    zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads, relief, spoke width, islands (0 go, 1 stay, 2
+              go below the area), that area in mm2, the board edge's clearance
+    asked     see `_asked`"""
+    path = board_file or getattr(pcb_data, 'source_path', '') or ''
+    rules, default = _project(path)
+    info = pcb_data.board_info
+    layers = info.copper_layers
+    num = {l: i for i, l in enumerate(layers)}
+    every = (1 << len(layers)) - 1
+
+    def mask(names):
+        m = 0
+        for l in names or ():
+            if l == '*.Cu':
+                return every
+            m |= 1 << num[l] if l in num else 1 | 1 << len(layers) - 1 if l in ('F&B.Cu', 'F&B') else 0
+        return m
+
+    rings = []
+
+    def ring(points):
+        rings.append(np.round(np.array(points, float) * NM))
+        return len(rings) - 1
+
+    classes = net_clearance_map_by_id(path, {n.net_id: n.name for n in pcb_data.nets.values()}) if path else {}
+    net_gap = [classes.get(i, default) * NM for i in range(max(pcb_data.nets, default=0) + 1)]
+    hole_rule, edge_rule = model.kicad_fill_hole_clearance(pcb_data, board_file), model.board_edge_rule(pcb_data)
+
+    # tracks and drawings; one of a part that ties pads is copper of every net whose pad of that part it touches
+    tracks, plates, free, drawn, tied = [], [], [], set(), {}
+    own = graphic_own_pad_nets(pcb_data)
+    for s in pcb_data.segments:
+        if s.graphic and s.owner_ref in pcb_data.footprints and pcb_data.footprints[s.owner_ref].net_tie_groups:
+            tied.setdefault(s.uuid or id(s), set()).update(own.get(id(s), ()))
+    for s in pcb_data.segments:
+        if s.layer not in num:
+            continue
+        w = s.width
+        if s.graphic:
+            w = s.width if s.drawn_width is None else s.drawn_width
+            nets = tied.get(s.uuid or id(s), ())
+            free += [(0, len(tracks), n) for n in nets]
+            if s.graphic_ring and id(s.graphic_ring) not in drawn:
+                drawn.add(id(s.graphic_ring))
+                free += [(1, len(plates), n) for n in {*nets, s.net_id} - {0}]
+                plates.append((ring(s.graphic_ring), 1 << num[s.layer]))
+        tracks.append((s.start_x * NM, s.start_y * NM, s.end_x * NM, s.end_y * NM, w * NM / 2, num[s.layer], s.net_id))
+    vias = [(v.x * NM, v.y * NM, v.size * NM / 2, (v.drill or 0) * NM / 2, v.net_id, every if v.via_type == 'through' else mask([l for l in layers if via_on_layer(v, l)]))
+            for v in pcb_data.vias]
+
+    pads, forms, held = [], [], []
+    for p in (p for of_net in pcb_data.pads_by_net.values() for p in of_net):
+        k, hole = len(pads), (0.0,) * 5
+        on = 0 if p.pad_type == 'np_thru_hole' and _bare_hole(p) else mask(p.layers)
+        # the layers on which other nets find its ring: an unused one is left out where nothing of its net comes to the hole
+        there = on
+        if p.drill:
+            (ax, ay), (bx, by), r = pad_drill_capsule(p)
+            hole = (ax * NM, ay * NM, bx * NM, by * NM, r * NM)
+            for l in pad_unflashed_layers(p, layers):
+                if not any(s.layer == l and s.net_id == p.net_id and (copper_reaches_pad_hole(s.start_x, s.start_y, s.width / 2, p) or copper_reaches_pad_hole(s.end_x, s.end_y, s.width / 2, p))
+                           for s in pcb_data.segments):
+                    there &= ~(1 << num[l])
+        gap = max(p.local_clearance or 0.0, hole_rule, edge_rule if _unplated_slot(p) else 0.0)
+        said = [math.nan if v is None else v for v in (p.thermal_gap, p.thermal_bridge_width, p.thermal_bridge_angle)]
+        pads.append((p.net_id, (p.local_clearance or 0) * NM, *hole, gap * NM, on, there, JOIN[p.zone_connection], said[0] * NM, said[1] * NM, said[2], math.radians(p.rect_rotation or 0.0),
+                     p.shape == 'circle', p.size_x * NM, p.size_y * NM, p.global_x * NM, p.global_y * NM, pad_is_plated_through(p)))
+        held.append(p)
+        alike = {}
+        for l in layers:
+            if on >> num[l] & 1:
+                alike.setdefault(id(c) if (c := (p.layer_copper or {}).get(l)) else 0, []).append(l)
+        for which, ls in alike.items():
+            c = p.layer_copper[ls[0]] if which else None
+            sx, sy, shape, turn, ratio = c[:5] if c else (p.size_x, p.size_y, p.shape, p.rect_rotation or 0.0, p.roundrect_rratio)
+            m = mask(ls)
+            polygons = (c[5] if len(c) > 5 else None) if c else p.polygons
+            if polygons:
+                forms += [(k, m, 2, ring(q), 0, 0, 0, 0, 0, 0) for q in polygons if len(q) >= 3]
+                continue
+            cos, sin = (0.0 if abs(v) < 1e-12 else v for v in (math.cos(math.radians(turn)), math.sin(math.radians(turn))))
+            x, y, hx, hy = p.global_x * NM, p.global_y * NM, sx * NM / 2, sy * NM / 2
+            if shape == 'circle' or shape == 'oval' and abs(hx - hy) < 1:
+                forms.append((k, m, 0, x, y, x, y, hx, 0, 0))
+            elif shape == 'oval':
+                r = min(hx, hy)
+                dx, dy = (hx - r) * cos - (hy - r) * sin, (hx - r) * sin + (hy - r) * cos
+                forms.append((k, m, 0, x - dx, y - dy, x + dx, y + dy, r, 0, 0))
+            else:
+                forms.append((k, m, 1, x, y, hx, hy, cos, sin, 2 * min(hx, hy) * (ratio or 0.0) if shape == 'roundrect' else 0.0))
+
+    bans = []
+    for area in info.keepouts or ():
+        if area.get('copper_pour_allowed', True) or len(area.get('polygon') or ()) < 3:
+            continue
+        first = ring(area['polygon'])
+        holes = [ring(q) for q in area.get('holes') or () if len(q) >= 3]
+        bans.append((first, 1 + len(holes), mask(area['layers']) if area.get('layers') else every))
+
+    def or_else(v, other):
+        return other if v is None else v
+
+    # the order of the pours: by priority, and of two alike the one with the larger uuid goes first
+    rank = {i: k for k, i in enumerate(sorted(range(len(pcb_data.zones)), key=lambda i: (pcb_data.zones[i].priority or 0, pcb_data.zones[i].uuid.lower(), i)))}
+    other = {}          # (a pour on a layer without copper meets none of the copper)
+    zones = [(num[z.layer] if z.layer in num else other.setdefault(z.layer, len(layers) + len(other)), z.net_id, rank[i],
+              (z.clearance or 0) * NM, or_else(z.min_thickness, .25) * NM, JOIN[z.pad_connection or 'thermal'],
+              or_else(z.thermal_gap, model.KICAD_THERMAL_GAP) * NM, or_else(z.thermal_bridge_width, model.KICAD_THERMAL_WIDTH) * NM, z.island_removal_mode, z.island_area_min,
+              model.zone_edge_gap(pcb_data, z.net_id, z.layer) * NM) for i, z in enumerate(pcb_data.zones)]
+    outline, outer, cutouts = board_edge_geometry(info, rect_ring=True)
+
+    def table(rows, width):
+        return np.array(rows, float).reshape(-1, width)
+
+    def whole(points):
+        return np.round(np.array(points, float) * NM)
+
+    return dict(
+        tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 21), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 3), free=table(free, 3),
+        zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, held, hole_rule, edge_rule), 4),
+        outlines=[whole(q) for q in outer or ()], cutouts=[whole(q) for q in cutouts],
+        edges=table([(*a, *b) for q in outline for a, b in zip(q, [*q[1:], q[0]]) if a != b], 4) * NM,
+        net_gap=net_gap, least=float(rules.get('min_clearance') or 0) * NM, hole_gap=hole_rule * NM, max_error=float(rules.get('max_error') or MAX_ERROR) * NM)

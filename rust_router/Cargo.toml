@@ -16,6 +16,7 @@ crate-type = ["cdylib"]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
 numpy = "0.30"  # NumPy support for PyO3
 rustc-hash = "2.1"  # Fast hash for integer keys
+i_overlay = "9.5"  # Booleans of polygons on whole numbers (pour_fill.rs)
 mimalloc = { version = "0.1", default-features = false }  # EXPERIMENT: page-returning allocator
 
 [profile.release]
