@@ -126,7 +126,8 @@ def board_check(board, project_from=None, refill=True, fills=None):
 def filled(board, project_from=None):
     """The file BOARD, as bytes, with its pours filled anew by the project and the rules beside it, or beside PROJECT_FROM. THE ONE PLACE where a
     check has a whole board filled: by KiCad (kicad_exact_fill), and by our own fill (pour_fill) where there is none. A RuntimeError
-    says why there is none. What has no uuid in BOARD has none here: KiCad gives it another each time it saves"""
+    says why there is none. Each thing has the uuid that BOARD gives it, spelled as there, and none where it has none there: KiCad makes up
+    another each time it saves, and writes the short stamp of an old board its own way"""
     import subprocess
     import tempfile
     from kicad_exact_fill import EXACT_FILL_TIMEOUT, _filled_copy, _no_kicad
@@ -142,9 +143,10 @@ def filled(board, project_from=None):
         if to is None:
             raise RuntimeError(f'KiCad does not fill the pours: {why}')
         with open(board, 'rb') as f:
-            own = set(re.findall(rb'\((?:uuid|tstamp) "?([0-9a-fA-F-]{36})', f.read()))
+            stamps = re.findall(rb'\((?:uuid|tstamp) "?([0-9a-fA-F]{8}(?:-[0-9a-fA-F-]{27})?)\b', f.read())
+        own = {(s if len(s) > 8 else b'00000000-0000-0000-0000-0000' + s).lower(): s for s in stamps}
         with open(to, 'rb') as f:
-            return re.sub(rb'\s*\(uuid "([^"]*)"\)', lambda m: m.group(0) if m.group(1) in own else b'', f.read())
+            return re.sub(rb'\s*\(uuid "([^"]*)"\)', lambda m: b' (uuid "%s")' % own[m.group(1)] if m.group(1) in own else b'', f.read())
 
 
 def links(board, project_from=None, refill=True, fills=None, why=None):
@@ -154,11 +156,11 @@ def links(board, project_from=None, refill=True, fills=None, why=None):
     says (`board_check`). None where nobody fills them: WHY, a list, gets the reason then"""
     if refill and fills is None:
         from kicad_exact_fill import refill_islands_ex
-        filled, status = refill_islands_ex(board, project_from=project_from, packed=True)
-        if filled is None:
+        islands, status = refill_islands_ex(board, project_from=project_from, packed=True)
+        if islands is None:
             (why if why is not None else []).append(status.why())
             return None
-        fills = [(net, layer, ring) for (net, layer), rings in filled.items() for ring in rings]
+        fills = [(net, layer, ring) for (net, layer), rings in islands.items() for ring in rings]
     with open(board, 'rb') as f:
         on = BoardCheck(f.read())
     if fills is not None:

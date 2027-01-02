@@ -123,6 +123,15 @@ class Board:
         return path
 
 
+#: as KiCad 5 wrote it: short stamps, and things without any
+OLD = '''(kicad_pcb (version 20171130) (host pcbnew 5.1.5) (general (thickness 1.6)) (page A4) (layers (0 F.Cu signal) (31 B.Cu signal) (44 Edge.Cuts user)) (setup (pad_to_mask_clearance 0))
+  (net 0 "") (net 1 GND) (net 2 T) (net_class Default "" (clearance 0.2) (trace_width 0.25) (via_dia 0.8) (via_drill 0.4) (uvia_dia 0.3) (uvia_drill 0.1) (add_net GND) (add_net T))
+  (gr_line (start 0 0) (end 30 0) (layer Edge.Cuts) (width 0.1)) (gr_line (start 30 0) (end 30 30) (layer Edge.Cuts) (width 0.1)) (gr_line (start 30 30) (end 0 30) (layer Edge.Cuts) (width 0.1))
+  (gr_line (start 0 30) (end 0 0) (layer Edge.Cuts) (width 0.1)) (segment (start 10 10) (end 15 10) (width 0.25) (layer F.Cu) (net 1) (tstamp 5E8A2B3E)) (segment (start 10 10.3) (end 15 10.3) (width 0.25) (layer F.Cu) (net 2))
+  (zone (net 1) (net_name GND) (layer B.Cu) (tstamp 5E8A2B3F) (hatch edge 0.508) (connect_pads (clearance 0.2)) (min_thickness 0.254) (fill yes (arc_segments 32) (thermal_gap 0.508) (thermal_bridge_width 0.508))
+    (polygon (pts (xy 1 1) (xy 29 1) (xy 29 29) (xy 1 29))))
+)
+'''
 SMD, PTH = 'smd rect (size 0.6 0.6) (layers "F.Cu")', 'thru_hole circle (size 1.6 1.6) (drill 0.8) (layers "*.Cu")'
 
 
@@ -249,6 +258,11 @@ def main():
         anew = kinds(board_check(bare))
         check('filled anew they join, go round what is in the way, and give up the piece with nothing on it',
               not anew['two pads joined by a pour'] and not anew['a pour over a track of another net and its pads, as the file has it filled'] and not anew['a piece of a pour with nothing on it'], anew)
+        old = os.path.join(d, 'old.kicad_pcb')
+        with open(old, 'w', encoding='utf-8') as f:
+            f.write(OLD)
+        stamps = {tuple(sorted(i['uuid'] for i in v['items'])) for v in board_check(old)['violations'] if v['type'] == 'clearance'}
+        check('...and each thing has the stamp its own file gives it, or none', stamps == {('', '5E8A2B3E')}, stamps)
         its = links(path, refill=False)
         check('the links alone: as many as in the report, each by its net and with two ends', len(its) == len(got['unconnected_items'])
               and all(len(ends) == 2 and {e[3] for e in ends} <= {'pad', 'via', 'track', 'zone'} for _net, *ends in its), its[:2])
