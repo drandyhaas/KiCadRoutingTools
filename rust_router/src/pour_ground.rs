@@ -390,8 +390,10 @@ pub struct Ground {
     shapes: Vec<Shape>,
     sides: Vec<Side>,
     lists: Lists,
-    // the sides of the outlines, region on the left, and how often each corner of the grid lies inside
-    soup: Vec<(Pt, Pt)>,
+    // the sides of the outlines, region on the left, each with its region's class; what is asked at present (`close`), and how often
+    // each corner of the grid lies inside the regions of that
+    soup: Vec<(Pt, Pt, u8)>,
+    asked: u8,
     soup_lists: Lists,
     base: i32,
     inside: Vec<i32>,
@@ -420,7 +422,7 @@ impl Ground {
         let n = (nx * ny) as usize;
         let lists = || Lists { head: vec![NONE; n], ..Default::default() };
         Ground { r, arc: corners_of(r, e).max(8.0), at, seed, cells: Cells { x0, y0, inv: 1.0 / h, h, nx, ny }, shapes: vec![], sides: vec![],
-                 lists: lists(), soup: vec![], soup_lists: lists(), base: 0, inside: vec![], stamp: vec![], now: 0, soup_stamp: vec![], soup_now: 0, had: Default::default() }
+                 lists: lists(), soup: vec![], asked: 0, soup_lists: lists(), base: 0, inside: vec![], stamp: vec![], now: 0, soup_stamp: vec![], soup_now: 0, had: Default::default() }
     }
 
     fn hair(&self, what: u64) -> Pt {
@@ -554,7 +556,7 @@ impl Ground {
             for i in 0..n {
                 let (a, b) = (self.put(p[i], o), self.put(p[(i + 1) % n], o));
                 let id = self.soup.len() as u32;
-                self.soup.push((a, b));
+                self.soup.push((a, b, class));
                 self.soup_stamp.push(0);
                 let bx = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
                 let two = [(a, 1), (b, 0)].map(|(at, end)| Side { at, end, of: 0, next: NONE, bare: false, k: [at, at], kt: (0.0, 1.0), link: false });
@@ -614,6 +616,13 @@ impl Ground {
                     self.turn(v, n1, n2, &mut pts);
                 }
                 pts.push(((v.0 + w * n2.0, v.1 + w * n2.1), k2));
+                // (in order round the corner: where that hardly turns, rounding puts one before the other)
+                let mut fanned: Vec<(Pt, Pt)> = Vec::with_capacity(pts.len());
+                for p in pts {
+                    while fanned.len() > 2 && { let a = fanned[fanned.len() - 1].0; (a.0 - v.0) * (p.0 .1 - v.1) - (a.1 - v.1) * (p.0 .0 - v.0) <= 0.0 } { fanned.pop(); }
+                    fanned.push(p);
+                }
+                let pts = fanned;
                 let h = self.hair(mix(mix(mix(what) ^ i as u64) ^ v.0.to_bits().rotate_left(3) ^ v.1.to_bits().rotate_left(29)));
                 if let Some(j) = self.lay(&pts, h, class, Core::None, false) {
                     let (f, n) = (self.shapes[j as usize].first as usize, self.shapes[j as usize].n as usize);
@@ -635,13 +644,16 @@ impl Ground {
         }
     }
 
-    /// Counts how often each corner of the grid lies inside the regions: after the last of them, before anything is asked.
-    pub fn close(&mut self) {
+    /// Counts how often each corner of the grid lies inside the regions of `mask`: after the last of them, before anything is asked of
+    /// the shapes of these classes.
+    pub fn close(&mut self, mask: u8) {
+        self.asked = mask;
         let (nx, ny) = (self.cells.nx, self.cells.ny);
         self.inside = vec![self.base; ((nx + 1) * (ny + 1)) as usize];
         if self.soup.is_empty() { return; }
         let mut cross: Vec<Vec<(f64, i32, u32)>> = vec![Vec::new(); (ny + 1) as usize];
-        for (id, &(a, b)) in self.soup.iter().enumerate() {
+        for (id, &(a, b, class)) in self.soup.iter().enumerate() {
+            if class & mask == 0 { continue; }
             let (lo, hi, up) = if a.1 < b.1 { (a, b, true) } else { (b, a, false) };
             let j0 = ((lo.1 - self.cells.y0) * self.cells.inv).ceil().max(0.0) as i64;
             let j1 = (((hi.1 - self.cells.y0) * self.cells.inv).floor() as i64).min(ny);
@@ -662,7 +674,7 @@ impl Ground {
                     let (cx, dw, id) = c[k];
                     let before = if (cx - x).abs() > 1.0 { cx < x } else {
                         // (too near to tell: on which side of it does the corner lie?)
-                        let (a, b) = self.soup[id as usize];
+                        let (a, b, _) = self.soup[id as usize];
                         let s = side(a, b, (x, y));
                         if a.1 < b.1 { s < 0.0 } else { s > 0.0 }
                     };
@@ -685,8 +697,9 @@ impl Ground {
         let m = (p.0, c.1);
         let mut e = self.soup_lists.head[(j * self.cells.nx + i) as usize];
         while e != NONE {
-            let (a, b) = self.soup[self.soup_lists.item[e as usize] as usize];
+            let (a, b, class) = self.soup[self.soup_lists.item[e as usize] as usize];
             e = self.soup_lists.next[e as usize];
+            if class & self.asked == 0 { continue; }
             if (a.1 > c.1) != (b.1 > c.1) {
                 let up = a.1 < b.1;
                 let (s0, s1) = (side(a, b, c), side(a, b, m));
@@ -783,7 +796,8 @@ impl Ground {
                     l = self.soup_lists.next[l as usize];
                     if self.soup_stamp[id] == self.soup_now { continue; }
                     self.soup_stamp[id] = self.soup_now;
-                    let (a, b) = self.soup[id];
+                    let (a, b, class) = self.soup[id];
+                    if class & self.asked == 0 { continue; }
                     if a.0.min(b.0) > bx[2] || a.0.max(b.0) < bx[0] || a.1.min(b.1) > bx[3] || a.1.max(b.1) < bx[1] { continue; }
                     let (s1, s2) = (side(a, b, p), side(a, b, q));
                     if (s1 >= 0.0) == (s2 >= 0.0) { continue; }

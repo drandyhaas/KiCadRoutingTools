@@ -161,8 +161,8 @@ def _circle(c: Point, r: float, outside: bool = True) -> List[Point]:
              c[1] + r * math.sin(2 * math.pi * i / _CIRCLE_SEGS)) for i in range(_CIRCLE_SEGS)]
 
 
-def _arc_points(s: Point, m: Point, e: Point) -> Tuple[List[Point], float]:
-    """(points along the arc, sagitta of one chord between them)."""
+def _arc_points(s: Point, m: Point, e: Point, error: float = math.inf) -> Tuple[List[Point], float]:
+    """(points along the arc, sagitta of one chord between them: no more than `error`, mm)."""
     ax, ay = s
     bx, by = m
     cx, cy = e
@@ -180,9 +180,10 @@ def _arc_points(s: Point, m: Point, e: Point) -> Tuple[List[Point], float]:
     sweep = (a1 - a0) % (2 * math.pi)
     if (am - a0) % (2 * math.pi) > sweep:  # the arc runs the other way round
         sweep -= 2 * math.pi
-    sag = r * (1.0 - math.cos(abs(sweep) / _ARC_SEGS / 2.0))
-    return ([(ux + r * math.cos(a0 + sweep * i / _ARC_SEGS),
-              uy + r * math.sin(a0 + sweep * i / _ARC_SEGS)) for i in range(_ARC_SEGS + 1)],
+    n = max(_ARC_SEGS, math.ceil(abs(sweep) / (2.0 * math.acos(1.0 - error / r))) if error < r else 0)
+    sag = r * (1.0 - math.cos(abs(sweep) / n / 2.0))
+    return ([(ux + r * math.cos(a0 + sweep * i / n),
+              uy + r * math.sin(a0 + sweep * i / n)) for i in range(n + 1)],
             sag)
 
 
@@ -283,7 +284,7 @@ def _geoms(kind: str, block: str, xform, exact: bool = False) -> list:
         a, m, b = _xy(block, 'start'), _xy(block, 'mid'), _xy(block, 'end')
         if not (a and m and b) or half <= 0:
             return []
-        pts, sag = _arc_points(*xform([a, m, b]))
+        pts, sag = _arc_points(*xform([a, m, b]), *((0.001,) if exact else ()))
         return [LineString(pts).buffer(half) if exact else
                 LineString(pts).buffer(half + sag, cap_style='square', join_style='mitre')]
     return []

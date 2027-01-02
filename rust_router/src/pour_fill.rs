@@ -94,7 +94,7 @@ pub(crate) struct Board {
     /// filled copper drawings: ring, layers
     pub(crate) plates: Vec<(usize, u64)>,
     /// where no pour may be: its outline's ring, how many with those of its holes behind it, layers
-    pub(crate) bans: Vec<(usize, usize, u64)>,
+    pub(crate) bans: Vec<(usize, usize, u64, bool)>,
     /// drawings that are copper of a net as well: 0 a track or 1 a plate, its number, the net
     pub(crate) free: FxHashSet<(u32, u32, i32)>,
     pub(crate) zones: Vec<Zone>,
@@ -450,9 +450,9 @@ impl Board {
         let r = (z.mw / 2.0 - 1000.0).max(1.0);
         let mut g = Ground::new(bx, r, self.e, (big / 200.0).clamp(4e5, 2e6), seed);
         let (reliefs, drills, twice) = self.lay(z, &ground, above, &bx, r, &mut g);
-        g.close();
+        g.close(KEEP | RELIEF);
         self.bridge(z, &reliefs, drawn, &mut g);
-        g.close();
+        g.close(KEEP | PIECE);
         let f = g.fill(KEEP | PIECE, z.mw, twice)?;
         let size = |f: &[Ring]| f.iter().map(|r| area(r)).sum::<f64>();
         let least = size(&f) - size(&drills.iter().map(ccw).collect::<Vec<_>>()) - 1e9;
@@ -562,12 +562,10 @@ impl Board {
         let own = |net: i32| net == z.net && net > 0;
         let free = |kind: u32, i: usize| !self.free.is_empty() && self.free.contains(&(kind, i as u32, z.net));
         g.region(&ground.iter().map(|q| { let mut q = q.clone(); q.reverse(); q }).collect::<Vec<_>>(), Off::Nothing, true, all, true, 1);
-        // (the board's edge itself is laid as a strip only where its clearance does not reach past it)
-        let edge = z.edge < r + 1.0;
         if !self.outlines.is_empty() {
             let mut o = simple(self.outlines.iter().map(|q| whole(&ccw(q))).collect());
             for q in o.iter_mut() { q.reverse(); }
-            g.region(&o, Off::Nothing, true, all, edge, 2);
+            g.region(&o, Off::Nothing, true, all, true, 2);
         }
         let mut k: Ring = vec![];
         let mut id = 100u64;
@@ -618,12 +616,14 @@ impl Board {
         for (i, (q, ls)) in self.plates.iter().enumerate() {
             if ls & on != 0 && !free(1, i) && near(&bounds(self.rings[*q].iter()), 0.0) { id += 1; g.region(&simple(vec![whole(&ccw(&self.rings[*q]))]), Off::Nothing, false, KEEP, true, id); }
         }
-        for &(q, n, ls) in &self.bans {
-            if ls & on == 0 || !near(&bounds(self.rings[q].iter()), 0.0) { continue; }
+        for &(q, n, ls, far) in &self.bans {
+            // (a drawing that is kept off as the edge: its own round may be a chord's sagitta short)
+            let w = if far { z.edge + MORE + self.e } else { 0.0 };
+            if ls & on == 0 || !near(&bounds(self.rings[q].iter()), w) { continue; }
             id += 1;
-            g.region(&simple(turned(&self.rings[q..q + n])), Off::Nothing, false, KEEP, true, id);
+            g.region(&simple(turned(&self.rings[q..q + n])), if far { Off::Outside(w, tangents_of(w, self.e)) } else { Off::Nothing }, false, KEEP, true, id);
         }
-        for q in &self.cutouts { if near(&bounds(q.iter()), 0.0) { id += 1; g.region(&simple(vec![whole(&ccw(q))]), Off::Nothing, false, KEEP, edge, id); } }
+        for q in &self.cutouts { if near(&bounds(q.iter()), 0.0) { id += 1; g.region(&simple(vec![whole(&ccw(q))]), Off::Nothing, false, KEEP, true, id); } }
         // the fills of the higher pours of other nets
         for &(j, o, f) in &higher {
             let w = self.apart(z, o) + MORE + self.e;
@@ -913,7 +913,7 @@ pub fn fill_pours<'py>(
     }
     b.rings = rings.iter().map(ring).collect();
     for r in plates.as_array().rows() { b.plates.push((r[0] as usize, r[1] as u64)); }
-    for r in bans.as_array().rows() { b.bans.push((r[0] as usize, r[1] as usize, r[2] as u64)); }
+    for r in bans.as_array().rows() { b.bans.push((r[0] as usize, r[1] as usize, r[2] as u64, r[3] != 0.0)); }
     for r in free.as_array().rows() { b.free.insert((r[0] as u32, r[1] as u32, r[2] as i32)); }
     for (r, q) in zones.as_array().rows().into_iter().zip(&zone_rings) {
         b.zones.push(Zone {

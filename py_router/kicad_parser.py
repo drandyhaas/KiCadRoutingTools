@@ -4657,8 +4657,15 @@ def extract_board_bounds(content: str, chord_eps: float = BOUNDS_CHORD_EPS
     return None
 
 
-def _bezier_to_segments(p0, p1, p2, p3, num_segments: int = 16):
-    """Cubic bezier -> consecutive line segments (de Casteljau sampling)."""
+def _bezier_to_segments(p0, p1, p2, p3, num_segments: int = 16, chord_eps: float = 0.0):
+    """Cubic bezier -> consecutive line segments (de Casteljau sampling). With
+    `chord_eps` as many as keep the chord sag at or under it (never fewer than
+    `num_segments`, at most 2048): an eighth of the curve's largest second
+    derivative by the square of their number."""
+    if chord_eps > 0:
+        bend = 6 * max(math.hypot(a[0] - 2 * b[0] + c[0], a[1] - 2 * b[1] + c[1])
+                       for a, b, c in ((p0, p1, p2), (p1, p2, p3)))
+        num_segments = max(num_segments, min(2048, math.ceil(math.sqrt(bend / 8 / chord_eps))))
     pts = []
     for i in range(num_segments + 1):
         t = i / num_segments
@@ -4781,7 +4788,7 @@ def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float],
     for m in re.finditer(_GR_CURVE_PATTERN, content, re.DOTALL):
         g = [float(v) for v in m.groups()]
         segments.extend(_bezier_to_segments((g[0], g[1]), (g[2], g[3]),
-                                            (g[4], g[5]), (g[6], g[7])))
+                                            (g[4], g[5]), (g[6], g[7]), chord_eps=EDGE_CHORD_EPS))
 
     # gr_circle - a standalone ring (mounting hole / round cutout)
     for m in re.finditer(_GR_CIRCLE_PATTERN, content, re.DOTALL):
@@ -4868,7 +4875,7 @@ def _collect_footprint_edge_segments_by_ref(content: str):
         for m in re.finditer(_FP_CURVE_PATTERN, block, re.DOTALL):
             g = [float(v) for v in m.groups()]
             for p1, p2 in _bezier_to_segments((g[0], g[1]), (g[2], g[3]),
-                                              (g[4], g[5]), (g[6], g[7])):
+                                              (g[4], g[5]), (g[6], g[7]), chord_eps=EDGE_CHORD_EPS):
                 out.append((to_g(*p1), to_g(*p2)))
         # fp_poly: a closed polygon outline drawn inside a footprint. The bbox
         # scan already read it, so bounds looked right while board_outlines came
@@ -11895,7 +11902,7 @@ def _extract_board_contours_from_pcbnew(board, to_mm, include_footprints=True,
             c1, c2 = drawing.GetBezierC1(), drawing.GetBezierC2()
             segs.extend(_bezier_to_segments(
                 (to_mm(p0.x), to_mm(p0.y)), (to_mm(c1.x), to_mm(c1.y)),
-                (to_mm(c2.x), to_mm(c2.y)), (to_mm(p3.x), to_mm(p3.y))))
+                (to_mm(c2.x), to_mm(c2.y)), (to_mm(p3.x), to_mm(p3.y)), chord_eps=EDGE_CHORD_EPS))
         elif shape_type == getattr(pcbnew, 'SHAPE_T_POLY', getattr(pcbnew, 'S_POLYGON', -2)):
             # A free-form (gr_poly) board outline loads as a polygon PCB_SHAPE.
             # Without this branch it contributes ZERO segments, so the GUI/pcbnew

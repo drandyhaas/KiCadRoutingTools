@@ -24,14 +24,15 @@ import sys
 
 import numpy as np
 
+import margin_layer
 import plane_fill_model as model
 from check_drc import board_design_rules, board_edge_geometry, graphic_own_pad_nets
 from connectivity import copper_reaches_pad_hole, pad_unflashed_layers
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
 from kicad_exact_fill import _without_fills
-from kicad_parser import (_iter_zone_spans, find_matching_paren, pad_drill_capsule, pad_is_plated_through, parse_kicad_pcb, read_board_text,
-                          uuid_or_tstamp)
+from kicad_parser import (_collect_edge_cuts_segments, _iter_zone_spans, find_matching_paren, pad_drill_capsule, pad_is_plated_through,
+                          parse_kicad_pcb, read_board_text, release_text_caches, text_to_read, uuid_or_tstamp)
 from list_nets import net_clearance_map_by_id
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
@@ -53,9 +54,7 @@ def fill_board(board_file, out_file=None, project_from=None):
     written to OUT_FILE where one is given (its project and rules are the caller's to copy, `copy_board`).
     PROJECT_FROM: the board whose project and rules hold, where that is not this one."""
     pcb = parse_kicad_pcb(board_file)
-    if project_from:
-        pcb.source_path = os.path.abspath(project_from)
-    fills = fill_pours(**board_arrays(pcb))
+    fills = fill_pours(**board_arrays(pcb, project_from))
     islands = {}
     for i, z in enumerate(pcb.zones):
         islands.setdefault((z.uuid, z.layer), []).extend(r / NM for r in fills.islands(i))
@@ -161,6 +160,46 @@ def _asked(pcb_data, pads, hole_rule, edge_rule):
     return rows
 
 
+def _bent(segments):
+    """{id(a chord of an arc or a circle): x1, y1, x2, y2, how much wider on each side}. A chord lies inside its arc: with its corners
+    half the sagitta outside it, and as much wider, it covers all of the arc's copper and nowhere more than the sagitta beyond."""
+    arcs, last, run = {}, None, 0
+    for s in segments:
+        if s.graphic and s.graphic_kind == 'arc':
+            run -= last is None or (last.uuid, last.end_x, last.end_y) != (s.uuid, s.start_x, s.start_y)
+            arcs.setdefault(run, []).append(s)
+            last = s
+        elif s.arc:
+            arcs.setdefault(s.arc, []).append(s)
+    round_ = [(arc, None) for arc in arcs.values() if len(arc) > 1] + [([s], s.graphic_circle) for s in segments if s.graphic_circle]
+    out = {}
+    for arc, circle in round_:
+        if circle:
+            x, y, r = circle
+        else:
+            # (the circle through its two ends and a corner between)
+            (ax, ay), (bx, by), (cx, cy) = (arc[0].start_x, arc[0].start_y), (arc[len(arc) // 2].start_x, arc[len(arc) // 2].start_y), (arc[-1].end_x, arc[-1].end_y)
+            d = 2 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax))
+            if abs(d) < 1e-9:
+                continue
+            b, c = (bx - ax) ** 2 + (by - ay) ** 2, (cx - ax) ** 2 + (cy - ay) ** 2
+            x, y = ax + ((cy - ay) * b - (by - ay) * c) / d, ay + ((bx - ax) * c - (cx - ax) * b) / d
+            r = math.hypot(ax - x, ay - y)
+        for s in arc:
+            half = (r - math.hypot((s.start_x + s.end_x) / 2 - x, (s.start_y + s.end_y) / 2 - y)) / 2
+            f = 1 + half / r
+            out[id(s)] = x + (s.start_x - x) * f, y + (s.start_y - y) * f, x + (s.end_x - x) * f, y + (s.end_y - y) * f, half
+    return out
+
+
+def _edge_lines(board_file):
+    """What is drawn on the board's edge, in straight pieces with their own ends: KiCad keeps off each by itself, and the outline made of
+    them moves an end to where the next one begins."""
+    lines = _collect_edge_cuts_segments(text_to_read(board_file)) if os.path.isfile(board_file) else []
+    release_text_caches()
+    return lines
+
+
 def _unplated_slot(pad):
     """(KiCad keeps a slot without plating as far off as the board's edge)"""
     return pad.pad_type == 'np_thru_hole' and bool(pad.drill_w) and abs(pad.drill_w - pad.drill_h) > 1e-9
@@ -177,11 +216,13 @@ def board_arrays(pcb_data, board_file=None):
     forms     a pad's copper: pad, layers, kind, and for 0 a capsule x1, y1, x2, y2, radius; for 1 a rectangle its middle, half
               sides, direction, corner radius; for 2 the number of its ring
     plates    a filled drawing: its ring, layers
-    bans      where no pour may be: the ring of its outline, how many rings with its holes' behind it, layers
+    bans      where no pour may be: the ring of its outline, how many rings with its holes' behind it, layers; whether it is kept off as far
+              as the board's edge (a line on the Margin layer)
     free      a drawing that is copper of a net as well: 0 a track or 1 a plate, its number, the net
     zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads (JOIN; 4 a teardrop), relief, spoke width, islands (0 go, 1 stay, 2
               go below the area), that area in mm2, the board edge's clearance
     asked     see `_asked`"""
+    at, on_margin = getattr(pcb_data, 'source_path', '') or '', margin_layer.drawn(pcb_data)
     if board_file:
         # (the same board, read beside that file's project and rules)
         pcb_data = copy.copy(pcb_data)
@@ -220,7 +261,7 @@ def board_arrays(pcb_data, board_file=None):
     edge_rule = model.board_edge_rule(pcb_data) if ruled else float(or_else(rules.get('min_copper_edge_clearance'), model.KICAD_FACTORY_EDGE_CLEARANCE))
 
     # tracks and drawings; one of a part that ties pads is copper of every net whose pad of that part it touches
-    tracks, plates, free, drawn, tied = [], [], [], set(), {}
+    tracks, plates, free, drawn, tied, bent = [], [], [], set(), {}, _bent(pcb_data.segments)
     own = graphic_own_pad_nets(pcb_data)
     for s in pcb_data.segments:
         if s.graphic and s.owner_ref in pcb_data.footprints and pcb_data.footprints[s.owner_ref].net_tie_groups:
@@ -228,16 +269,24 @@ def board_arrays(pcb_data, board_file=None):
     for s in pcb_data.segments:
         if s.layer not in num:
             continue
-        w = s.width
+        *ends, more = bent.get(id(s)) or (s.start_x, s.start_y, s.end_x, s.end_y, 0.0)
+        half = s.width / 2 + more
         if s.graphic:
             w = s.width if s.drawn_width is None else s.drawn_width
+            half = w / 2 + more
+            first = s.graphic_ring and id(s.graphic_ring) not in drawn
+            drawn.add(id(s.graphic_ring))
             nets = tied.get(s.uuid or id(s), ())
-            free += [(0, len(tracks), n) for n in nets]
-            if s.graphic_ring and id(s.graphic_ring) not in drawn:
-                drawn.add(id(s.graphic_ring))
+            if s.graphic_ring and s.graphic_circle:         # (a disc)
+                if not first:
+                    continue
+                x, y, r = s.graphic_circle
+                ends, half = (x, y, x, y), r + w / 2
+            elif first:
                 free += [(1, len(plates), n) for n in {*nets, s.net_id} - {0}]
                 plates.append((ring(s.graphic_ring), 1 << num[s.layer]))
-        tracks.append((s.start_x * NM, s.start_y * NM, s.end_x * NM, s.end_y * NM, w * NM / 2, num[s.layer], s.net_id))
+            free += [(0, len(tracks), n) for n in nets]
+        tracks.append((*(v * NM for v in ends), half * NM, num[s.layer], s.net_id))
     vias = [(v.x * NM, v.y * NM, v.size * NM / 2, (v.drill or 0) * NM / 2, v.net_id, every if v.via_type == 'through' else mask([l for l in layers if via_on_layer(v, l)]))
             for v in pcb_data.vias]
 
@@ -292,7 +341,11 @@ def board_arrays(pcb_data, board_file=None):
             continue
         first = ring(area['polygon'])
         holes = [ring(q) for q in area.get('holes') or () if len(q) >= 3]
-        bans.append((first, 1 + len(holes), mask(area['layers']) if area.get('layers') else every))
+        bans.append((first, 1 + len(holes), mask(area['layers']) if area.get('layers') else every, 0))
+    for shape in on_margin:
+        for g in getattr(shape, 'geoms', [shape]):
+            first = ring(g.exterior.coords[:-1])
+            bans.append((first, 1 + len([ring(q.coords[:-1]) for q in g.interiors]), every, 1))
 
     # the order of the pours: by priority, and of two alike the one with the larger uuid goes first
     rank = {i: k for k, i in enumerate(sorted(range(len(pcb_data.zones)), key=lambda i: (pcb_data.zones[i].priority or 0, pcb_data.zones[i].uuid.lower(), i)))}
@@ -310,8 +363,8 @@ def board_arrays(pcb_data, board_file=None):
         return np.round(np.array(points, float) * NM)
 
     return dict(
-        tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 21), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 3), free=table(free, 3),
+        tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 21), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 4), free=table(free, 3),
         zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, held, hole_rule, edge_rule) if ruled else [], 4),
         outlines=[whole(q) for q in outer or ()], cutouts=[whole(q) for q in cutouts],
-        edges=table([(*a, *b) for q in outline for a, b in zip(q, [*q[1:], q[0]]) if a != b], 4) * NM,
+        edges=table([(*a, *b) for a, b in _edge_lines(at) or [s for q in outline for s in zip(q, [*q[1:], q[0]])] if a != b], 4) * NM,
         net_gap=net_gap, least=float(rules.get('min_clearance') or 0) * NM, hole_gap=hole_rule * NM, max_error=float(rules.get('max_error') or MAX_ERROR) * NM)
