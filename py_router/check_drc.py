@@ -196,18 +196,6 @@ def pads_shared_layer_clearance(eff: float, layer_rules, layers_a, layers_b=None
     return max([eff] + vals)
 
 
-def _grouped_types(types, groups_a, groups_b):
-    """`types` ((type_a, pad_type_a), (type_b, pad_type_b)) with each item's
-    KiCad groups (`kicad_parser.copper_groups_of`) as a third member, for the
-    scoped channel's memberOfGroup() rules; `types` itself when neither item
-    is a member of a group, so a board with no grouped copper prices every
-    pair as before."""
-    if not groups_a and not groups_b:
-        return types
-    (ta, pta), (tb, ptb) = types
-    return ((ta, pta, frozenset(groups_a)), (tb, ptb, frozenset(groups_b)))
-
-
 class PairRuleChannels:
     """The two pair-exact clearance channels this grader applies beyond the
     net-class and per-layer maps, as ONE object that the placement side's
@@ -293,17 +281,10 @@ class PairRuleChannels:
         still replace it, the scoped rule that set the value or None): the
         class value `base` and every layer rule, or -- where a scoped rule
         binds the two items (`types` = ((type_a, pad_type_a), (type_b,
-        pad_type_b)), each with a third member, the item's KiCad groups, for
-        a track or a via that is a member of one: `_grouped_types`) -- that
-        rule's value and only the layer rules after it, by
+        pad_type_b))) -- that rule's value and only the layer rules after it, by
         `ScopedClearanceRules.resolve_pair`."""
         if self.scoped is not None and types is not None and net_a != net_b:
-            (ta, pta, *ga), (tb, ptb, *gb) = types
-            if ga or gb:
-                return self.scoped.resolve_pair_with_rule(
-                    net_a, ta, net_b, tb, pta, ptb, base, layer_map,
-                    groups_a=ga[0] if ga else frozenset(),
-                    groups_b=gb[0] if gb else frozenset())
+            (ta, pta), (tb, ptb) = types
             return self.scoped.resolve_pair_with_rule(net_a, ta, net_b, tb,
                                                       pta, ptb, base, layer_map)
         return base, layer_map, None
@@ -338,8 +319,7 @@ class PairRuleChannels:
 
     def pair(self, base: float, layer_map, net_a: int, type_a, pad_type_a,
              layers_a, net_b: int, type_b, pad_type_b, layers_b,
-             layer: Optional[str] = None, class_ceiling: Optional[float] = None,
-             groups_a=frozenset(), groups_b=frozenset()):
+             layer: Optional[str] = None, class_ceiling: Optional[float] = None):
         """(value, source) for two items, before a pad override: the class
         value `base`, replaced by a binding scoped rule, then by the layer
         rules standing after it -- on `layer`, else over the two items'
@@ -354,7 +334,7 @@ class PairRuleChannels:
         the clamped class carries it only below the ceiling."""
         eff, lm, rule = self.pair_rules(
             base, layer_map, net_a, net_b,
-            _grouped_types(((type_a, pad_type_a), (type_b, pad_type_b)), groups_a, groups_b)
+            ((type_a, pad_type_a), (type_b, pad_type_b))
             if type_a is not None and type_b is not None else None)
         src = None if rule is None else f"rule '{rule}'"
         if lm:

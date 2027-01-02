@@ -73,7 +73,7 @@ def _board(td, src, label, dru=None):
 
 def test_reader():
     print('1. the layer channel reads a condition of A.Net != B.Net only')
-    from kicad_dru import parse_dru_layer_clearances, read_board_unmodelled_clearance_rules
+    from kicad_dru import parse_dru_layer_clearances
     L4 = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
     m, n = parse_dru_layer_clearances(
         '(rule g (constraint clearance (min 0.2mm)) (condition "A.Net != B.Net"))', L4)
@@ -90,9 +90,6 @@ def test_reader():
         m, n = parse_dru_layer_clearances(
             f'(rule g (constraint clearance (min 0.2mm)) (condition "{cond}"))', L4)
         check(f'"{cond}": not a layer rule', m == {} and len(n) == 1, f'{m} {n}')
-    with tempfile.TemporaryDirectory() as td:
-        b = _board(td, FOUR, 'u', '(rule g (constraint clearance (min 0.2mm)) (condition "A.Net != B.Net"))\n')
-        check('not an unmodelled rule', read_board_unmodelled_clearance_rules(b, L4) == [])
 
 
 def _grade(board):

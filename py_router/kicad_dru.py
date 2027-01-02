@@ -461,22 +461,6 @@ def _names_a_part(condition) -> bool:
         return False
 
 
-def read_board_unmodelled_clearance_rules(board_path: str, copper_layers: List[str]
-                                          ) -> List[Tuple[str, float, Optional[str]]]:
-    """The sibling .kicad_dru's clearance rules the layer and track channels
-    do not model (#1490): `[(name, clearance_mm, condition)]`, [] without a
-    rules file. A caller grading through a further channel (check_drc's
-    coupled-pair rules, #1293) removes the ones that channel grades."""
-    dru = os.path.splitext(board_path)[0] + ".kicad_dru" if board_path else ""
-    if not dru or not os.path.isfile(dru):
-        return []
-    try:
-        text = open(dru, encoding="utf-8").read()
-    except OSError:
-        return []
-    return _parse_dru_full(text, copper_layers)[3]
-
-
 #: Constraint kinds KiCad reports violations of and check_drc has no pass
 #: for, whatever the rule's condition (each measured on kicad-cli 10.0.7 as
 #: one unconditional rule on a routed board: KiCad error rows naming the
@@ -1415,8 +1399,8 @@ def name_terms_joined(node):
 
 
 _SCOPED_FUNCS = frozenset({'hasnetclass', 'hasexactnetclass', 'isplated', 'memberofgroup'})
-#: the item types whose KiCad group a scoped item carries (`ScopedClearanceRules`
-#: is asked of a track or a via with its groups, `PCBData.copper_groups`)
+#: the item types a rule on a KiCad group is read of here: what a step lays is a
+#: track or a via, and a member of none
 _GROUPED_TYPES = ('track', 'via')
 
 
@@ -1752,13 +1736,10 @@ class ScopedClearanceRules:
         caller pricing many pairs keys its own memo on it (#1575)."""
         return self._sig(net_id)
 
-    def _item(self, net_id: int, type: str, pad_type: Optional[str] = None,
-              groups=frozenset()):
-        """The rule item of an item of `net_id` and `type`: a pad's `pad_type`,
-        a track's or a via's KiCad `groups` (what memberOfGroup() reads)."""
+    def _item(self, net_id: int, type: str, pad_type: Optional[str] = None):
+        """The rule item of an item of `net_id` and `type`: a pad's `pad_type`.
+        It is in no KiCad group: what a step lays is a member of none."""
         facts = {'pad_type': pad_type} if pad_type else {}
-        if groups and type in _GROUPED_TYPES:
-            facts['groups'] = frozenset(groups)
         return self.dr.item_for_net(int(net_id or 0), type, **facts)
 
     def _sig(self, net_id: int):
@@ -1804,25 +1785,23 @@ class ScopedClearanceRules:
 
     def pair_value(self, net_a: int, type_a: str, net_b: int, type_b: str,
                    pad_type_a: Optional[str] = None, pad_type_b: Optional[str] = None,
-                   stamp: bool = False, *, groups_a=frozenset(), groups_b=frozenset()
-                   ) -> Optional[Tuple[float, str, int]]:
+                   stamp: bool = False) -> Optional[Tuple[float, str, int]]:
         """(the clearance, the rule's name, its file position) the last
         matching scoped rule sets for an item of `net_a` / `type_a` against
         one of `net_b` / `type_b`, or None when no scoped rule binds the
         pair. ``stamp``: the answer for a shared obstacle stamp, where
         `net_a` stands for a group of routed nets -- a "keep pairs apart"
         rule then exempts no partner (the stamp serves the nets that are
-        not). ``groups_a`` / ``groups_b``: the KiCad groups of a track or a
-        via (`PCBData.copper_groups`), which a rule's memberOfGroup() reads."""
+        not)."""
         if BARE_HOLE in (pad_type_a, pad_type_b):
             return None
         exempt = not stamp and self.partners(net_a, net_b)
         key = (self._sig(net_a), type_a, pad_type_a, self._sig(net_b), type_b,
-               pad_type_b, exempt, groups_a, groups_b)
+               pad_type_b, exempt)
         if key in self._memo:
             return self._memo[key]
-        a = self._item(net_a, type_a, pad_type_a, groups_a)
-        b = self._item(net_b, type_b, pad_type_b, groups_b)
+        a = self._item(net_a, type_a, pad_type_a)
+        b = self._item(net_b, type_b, pad_type_b)
         got = None
         for r in self.rules:
             if self._binds(r, a, b, None, exempt):
@@ -1832,19 +1811,18 @@ class ScopedClearanceRules:
 
     def layer_pair_value(self, net_a: int, type_a: str, net_b: int, type_b: str,
                          pad_type_a: Optional[str], pad_type_b: Optional[str],
-                         layer: str, stamp: bool = False, *, groups_a=frozenset(),
-                         groups_b=frozenset()) -> Optional[Tuple[float, str, int]]:
+                         layer: str, stamp: bool = False) -> Optional[Tuple[float, str, int]]:
         """`pair_value` among the rules with a `(layer ...)` clause that
         names `layer` (#1897): the last one binding the pair there, or None."""
         if layer not in self.layered_layers or BARE_HOLE in (pad_type_a, pad_type_b):
             return None
         exempt = not stamp and self.partners(net_a, net_b)
         key = (self._sig(net_a), type_a, pad_type_a, self._sig(net_b), type_b,
-               pad_type_b, layer, exempt, groups_a, groups_b)
+               pad_type_b, layer, exempt)
         if key in self._layer_pair_memo:
             return self._layer_pair_memo[key]
-        a = self._item(net_a, type_a, pad_type_a, groups_a)
-        b = self._item(net_b, type_b, pad_type_b, groups_b)
+        a = self._item(net_a, type_a, pad_type_a)
+        b = self._item(net_b, type_b, pad_type_b)
         got = None
         for r in self.rules:
             if r.layer_clause is not None and self._binds(r, a, b, layer, exempt):
@@ -1870,8 +1848,7 @@ class ScopedClearanceRules:
     def resolve_pair(self, net_a: int, type_a: str, net_b: int, type_b: str,
                      pad_type_a: Optional[str], pad_type_b: Optional[str],
                      class_value: float, layer_map: Dict[str, float],
-                     floor: float = 0.0, stamp: bool = False, *, groups_a=frozenset(),
-                     groups_b=frozenset()) -> Tuple[float, Dict[str, float]]:
+                     floor: float = 0.0, stamp: bool = False) -> Tuple[float, Dict[str, float]]:
         """KiCad's order between this channel and the layer channel for one
         pair of items: `(value before the layer rules, the layer rules that
         still replace it)`. With no scoped rule binding the pair that is the
@@ -1880,8 +1857,7 @@ class ScopedClearanceRules:
         `apply_layer_rules`."""
         return self.resolve_pair_with_rule(net_a, type_a, net_b, type_b,
                                            pad_type_a, pad_type_b, class_value,
-                                           layer_map, floor, stamp, groups_a=groups_a,
-                                           groups_b=groups_b)[:2]
+                                           layer_map, floor, stamp)[:2]
 
     def asked_of(self, own: int, own_type: str, other: int, other_type: str, pad_type: Optional[str], layer: Optional[str], layer_map: Dict[str, float],
                  floor: float) -> Optional[Tuple[float, int]]:
@@ -1909,14 +1885,13 @@ class ScopedClearanceRules:
     def resolve_pair_with_rule(self, net_a: int, type_a: str, net_b: int, type_b: str,
                                pad_type_a: Optional[str], pad_type_b: Optional[str],
                                class_value: float, layer_map: Dict[str, float],
-                               floor: float = 0.0, stamp: bool = False, *,
-                               groups_a=frozenset(), groups_b=frozenset()
+                               floor: float = 0.0, stamp: bool = False
                                ) -> Tuple[float, Dict[str, float], Optional[str]]:
         """`resolve_pair`, plus the name of the scoped rule that set the
         value (None when none binds the pair) -- for a grader that names the
         source of a requirement (check_drc.PairRuleChannels, #1575)."""
         got = self.pair_value(net_a, type_a, net_b, type_b, pad_type_a, pad_type_b,
-                              stamp, groups_a=groups_a, groups_b=groups_b)
+                              stamp)
         if got is None:
             value, lm, name, order = class_value, layer_map, None, -1
         else:
@@ -1930,14 +1905,13 @@ class ScopedClearanceRules:
         # the scoped rule with no clause, and after the layer's own rule.
         key = (self._sig(net_a), type_a, pad_type_a, self._sig(net_b), type_b,
                pad_type_b, id(lm), floor,
-               not stamp and self.partners(net_a, net_b), groups_a, groups_b)
+               not stamp and self.partners(net_a, net_b))
         hit = self._ruled_memo.get(key)
         if hit is None or hit[0] is not lm:
             ruled = None
             for layer in self.layered_layers:
                 lv = self.layer_pair_value(net_a, type_a, net_b, type_b,
-                                           pad_type_a, pad_type_b, layer, stamp,
-                                           groups_a=groups_a, groups_b=groups_b)
+                                           pad_type_a, pad_type_b, layer, stamp)
                 if lv is None or lv[2] < order:
                     continue
                 if layer in lm and self.layer_orders.get(layer, -1) > lv[2]:

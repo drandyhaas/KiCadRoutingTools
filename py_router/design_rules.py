@@ -125,10 +125,6 @@ VIA_SIZE_KINDS = ('annular_width', 'via_diameter', 'hole_size')
 #: their hole_to_hole rules, binds every pair of holes. (Measured on 9.0.9,
 #: 10.0.0, 10.0.6 and 10.0.9; edge_clearance is the third, `EdgeFloors`.)
 LAYERLESS_KINDS = ('hole_to_hole', 'hole_size')
-#: The kinds check_drc grades by where each item stands when a courtyard
-#: term binds them: a via's size (#1805), a track's width and the clearance
-#: of tracks, vias and pads (#1832). The router reads none of them.
-COURTYARD_GRADED_KINDS = VIA_SIZE_KINDS + ('track_width', 'clearance')
 #: #1843: the kinds a rule scoped by a rule area is graded for, by position;
 #: `hole_clearance` by check_drc's copper-to-hole grade (`HoleRuleBinder`)
 AREA_GRADED_KINDS = ('clearance', 'track_width', 'hole_clearance')

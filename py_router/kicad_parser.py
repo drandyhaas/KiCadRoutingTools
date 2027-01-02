@@ -6480,17 +6480,6 @@ def extract_copper_groups(content: str) -> Dict[str, FrozenSet[str]]:
     return out
 
 
-def copper_groups_of(pcb_data, item) -> FrozenSet[str]:
-    """The groups `item` (a Segment or a Via of `pcb_data`) is a member of, by
-    its uuid (`PCBData.copper_groups`); empty for an item of no group, and for
-    copper a run lays (a fresh uuid no group lists)."""
-    cg = getattr(pcb_data, 'copper_groups', None)
-    if not cg:
-        return frozenset()
-    u = getattr(item, 'uuid', '') or ''
-    return cg.get(u.lower(), frozenset()) if u else frozenset()
-
-
 # Every child KiCad's teardrop reader knows (parseTEARDROP_PARAMETERS).
 _TEARDROP_KEYS = frozenset((
     'best_length_ratio', 'max_length', 'best_width_ratio', 'max_width',
