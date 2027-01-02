@@ -89,9 +89,10 @@ multi-pad one on ONE footprint (a connector's shield or mounting tabs, a
 reversible footprint's doubled pins) is an open net to `check_connected` and
 `board_score` until it is routed, as KiCad counts it, so the wildcard routes it,
 after every named net (#1405) -- unless the footprint declares those pads
-jumpered. One whose pads lie on SEVERAL footprints (separate no-connect pins
-sharing an auto-name, as on a panel of copies) is neither routed nor counted
-open; name it to route it.
+jumpered. So is one that a pad of another part was given by hand (a hole beside
+a spare pin). One whose pads of one number lie on SEVERAL footprints (separate
+no-connect pins sharing an auto-name, as on a panel of copies) is neither routed
+nor counted open; name it to route it.
 
 **Placement blocks** (`route.py` only) route the nets of one block -- a
 schematic sheet, a KiCad group, an IC and its decaps:

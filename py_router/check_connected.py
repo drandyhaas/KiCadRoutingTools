@@ -1846,18 +1846,21 @@ def read_jumper_declarations(pcb_file: str) -> Dict[str, object]:
     return out
 
 
-def pads_on_one_footprint(pads) -> bool:
-    """True when every pad belongs to ONE footprint (#1405).
+def name_shared_by_copies(pads) -> bool:
+    """True when pads of ONE number lie on several footprints (#1405).
 
     KiCad auto-names a no-connect pin's net after its part and pin
     ('unconnected-(J1-SHIELD-PadS1)'), so an 'unconnected-*' net with several
     pads on one footprint is that part's same-number pads (shield tabs, a
     reversible footprint's doubled pins, a module's castellation and hole) --
-    a connection KiCad asks for. Pads on SEVERAL footprints share such a net
-    only by a name collision (copies of one board panelised with one set of
-    references): the pins are separate no-connects, and joining them would
-    lay copper between the copies."""
-    return len({p.component_ref for p in pads}) <= 1
+    a connection KiCad asks for. Pads of one number on SEVERAL footprints
+    share such a net only by a name collision (copies of one board panelised
+    with one set of references): the pins are separate no-connects, and
+    joining them would lay copper between the copies. A pad of ANOTHER number
+    cannot have such a name from its own pin: a hand gave it the net (a hole
+    beside a spare pin), and KiCad asks for the track."""
+    at = {(p.pad_number, p.component_ref) for p in pads}
+    return len({n for n, _ref in at}) < len(at)
 
 
 def pads_joined_inside_parts(pads, declarations: Dict[str, object]) -> bool:
@@ -2126,7 +2129,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                 # jumper_pad_groups), in which case nothing is left to
                 # route. An explicit --nets pattern always checked them.
                 if not net_patterns and net_info.name.lower().startswith('unconnected-'):
-                    if not pads_on_one_footprint(pads_by_net[net_id]):
+                    if name_shared_by_copies(pads_by_net[net_id]):
                         # one auto-name shared by several parts' no-connect
                         # pins (copies with one set of references): nothing
                         # to connect, as before #1405

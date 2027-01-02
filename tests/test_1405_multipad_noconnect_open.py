@@ -47,10 +47,11 @@ def check(label, ok, detail=''):
         failures.append(label)
 
 
-def board(jumper_clause='', second_ref='J1', copy=False):
+def board(jumper_clause='', second_ref='J1', copy=False, second_pad='MP'):
     """Two MP pads on one auto-named net (in J1, or one each in J1 and J2 --
     or, with `copy`, in J1 and a second footprint ALSO referenced J1, as copies
-    of a board panelised with one set of references are)."""
+    of a board panelised with one set of references are; the other part's pad
+    numbered `second_pad`)."""
     second = ''
     if copy:
         second_ref = 'J1'
@@ -61,7 +62,7 @@ def board(jumper_clause='', second_ref='J1', copy=False):
         second = f'''
   (footprint "test:J2" (layer "F.Cu") (at 150 100)
     (property "Reference" "{second_ref}" (at 0 0) (layer "F.SilkS"))
-    (pad "MP" smd rect (at 0 0) (size 1.2 1.8) (layers "F.Cu" "F.Paste" "F.Mask")
+    (pad "{second_pad}" smd rect (at 0 0) (size 1.2 1.8) (layers "F.Cu" "F.Paste" "F.Mask")
       (net 9 "{NC}")))'''
         pads2 = ''
     return f"""(kicad_pcb (version 20241229) (generator "test")
@@ -125,6 +126,8 @@ def main():
                     board('(duplicate_pad_numbers_are_jumpers yes)', 'J2'))
         check('one auto-name on two parts\' no-connect pins joins nothing: '
               'not open', unrouted(two) == [], str(unrouted(two)))
+        hand = write(tmp, 'hand.kicad_pcb', board(second_ref='J2', second_pad='1'))
+        check('a pad of another number on another part has the net by hand: OPEN', unrouted(hand) == [NC], str(unrouted(hand)))
         cp = write(tmp, 'copy.kicad_pcb', board(copy=True))
         check('...nor on two copies of one part (a panel\'s one set of '
               'references)', unrouted(cp) == [], str(unrouted(cp)))

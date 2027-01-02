@@ -57,6 +57,8 @@ def main():
     check('a jumper group that does not hold them: included', NC in wildcard(other))
     check('pads of two footprints: left out (separate no-connect pins under '
           'one auto-name)', NC not in wildcard(two))
+    check('...but included where a hand gave the net to a pad of another number',
+          NC in wildcard(write(tmp, 'hand.kicad_pcb', board(second_ref='J2', second_pad='1'))))
     cp = write(tmp, 'copy.kicad_pcb', board(copy=True))
     check('pads of two copies of one part (a panel): left out',
           NC not in wildcard(cp))
