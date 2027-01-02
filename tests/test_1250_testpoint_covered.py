@@ -23,7 +23,10 @@ Pinned here:
   * the calibration: over the tracked boards the only covered test points
     are orangecrab TP26/TP27 under J4, and orangecrab stays buildable;
   * the rules on a synthetic board: a silk-drawn cover never gates, a moved
-    COVER gates as a moved test point does, and a fiducial is not graded.
+    COVER gates as a moved test point does, and a fiducial is not graded;
+  * the placer knows what the checker gates: under a body that reaches past
+    its courtyard the seat gate refuses the test point (unless the intent
+    accepts the pair), and the anneal charges it, as it charges a part there.
 
 Run: python3 -X utf8 tests/test_1250_testpoint_covered.py
 """
@@ -184,15 +187,19 @@ class TheDesignersBoards(unittest.TestCase):
             ('orangecrab_ext_pll.kicad_pcb', 'TP27'): 'J4'})
 
 
-def _fp(ref, name, x, y, pads, layer_body=None, body=None):
+def _fp(ref, name, x, y, pads, layer_body=None, body=None, courts=()):
     """A footprint at (x, y) on F.Cu. `pads`: [(num, lx, ly, w, h)].
-    `layer_body` 'F.Fab' or 'F.SilkS' draws `body` (x0, y0, x1, y1)."""
+    `layer_body` 'F.Fab' or 'F.SilkS' draws `body` (x0, y0, x1, y1); `courts`
+    the boxes of its courtyard."""
     s = (f'  (footprint "{name}" (layer "F.Cu") (at {x} {y} 0)\n'
          f'    (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS"))\n')
     if layer_body:
         x0, y0, x1, y1 = body
         s += (f'    (fp_rect (start {x0} {y0}) (end {x1} {y1}) (stroke (width'
               f' 0.1) (type default)) (layer "{layer_body}"))\n')
+    for x0, y0, x1, y1 in courts:
+        s += (f'    (fp_rect (start {x0} {y0}) (end {x1} {y1}) (stroke (width'
+              f' 0.05) (type default)) (layer "F.CrtYd"))\n')
     for num, lx, ly, w, h in pads:
         s += (f'    (pad "{num}" smd rect (at {lx} {ly}) (size {w} {h})'
               f' (layers "F.Cu" "F.Paste" "F.Mask"))\n')
@@ -272,6 +279,47 @@ class TheRules(unittest.TestCase):
         self.assertEqual([(p.a, p.b, p.waiver) for p in g['pairs']
                           if p.kind == 'pads_under_body'],
                          [('FID1', 'U1', 'marker_class')])
+
+
+class ThePlacerKnows(unittest.TestCase):
+    """U1's courtyard is drawn round its two pads alone; its 4 x 6 body
+    reaches past it, over a test point and a resistor."""
+
+    COURTS = [(-3.7, -0.5, -2.3, 0.5), (2.3, -0.5, 3.7, 0.5)]
+    UNDER, CLEAR = (20, 21.5), (20, 27)
+
+    def _state(self, td, **kw):
+        from placement.quench import QuenchState
+        path = _board(td, 'b', [
+            _fp('U1', 'Package:IC', 20, 20, IC_PADS, 'F.Fab', IC_BODY, self.COURTS),
+            _fp('TP1', TP_NAME, 5, 5, TP_PAD, courts=[(-0.8, -0.8, 0.8, 0.8)]),
+            _fp('R1', 'Resistor:R_0603', 8, 8, [('1', -0.8, 0, 0.8, 0.9), ('2', 0.8, 0, 0.8, 0.9)],
+                'F.Fab', (-0.8, -0.4, 0.8, 0.4), [(-1.4, -0.7, 1.4, 0.7)])])
+        return QuenchState(parse_kicad_pcb(path), path, 0.2, 0.3, **kw)
+
+    def test_the_seat_refuses_what_the_checker_gates(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = self._state(td)
+            self.assertFalse(st.candidate_valid('TP1', *self.UNDER, 0.0))
+            self.assertEqual(st.candidate_veto('TP1', *self.UNDER, 0.0), ('pads_under_body', 'U1'))
+            self.assertTrue(st.candidate_valid('TP1', *self.CLEAR, 0.0))
+            # the cover moved over the test point is the same pair
+            self.assertFalse(st.candidate_valid('U1', 5, 3.5, 0.0))
+            # an author's accepted pair, as check_assembly --intent reads it
+            ok = self._state(td, overlap_waivers=[('TP1', 'U1')])
+            self.assertTrue(ok.candidate_valid('TP1', *self.UNDER, 0.0))
+
+    def test_the_anneal_charges_it(self):
+        from placement_rig import part, placement
+        ic = part((-3.7, -0.5, 3.7, 0.5), tab={'boxes': lambda k: self.COURTS if k % 2 == 0 else [],
+                                               'roof': lambda k: [(-2.0, -3.0, 2.0, 3.0)]})
+        tp = part((-0.8, -0.8, 0.8, 0.8), probe=True, tab={'solid': lambda k: (-0.5, -0.5, 0.5, 0.5)})
+        r = part((-1.4, -0.7, 1.4, 0.7), tab={'solid': lambda k: (-0.8, -0.4, 0.8, 0.4)})
+        for other, area in ((tp, 1.0), (r, 1.28)):
+            p = placement([ic, other], [(20, 20, 0.0), (*self.CLEAR, 0.0)])
+            self.assertEqual(p.overlap(), 0.0)
+            self.assertAlmostEqual(p.weigh([(1, *self.UNDER, 0.0)])[1], area)
+            self.assertAlmostEqual(p.weigh([(0, 20, 25.5, 0.0)])[1], area)
 
 
 if __name__ == '__main__':

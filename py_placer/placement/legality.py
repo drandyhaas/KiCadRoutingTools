@@ -1725,6 +1725,25 @@ def bodyless_pad_shape(fp, x=None, y=None, rot=None):
 # J4 at 1.000, both the designer's own poses -- so the census GATES only when a
 # member moved relative to --baseline, as the courtyard gate does.
 
+#: The part classes whose pads a probe or a bed-of-nails pin has to reach from
+#: above: the census below, the seat gate and the placer's anneal keep every
+#: other part's drawn body off them. A fiducial is not one of them (human
+#: boards seat it under a connector on purpose).
+REACHED_FROM_ABOVE = ('testpoint',)
+
+
+def under_body(pads, faces, body, side, rect) -> float:
+    """The share of a part's `pads` (`bodyless_pad_shape`, on `faces`) under
+    another part's drawn `body`, drawn on face `side` with the box `rect`; 0.0
+    when they share no face or their boxes do not meet. From
+    `CONTAINMENT_FRAC` on the pads are covered: one measure for
+    check_assembly's two censuses (#1106, #1250) and for the seat gate
+    (`QuenchState._pads_under_body_at`)."""
+    if side not in faces or rect_overlap_area(pads.bounds, rect) <= EPS:
+        return 0.0
+    return pads_under_body_frac(pads, body)
+
+
 class TestpointCover(NamedTuple):
     testpoint: str
     cover: str           # the part whose drawn body lies over the pad
@@ -3650,13 +3669,8 @@ def grade_body_overlap(pcb_data, clearance: float,
                 continue
             _sides = sides_occupied(footprint_side(fp),
                                     footprint_has_through_pads(fp))
-            _pb = _ps.bounds
             for rb, sb, rcb, shb in fab_parts:
-                if sb not in _sides:
-                    continue
-                if rect_overlap_area(_pb, rcb) <= EPS:
-                    continue
-                _f = pads_under_body_frac(_ps, shb)
+                _f = under_body(_ps, _sides, shb, sb, rcb)
                 if _f >= CONTAINMENT_FRAC:
                     waiver = _waiver_for(ref, rb)
                     pairs.append(BodyOverlapPair(
@@ -3675,7 +3689,7 @@ def grade_body_overlap(pcb_data, clearance: float,
         # USB1, orangecrab FID1/FID2 under J4/J5), and the containment
         # channel already reports them.
         for ref in sorted(fps):
-            if _waivers.class_of(ref) != 'testpoint':
+            if _waivers.class_of(ref) not in REACHED_FROM_ABOVE:
                 continue
             fp = fps[ref]
             _ps = bodyless_pad_shape(fp)
@@ -3683,13 +3697,10 @@ def grade_body_overlap(pcb_data, clearance: float,
                 continue
             _sides = sides_occupied(footprint_side(fp),
                                     footprint_has_through_pads(fp))
-            _pb = _ps.bounds
             for rb, sb, rcb, shb in fab_parts:
-                if rb == ref or sb not in _sides:
+                if rb == ref:
                     continue
-                if rect_overlap_area(_pb, rcb) <= EPS:
-                    continue
-                _f = pads_under_body_frac(_ps, shb)
+                _f = under_body(_ps, _sides, shb, sb, rcb)
                 if _f < CONTAINMENT_FRAC:
                     continue
                 _label = _waiver_for(ref, rb)

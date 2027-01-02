@@ -1398,7 +1398,9 @@ def seat_state(pcb, pcb_file, intent, blocks, clearance, edge, fixed=(),
                                  estimate_courtyards=estimate_courtyards,
                                  estimate_skip=estimate_skip,
                                  declared_heights=(intent.height_declarations()
-                                                   if intent is not None else None))
+                                                   if intent is not None else None),
+                                 overlap_waivers=(intent.waiver_pairs()
+                                                  if intent is not None else ()))
 
 
 def oversubscribed(pcb, pcb_file, intent, clearance, edge, group_sources=()

@@ -19,7 +19,8 @@ from __future__ import annotations
 from typing import Dict, List
 
 from .edge_seat import SEAT_GAP_MM
-from .legality import far_boxes
+from .legality import CONTAINMENT_FRAC, bodyless_pad_shape, far_boxes
+from .parser import shape_boxes, union_boxes
 
 #: how the compiled placement names the kinds of move, in its order
 KINDS = ('shift', 'turn', 'swap', 'jump', 'dock', 'gshift', 'gturn', 'gswap', 'escape')
@@ -115,8 +116,9 @@ class Compiled:
         for r in self.mov:
             by.setdefault(kind(r), []).append(r)
         self.twins = {r: [o for o in by[kind(r)] if o != r] for r in self.mov}
-        alike = [r for r in self.mov if turns_alike(st.parts[r], fps.get(r))]
         self._turns()
+        self.roofs = self._roofs()
+        alike = [r for r in self.mov if r not in self.roofs and turns_alike(st.parts[r], fps.get(r))]
         spec = self._spec()
         seated = [{'part': self.id[r], 'axis': s.axis,
                    'lines': [(self.turn[_turn_key(q)], ln.coord, [tuple(f) for f in ln.free])
@@ -339,6 +341,53 @@ class Compiled:
                 'inside': [tuple(q) for q in g._swallow_pts],
                 'grid': (*grid[:5], grid[5].ravel().tolist()) if grid else None}
 
+    # -- what lies under a drawn body -----------------------------------------------
+    def _past(self, r):
+        """Part `r`'s drawn .Fab body where its courtyard keeps nothing off
+        it, where the part stands: what reaches past the courtyard, or all of
+        it when the part has room under it (#1443: its courtyard keeps
+        nothing off that fits there). None without a .Fab."""
+        from shapely.geometry import box
+        from shapely.ops import unary_union
+        body = self.state.fab_shape(r)
+        if body is None or r in self.state.covers:
+            return body
+        rect = self.state.parts[r].rect()
+        return body.difference(unary_union([box(*q) for q in far_boxes(rect)]))
+
+    def _under(self, r):
+        """The box of part `r` that no other part's drawn body may lie over,
+        where it stands: its pads when check_assembly asks after those
+        (`QuenchState._open_pads`), else its own drawn body; None for a marker
+        or a container."""
+        st = self.state
+        if r in st._open_pads():
+            p = st.parts[r]
+            return tuple(bodyless_pad_shape(st.pcb_data.footprints[r], p.x, p.y, p.rot).bounds)
+        return None if r in st.body_exempt_refs() else st.fab_rect(r)
+
+    def _roofs(self):
+        """The parts whose drawn body can lie over what their courtyard does
+        not keep off, as check_assembly gates it: a body that reaches past its
+        courtyard far enough to cover `CONTAINMENT_FRAC` of the smallest other
+        part (a pin-1 mark does not), and a part with room under it on a board
+        with pads that have to be reached from above."""
+        st = self.state
+        under = {r: self._under(r) for r in self.names}
+        size = {r: (q[2] - q[0]) * (q[3] - q[1]) for r, q in under.items() if q is not None}
+        out = set()
+        for r in self.names:
+            if r in st.body_exempt_refs():
+                continue
+            past = self._past(r)
+            if past is None or past.is_empty:
+                continue
+            least = min((v for o, v in size.items() if o != r), default=None)
+            if (any(st._open_pads().values()) if r in st.covers
+                    else least is not None and past.area >= CONTAINMENT_FRAC * least):
+                out.add(r)
+        return frozenset(out)
+
     def _parts(self, frames):
         """Each part: what it is to the overlap, its pads, and its shapes at
         each of its turns.
@@ -353,7 +402,9 @@ class Compiled:
         a pair only when the other face holds a part it can pair with there (a
         drilled part if it is not drilled itself). Its leads may reach past its
         courtyard (a connector's pins beyond the courtyard drawn round its
-        body)."""
+        body). And a drawn body can reach where its courtyard keeps nothing
+        off (`_roofs`): it takes that room from what no body may lie over
+        (`_under`)."""
         st, m = self.state, self.model
         P, h = st.parts, st.clearance / 2.0
         bodies = [r for r in self.names if r not in st.container_refs]
@@ -384,7 +435,9 @@ class Compiled:
                     if r in frames else [],
                     'court': [(tuple(q[:4]), _faces(q[4])) for q in st.frame_court_boxes(r)]
                     if r in frames else [],
-                    'cover': tuple(st.cover_reach(r)) if body and r in st.covers else None}
+                    'cover': tuple(st.cover_reach(r)) if body and r in st.covers else None,
+                    'roof': union_boxes(shape_boxes(self._past(r))) if r in self.roofs else [],
+                    'solid': self._under(r) if self.roofs else None}
             layers = [q[4] for q in m._pad_shapes(r)]
             out.append({
                 'side': int(p.side == 'B'), 'sides': _faces(p.sides), 'faces': _faces(p.sides) if body else 0,
@@ -401,6 +454,8 @@ class Compiled:
                 'pad_layers': [sum(1 << i for i, name in enumerate(m.layers) if name in q or '*.Cu' in q)
                                for q in layers],
                 'deep': float(m._reach[r]), 'intent': self._claims_on(r),
+                'open': _faces(p.sides if r in st._open_pads() else p.side),
+                'probe': bool(st._open_pads().get(r)),
                 'rings': sorted(st._owned_rings(r)) if outline else [], 'banded': bands,
                 'tabs': [{'turn': t, **q} for t, q in self._at_turns(r, read)]})
         return out

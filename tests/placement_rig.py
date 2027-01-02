@@ -30,13 +30,14 @@ def part(rect, pads=(), **over):
         sq = [(x - 0.2, y - 0.2, x + 0.2, y + 0.2) for x, y in at]
         tab = {'turn': k, 'rect': box, 'boxes': [], 'grade': box, 'far': [], 'padbox': None,
                'pads': at, 'copper': sq, 'rows': sq, 'uses': sq, 'fronts': [(0.0, 0.0, 0.0)] * 4,
-               'facing': [0] * len(pads), 'holes': [], 'pins': [], 'court': [], 'cover': None}
+               'facing': [0] * len(pads), 'holes': [], 'pins': [], 'court': [], 'cover': None,
+               'roof': [], 'solid': None}
         tab.update({name: read(k) for name, read in extra.items()})
         tabs.append(tab)
     return {'side': 0, 'sides': 1, 'faces': 1, 'locked': False, 'movable': True, 'seated': False,
             'container': False, 'fence': False, 'far': False, 'drilled': False, 'wide': False,
             'pad_net': [n for _x, _y, n in pads], 'pad_weight': [1] * len(pads),
-            'pad_layers': [1] * len(pads), 'deep': 0.0, 'intent': [], 'rings': [],
+            'pad_layers': [1] * len(pads), 'deep': 0.0, 'intent': [], 'rings': [], 'open': 1, 'probe': False,
             'banded': False, 'tabs': tabs, **over}
 
 

@@ -254,20 +254,21 @@ on it the move would put further past its limit -- an IC's crystal, a
 crystal's load caps and series resistor -- so a crystal stranded beside its
 caps comes home with them. A move is kept when it
 lowers the cost, or uphill with a probability that falls as the run cools. An
-overlap penalty (courtyards, the board's real outline with its cutouts and
-notches, the intent's keep-outs and zones, and the board's rule-area keep-out
-bands) rises from soft to hard over the run, so parts may pass through each other
-early and a group can cross a crowded board. The run is 4000 moves per movable
-part (`--moves` sets the total) from `--seed`: about 0.2 s for 25 parts, 2 s
-for 90, half a minute for 240. At the end every part is checked by the exact
-legality gate, and a part that fails it moves to the nearest legal pose. A run
-that leaves a part with no legal pose anneals again from a fresh start, up to
-two more times; the first legal run is kept. A run that got stuck is a worse
-arrangement than a fresh one that did not, so the fresh start pays for itself;
-but if the last run never comes clean either -- a big part wedged among its
-neighbours, which no move of one part frees -- it is mended where it stands:
-each part still overlapping is shoved one straight step out of what it
-overlaps, the movable parts in its way pushed aside in turn.
+overlap penalty (courtyards, a drawn body where it reaches past its courtyard
+-- nothing may end under it, a test point included -- the board's real outline
+with its cutouts and notches, the intent's keep-outs and zones, and the board's
+rule-area keep-out bands) rises from soft to hard over the run, so parts may
+pass through each other early and a group can cross a crowded board. The run is
+4000 moves per movable part (`--moves` sets the total) from `--seed`: about 0.2
+s for 25 parts, 2 s for 90, half a minute for 240. At the end every part is
+checked by the exact legality gate, and a part that fails it moves to the
+nearest legal pose. A run that leaves a part with no legal pose anneals again
+from a fresh start, up to two more times; the first legal run is kept. A run
+that got stuck is a worse arrangement than a fresh one that did not, so the
+fresh start pays for itself; but if the last run never comes clean either -- a
+big part wedged among its neighbours, which no move of one part frees -- it is
+mended where it stands: each part still overlapping is shoved one straight step
+out of what it overlaps, the movable parts in its way pushed aside in turn.
 
 ## Judging seeds by routing
 

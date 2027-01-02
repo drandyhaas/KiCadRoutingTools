@@ -66,6 +66,10 @@ pub struct TabIn {
     pub court: Vec<(R4, u8)>,
     /// how far the height rule of a part with room under it reaches
     pub cover: Option<R4>,
+    /// its drawn body where its courtyard keeps nothing off it, and what of it
+    /// no other part's body may lie over
+    pub roof: Vec<R4>,
+    pub solid: Option<R4>,
 }
 
 #[derive(FromPyObject)]
@@ -96,6 +100,10 @@ pub struct PartIn {
     pub intent: Vec<(u8, R4, f64, bool)>,
     /// outline rings that are its own
     pub rings: Vec<usize>,
+    /// the faces on which no body may lie over it, and whether it has to be
+    /// reached from above
+    pub open: u8,
+    pub probe: bool,
     /// it may reach into a rule area's band: Python is asked
     pub banded: bool,
     pub tabs: Vec<TabIn>,
@@ -413,6 +421,8 @@ pub struct Tab {
     pub pins: Vec<(R4, u8)>,
     pub court: Vec<(R4, u8)>,
     frame: Option<R4>,
+    roof: Vec<R4>,
+    solid: Option<R4>,
 }
 
 pub struct Part {
@@ -428,8 +438,11 @@ pub struct Part {
     pub drilled: bool,
     pub shaped: bool,
     pub cover: bool,
+    roofed: bool,
     /// none of the above that makes a pair anything but two plain boxes
     plain: bool,
+    open: u8,
+    probe: bool,
     banded: bool,
     pub nets: Vec<u32>,
     pub pad0: usize,
@@ -641,7 +654,7 @@ impl Board {
             nets.sort_unstable();
             nets.dedup();
             let mut tab = vec![NONE; s.turns.len()];
-            let (mut shaped, mut cover) = (false, false);
+            let (mut shaped, mut cover, mut roofed, mut past) = (false, false, false, false);
             for t in p.tabs {
                 let k = p.pad_net.len();
                 if t.turn >= tab.len() || t.fronts.len() != 4 {
@@ -665,6 +678,9 @@ impl Board {
                 if let Some(c) = &t.cover {
                     wide = hull(&wide, &grow(c, s.clearance));
                 }
+                roofed |= !t.roof.is_empty();
+                wide = t.roof.iter().chain(&t.solid).fold(wide, |h, q| hull(&h, q));
+                past |= t.solid.is_some_and(|q| hull(&t.rect, &q) != t.rect);
                 let all = t.holes.iter().chain(t.pins.iter().map(|q| &q.0)).chain(t.court.iter().map(|q| &q.0));
                 let frame = all.fold(NOWHERE, |h, q| hull(&h, q));
                 tabs.push(Tab {
@@ -685,6 +701,8 @@ impl Board {
                     pins: t.pins,
                     court: t.court,
                     frame: if frame[0] < INF { Some(frame) } else { None },
+                    roof: t.roof,
+                    solid: t.solid,
                 });
             }
             parts.push(Part {
@@ -700,7 +718,10 @@ impl Board {
                 drilled: p.drilled,
                 shaped,
                 cover,
-                plain: !(p.seated || p.far || shaped || cover),
+                roofed,
+                plain: !(p.seated || p.far || shaped || cover || roofed || past),
+                open: p.open,
+                probe: p.probe,
                 banded: p.banded,
                 nets,
                 pad0,
@@ -1589,6 +1610,19 @@ impl Live {
         v.min(whole)
     }
 
+    /// What of part `q` lies under part `p`'s body where `p`'s courtyard keeps
+    /// nothing off it. Under a part with room there the heights speak for all but
+    /// what has to be reached from above.
+    fn under(&self, b: &Board, p: usize, q: usize) -> f64 {
+        let (s, t) = (&b.parts[p], &b.parts[q]);
+        if !s.roofed || t.open & (1 << s.side) == 0 || (s.cover && !t.probe) {
+            return 0.0;
+        }
+        let (u, v) = (self.pose[p], self.pose[q]);
+        let Some(k) = b.tab(q, v.a).solid.map(|k| at(&k, v.x, v.y)) else { return 0.0 };
+        b.tab(p, u.a).roof.iter().map(|c| lap(&k, &at(c, u.x, u.y))).sum()
+    }
+
     /// The overlap two parts are charged, mm2, `said` by the heights of them
     /// (seats, heights, leads, shaped courtyards: `compiled.Compiled`).
     fn pair(&self, b: &Board, p: usize, q: usize, said: Option<(bool, f64)>) -> f64 {
@@ -1596,7 +1630,7 @@ impl Live {
         if s.plain && t.plain {
             return if s.faces & t.faces != 0 { lap(&self.grown[p], &self.grown[q]) } else { 0.0 };
         }
-        let mut v = 0.0;
+        let mut v = self.under(b, p, q) + self.under(b, q, p);
         if let Some((cleared, over)) = said {
             v += over;
             if cleared {
@@ -1819,7 +1853,7 @@ impl Live {
                 // a seated part's pairs are its seat's: still in the way
                 q != r
                     && s.faces & t.faces != 0
-                    && lap(&g, &self.grown[q]) > 0.0
+                    && (lap(&g, &self.grown[q]) > 0.0 || self.under(b, r, q) + self.under(b, q, r) > 0.0)
                     && (s.seated
                         || t.seated
                         || self.pair(b, r, q, if b.judged(r, q) { self.heights(b, r, q) } else { None }) > 0.0)

@@ -1269,7 +1269,12 @@ class QuenchState:
                  # --- #1443: the intent's declared covers and heights, plain
                  # data (`Intent.height_declarations`), over the measured
                  # ones. None: the models' heights alone.
-                 declared_heights=None):
+                 declared_heights=None,
+                 # the pairs of parts the intent accepts one over the other
+                 # (`Intent.waiver_pairs`), as check_assembly --intent reads
+                 # them (`_pads_under_body_at`)
+                 overlap_waivers=()):
+        self.overlap_waivers = {frozenset(p) for p in overlap_waivers}
         bounds = pcb_data.board_info.board_bounds
         if bounds is None:
             raise ValueError("No board boundary (Edge.Cuts) found")
@@ -2619,6 +2624,7 @@ class QuenchState:
             # a body drawn larger than its courtyard leaves room the
             # courtyard test above does not see (review: J9 under a
             # +-3.5 mm body behind a +-1 mm courtyard, at `error`).
+            # #1250: nor pads that have to be reached from above.
             if legal and self._pads_under_body_at(ref, x, y, rot, exclude):
                 legal = False
         if legal and self.legality_ctx is not None:
@@ -3301,15 +3307,38 @@ class QuenchState:
             self._bodyless_cache = got
         return got
 
+    def _open_pads(self):
+        """`{ref: from_above}`: the parts whose pads no other part's drawn
+        body may lie over, as check_assembly gates them: the body-less ones
+        (#1106, False), and those whose pads have to be reached from above,
+        whatever they draw (`legality.REACHED_FROM_ABOVE`, #1250, True).
+        Cached."""
+        got = getattr(self, '_open_pads_cache', None)
+        if got is None:
+            from placement.part_class import classify_part
+            fps = getattr(self.pcb_data, 'footprints', {}) or {}
+            exempt = self.body_exempt_refs()
+            got = {r: False for r in self._bodyless_refs() if r not in exempt}
+            for r in exempt:
+                fp = fps.get(r)
+                if (r in self.parts and fp is not None
+                        and classify_part(fp, r).name in legality.REACHED_FROM_ABOVE
+                        and any(_pad_has_copper(p) for p in fp.pads or ())):
+                    got[r] = True
+            self._open_pads_cache = got
+        return got
+
     def _pads_under_body_at(self, ref, x, y, rot, exclude=None):
-        """Would `ref` at this pose put a BODY-LESS part's pad copper under a
-        same-face drawn body (#1106)? Either direction of the move: `ref`
-        body-less landing under a neighbour's body, or `ref`'s body landing
-        over a body-less neighbour. `legality.pads_under_body_frac` at
-        `CONTAINMENT_FRAC`, the checker's predicate; marker and container
-        parts are exempt, as in the checker's gate. The body-less set is the
-        checker's own (`_bodyless_refs`); the covering body is read from .Fab
-        only. A silk-drawn body gates in the checker one way, as a CLOSED
+        """Would `ref` at this pose put a part's pads under a same-face drawn
+        body that may not lie over them (`_open_pads`)? Either direction of
+        the move: `ref`'s pads landing under a neighbour's body, or `ref`'s
+        body landing over a neighbour's pads. `legality.under_body` at
+        `CONTAINMENT_FRAC`, the checker's own measure, and the checker's own
+        exemptions: a body-less part's pads (#1106) may lie under a marker, a
+        container or a part the heights clear (#1443); pads that have to be
+        reached from above (#1250) under a container alone, or in a pair the
+        intent accepts (`overlap_waivers`). The covering body is read from
+        .Fab only. A silk-drawn body gates in the checker one way, as a CLOSED
         silk loop round another part's pad copper (#1401), and this test
         does not price it: the seat already keeps every part off a
         neighbour's seat rect, which holds the whole loop for a part that
@@ -3318,68 +3347,41 @@ class QuenchState:
         exempt in the checker). Only a loop reaching past a DRAWN courtyard
         is left: 6 of the 93 closed silk loops on the tracked boards do
         (#1465), the largest by a 0.15 mm2 sliver, which holds no part's
-        pads. Rect broad phase first, so a board with no body-less part pays
-        a set lookup."""
-        bodyless = self._bodyless_refs()
-        if not bodyless:
+        pads. Rect broad phase first, so a board with no such part pays
+        a dict lookup."""
+        open_ = self._open_pads()
+        if not open_:
             return False
         exempt = self.body_exempt_refs()
-        if ref in exempt:
-            return False
         fps = getattr(self.pcb_data, 'footprints', {}) or {}
-        part = self.parts[ref]
-        if ref in bodyless:
-            box = part.padbox(x, y, rot)
-            if box is None:
+        here = (x, y, rot)
+
+        def over(cover, at, under, at_under):
+            """`cover`'s body at `at` over `under`'s pads at `at_under`."""
+            rect = self.fab_rect(cover, *at)
+            box = self.parts[under].padbox(*at_under)
+            if rect is None or box is None or rect_gap(box, rect) > 0.0:
                 return False
-            mine_pads = None
-            for other_ref, other in self.parts.items():
-                if (other_ref == ref or other_ref in bodyless
-                        or (exclude and other_ref in exclude)
-                        or other_ref in exempt
-                        or not (part.sides & other.sides)):
-                    continue
-                orect = self.fab_rect(other_ref)
-                if orect is None or rect_gap(box, orect) > 0.0:
-                    continue
-                if self._height_clear(ref, x, y, rot, other_ref):
-                    continue    # #1443: one fits under the other
-                theirs = self.fab_shape(other_ref)
-                if theirs is None:
-                    continue
-                if mine_pads is None:
-                    mine_pads = legality.bodyless_pad_shape(fps[ref], x, y,
-                                                            rot)
-                if (legality.pads_under_body_frac(mine_pads, theirs)
-                        >= legality.CONTAINMENT_FRAC):
-                    if self._why is not None:
-                        self._veto('pads_under_body', other_ref)
-                    return True
-            return False
-        mrect = self.fab_rect(ref, x, y, rot)
-        if mrect is None:
-            return False
-        mine_body = None
-        for other_ref in bodyless:
-            if (other_ref == ref or (exclude and other_ref in exclude)
-                    or other_ref in exempt):
+            if open_[under]:
+                if (cover in self.container_refs
+                        or frozenset((cover, under)) in self.overlap_waivers):
+                    return False
+            elif (cover in exempt or self._height_clear(
+                    ref, x, y, rot, under if cover == ref else cover)):
+                return False        # #1443: one fits under the other
+            body = self.fab_shape(cover, *at)
+            return body is not None and legality.under_body(
+                legality.bodyless_pad_shape(fps[under], *at_under),
+                self.parts[under].sides, body, self.parts[cover].side,
+                rect) >= CONTAINMENT_FRAC
+        for other_ref in (self.parts if ref in open_ else open_):
+            if other_ref == ref or (exclude and other_ref in exclude):
                 continue
             other = self.parts[other_ref]
-            if not (part.sides & other.sides):
-                continue
-            ob = other.padbox()
-            if ob is None or rect_gap(mrect, ob) > 0.0:
-                continue
-            if self._height_clear(ref, x, y, rot, other_ref):
-                continue    # #1443: one fits under the other
-            if mine_body is None:
-                mine_body = self.fab_shape(ref, x, y, rot)
-                if mine_body is None:
-                    return False
-            theirs_pads = legality.bodyless_pad_shape(
-                fps[other_ref], other.x, other.y, other.rot)
-            if (legality.pads_under_body_frac(theirs_pads, mine_body)
-                    >= legality.CONTAINMENT_FRAC):
+            there = (other.x, other.y, other.rot)
+            if ((ref in open_ and over(other_ref, there, ref, here))
+                    or (other_ref in open_
+                        and over(ref, here, other_ref, there))):
                 if self._why is not None:
                     self._veto('pads_under_body', other_ref)
                 return True
@@ -3419,6 +3421,9 @@ class QuenchState:
     def _body_contained_at(self, ref, x, y, rot, exclude=None):
         """Would this pose put `ref`'s body inside a neighbour's, or vice
         versa? Fab currency; `None` from fab_rect means UNJUDGED, never clear.
+        The boxes are the broad phase and the drawn bodies decide, as
+        check_assembly's fab channel measures them (#1094): a part beside the
+        narrow end of a connector stands in its box, not in its body.
         """
         if not _CONTAINMENT_GATE:
             return False
@@ -3430,6 +3435,7 @@ class QuenchState:
             return False
         part = self.parts[ref]
         others = list(self.parts.items())
+        mine = None
         for other_ref, other in others:
             if other_ref == ref or (exclude and other_ref in exclude):
                 continue
@@ -3443,7 +3449,12 @@ class QuenchState:
                 continue
             if self._height_clear(ref, x, y, rot, other_ref):
                 continue    # #1443: one fits under the other
-            frac = containment_frac(area, ra, rb)
+            if mine is None:
+                mine = self.fab_shape(ref, x, y, rot)
+            theirs = self.fab_shape(other_ref)
+            frac = (containment_frac(area, ra, rb) if mine is None or theirs is None
+                    else legality.containment_frac_of_areas(
+                        legality.shape_overlap(mine, theirs)[0], mine.area, theirs.area))
             if frac is not None and frac >= CONTAINMENT_FRAC:
                 if self._why is not None:
                     self._veto('body_contained', other_ref)

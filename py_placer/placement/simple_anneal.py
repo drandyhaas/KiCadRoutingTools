@@ -522,7 +522,8 @@ def legalise(model, movable: List[str], *, seed: int = 0, seats=None,
     (`seeder.graphic_copper_past`, check_drc's census); pad, hole and
     graphic-copper clearance to every other part at check_drc's own
     clearance model (`LegalityContext.pair_shortfall`); a drawn body inside
-    another (`_body_contained_at`) and a frame pin under a courtyard
+    another (`_body_contained_at`), pads a move brought under a drawn body
+    (`_pads_under_body_at`) and a frame pin under a courtyard
     (`_pin_conflict_at`, the grader's pin hits), as check_assembly gates
     them; the board's rule-area keep-outs (`keepout_excess`) and the
     intent's keep-outs and zones (`intent_clear`), which the floorplan grade
@@ -603,6 +604,9 @@ def legalise(model, movable: List[str], *, seed: int = 0, seats=None,
                 return 'inside a rule-area keep-out'
             if st._body_contained_at(r, *at):
                 return 'its body inside another part'
+            # gated where a part MOVED there: the board's own are not ours to fix
+            if at != was[r] and st._pads_under_body_at(r, *at):
+                return 'pads under a drawn body'
             if st.frame_refs and st._pin_conflict_at(r, *at) is not None:
                 return "a frame pin under a courtyard"
             if ctx is not None:
