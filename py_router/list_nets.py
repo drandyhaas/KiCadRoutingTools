@@ -1724,16 +1724,20 @@ def net_roles(pcb_data, signs=None, legs=None):
     where find_differential_pairs itself asks (it would ask this).
 
     A step asks this up to forty times, and it takes a quarter of a second on a large board: the answer is kept on PCB_DATA with
-    what it was read from (`_roles_read_from`), and given again as long as that is the same."""
+    what it was read from (`_roles_read_from`), and given again as long as that is the same; and the processes of a chain share it
+    (kicad_parser.kept), for no track is in that."""
+    from kicad_parser import kept
     legs = {n for pair in find_differential_pairs(pcb_data) for n in pair} if legs is None else set(legs)
-    had = pcb_data.__dict__.get('_net_roles')
-    if had is None or had[0] != _roles_read_from(pcb_data, legs):
-        told = signs or NetSigns(pcb_data)
-        roles = _net_roles(pcb_data, told, legs)
+    had, read = pcb_data.__dict__.get('_net_roles'), _roles_read_from(pcb_data, legs)
+    if had is None or had[0] != read:
+        def work():
+            told = signs or NetSigns(pcb_data)
+            return _net_roles(pcb_data, told, legs), vars(told)
+        roles, told = kept(lambda: ('net_roles', read), work)
         # (what it was read from is taken afterwards: some of those asked keep their own answers on the parts)
         had = pcb_data.__dict__['_net_roles'] = _roles_read_from(pcb_data, legs), roles, told
     if signs is not None:
-        vars(signs).update(vars(had[2]))
+        vars(signs).update(had[2])
     return dict(had[1])
 
 
