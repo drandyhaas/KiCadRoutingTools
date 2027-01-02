@@ -2285,13 +2285,16 @@ def _area_runs(poly, holes, coord: GridCoord, reaches, clip_bounds=None) -> Dict
     track or via stays out and not its centre alone, less those in one of its
     HOLES at the reach or more from the hole's edge (the area is a ring, #95).
     KEPT (`_runs_kept`): every map of a run, the small ones of the rescues above
-    all, asks for the same few areas in the same windows, and of their rasters,
-    nine bytes a cell, only the last few are at hand."""
+    all, asks for the same few areas in the same windows. One without a hole is
+    found column by column, as the board's edge is; of the rasters of one with
+    holes, nine bytes a cell, only the last few are at hand."""
     key = (np.asarray(poly, dtype=np.float64).tobytes(), *(np.asarray(h, dtype=np.float64).tobytes() for h in holes),
            coord.grid_step, tuple(clip_bounds) if clip_bounds is not None else None)
     masks = {}
 
     def make(reach):
+        if not holes:
+            return edge_ring_columns(poly, coord, reach, clip_bounds=clip_bounds)
         if not masks:
             # (one raster for all the reaches)
             box = _rasterize_polygon_box(poly, coord, max(reaches) + coord.grid_step, clip_bounds=clip_bounds)

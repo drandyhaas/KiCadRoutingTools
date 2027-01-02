@@ -93,7 +93,7 @@ def the_sites():
 
 def the_windows():
     print('2. the windows')
-    rnd, calls, real = random.Random(7), [], om._banded_edge_distance_rows
+    rnd, calls, real = random.Random(7), [], om.edge_ring_columns
     regions = [region(rnd, k) for k in range(12)]
     pcb, cfg = board(regions), GridRouteConfig(grid_step=0.05, track_width=0.2, clearance=0.1, via_size=0.5, layers=['F.Cu', 'B.Cu'])
     seen, bad, met = [], 0, 0
@@ -103,11 +103,11 @@ def the_windows():
         if n:
             w.board_info.board_bounds = (x - 4, y - 4, x + 4, y + 4)
         for its in [(k,) for k in range(12)] + [(0, 5, 7)]:
-            om._banded_edge_distance_rows = lambda *a: calls.append(1) or real(*a)
+            om.edge_ring_columns = lambda *a, **k: calls.append(1) or real(*a, **k)
             try:
                 got = [cells_of(c) for c in nk._columns_for(w, its, cfg)]
             finally:
-                om._banded_edge_distance_rows = real
+                om.edge_ring_columns = real
             # (what the window rasterised for itself)
             rec = nk._Recorder()
             nk._stamper(w, its)(rec, cfg)
