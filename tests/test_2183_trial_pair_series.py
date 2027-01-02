@@ -137,7 +137,7 @@ def test_other_group_and_reference():
         d = Path(tmp)
         src = _fixture(d)
         (d / 'groups.json').write_text(json.dumps(
-            {'pair': GROUP, 'other': dict(GROUP, max_mm=None, min_mm=17)}), encoding='utf-8')
+            {'pair': GROUP, 'other': dict(GROUP, max_mm=None, min_mm=17.5)}), encoding='utf-8')
         result = _run(src, fail=True)
         assert result['trials'][1]['failed'] == ['other'] and result['replay'] is None
     with tempfile.TemporaryDirectory() as tmp:

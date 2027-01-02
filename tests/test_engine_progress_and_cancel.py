@@ -114,10 +114,10 @@ def main():
         print(f'{name}')
         said = []
         with contextlib.redirect_stdout(io.StringIO()):
+            alone = engine()             # (first: what is loaded and compiled once is no part of the time a run takes)
             t0 = time.monotonic()
             laid = engine(progress_callback=lambda c, t, label='': said.append((time.monotonic(), c, t, label)), cancel_check=lambda: False)
             whole = time.monotonic() - t0
-            alone = engine()
         at = [t0, *(s[0] for s in said), t0 + whole]
         gap, i = max((b - a, i) for i, (a, b) in enumerate(zip(at, at[1:])))
         bar = [s[1] for s in said]
