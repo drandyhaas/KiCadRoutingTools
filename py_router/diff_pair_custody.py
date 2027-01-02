@@ -35,10 +35,6 @@ from terminal_colors import RED, GREEN, RESET
 # Part 1: per-pair failure diagnostics
 # --------------------------------------------------------------------------
 
-#: why a pair is left whose every coupled way asks for much more track than two single lines
-LONGER_THAN_TWO_LINES = 'longer-than-two-lines'
-
-
 def classify_diff_pair_failure(result: Optional[dict]) -> str:
     """Map a final failed route-result dict to a stable reason code.
 
@@ -64,7 +60,7 @@ def classify_diff_pair_failure(result: Optional[dict]) -> str:
     if result is None:
         return 'endpoint-resolution-failure'
     if result.get('asks_too_much'):
-        return LONGER_THAN_TWO_LINES
+        return 'longer-than-two-lines'
     if result.get('polarity_skip'):
         return ('polarity-swap-denied' if result.get('polarity_swap_denied')
                 else 'polarity-mismatch')
@@ -122,7 +118,7 @@ PEELED_TERMINALS = 'peeled-terminals'
 #: are far longer than two single lines -- so the next
 #: all-nets route.py connects it. Every other value is a coupled route that
 #: FAILED: the pair should be coupled, and route.py would de-pair it (#1399).
-FOLLOWUP_BY_DESIGN = (PEELED_TERMINALS, 'electrically-short', LONGER_THAN_TWO_LINES)
+FOLLOWUP_BY_DESIGN = (PEELED_TERMINALS, 'electrically-short', 'longer-than-two-lines')
 
 
 def single_ended_followup_reasons(state, diff_pair_ids_to_route) -> Dict[str, str]:

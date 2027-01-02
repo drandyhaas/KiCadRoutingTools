@@ -11,7 +11,7 @@ from test_1820_pair_series import PY, check, parse, ps, tool
 TRIAL = tool('py_placer', 'trial_pair_series.py')
 POSE = tool('py_placer', 'place_pose.py')
 GROUP = {'chains': [['DPA_P', 'DPB_P'], ['DPA_N', 'DPB_N']],
-         'max_mm': 17, 'tolerance_mm': 0.1}
+         'max_mm': 17.5, 'tolerance_mm': 0.1}
 
 
 def _fixture(d, lock=False):

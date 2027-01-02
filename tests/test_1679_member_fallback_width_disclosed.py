@@ -151,8 +151,8 @@ def t_pinch_necks_and_is_disclosed(td):
 def t_control_full_width(td):
     r = _route(td, 'open', 0.7, accept=True)
     s = _summary(r)
-    fb = s['single_ended_fallback']
-    assert sorted(fb['routed']) == sorted(MEMBERS), fb
+    # (both lines fit at the layer width: the pair step lays them side by side itself, and the fallback's go)
+    assert s['routed_diff_pairs'] == ['DA'] and 'as two lines side by side' in r.stdout, s
     rows = _member_rows(s)
     assert not rows, rows
     assert SITE not in r.stdout
