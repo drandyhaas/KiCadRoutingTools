@@ -4012,9 +4012,12 @@ Under `--board-rules` no rule is relaxed, and the last line is to read
 it, those are on the board you gave it, most often between a part's own pads and holes.)
 What is wrong with the route and KiCad would not say, a short where the board asks for no
 clearance at all, has a line of its own: `wrong beside that, though KiCad would not say so`.
+Another, `KiCad may count other bridges of the mask`, stands where copper of the route lies in an
+opening of the mask that bared two nets as the board came: KiCad names some of the things in an
+opening, by its own order, and may lay the board's own fault to the route.
 The nets left open are named with the rules that held them: `AUTOROUTE: left open, no way
 found within the board's rules (clearance 0.2 mm of net class Default, via 0.5 mm): /CLK_N`.
-In the summary: `closing` (`{by, errors, worst, came_with, unsaid, unread, refused, lowered}`) and `held_open`
+In the summary: `closing` (`{by, errors, worst, came_with, shared, unsaid, unread, refused, lowered}`) and `held_open`
 (`{net: [{rule, kind, min}]}`). A row of `lowered` is `{rule, net_class, from, to}`, `to` the project's floor, and has
 `laid`, the least there is of it on the board, where that is more.
 

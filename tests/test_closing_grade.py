@@ -137,10 +137,22 @@ def of_its_own(d):
     g = closing_grade(out, inp)
     check('a short that KiCad would not name, where no clearance is asked for, has a line of its own', 'shorting_items' not in g['errors'] and g['unsaid'].get('shorting_items')
           and any(line.startswith('wrong beside that') and 'shorting items' in line for line in said(g)), (g['errors'], g['unsaid'], said(g)))
+    # (an opening of the mask over two pads of the board as it came, and a track of a third net in it: whose fault KiCad finds there goes by its own order)
+    c = next(n.name for n in parse_kicad_pcb(inp).nets.values() if n.name and n.name not in (a.net_name, b.net_name))
+    (x0, x1), (y0, y1) = sorted((a.global_x, b.global_x)), sorted((a.global_y, b.global_y))
+    bared = (f'(gr_rect (start {x0 - 1} {y0 - 1}) (end {x1 + 1} {y1 + 1}) (stroke (width 0) (type solid)) (fill yes) (layer "F.Mask") (uuid "00000000-0000-4000-8000-000000000001"))\n',
+             f'(segment (start {x0 - 0.9} {y0 - 0.5}) (end {x0 - 0.9} {y0 - 0.2}) (width 0.1) (layer "F.Cu") (net "{c}") (uuid "00000000-0000-4000-8000-000000000002"))\n')
+    for path, more in ((inp, bared[0]), (out, ''.join(bared))):
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(f'{text[:-1]}{more})\n')
+    for path, many in ((inp, 0), (out, 1)):
+        g = closing_grade(path, inp)
+        check(f'{many} opening(s) with a fault of the board and one of the route: ' + ('KiCad may count otherwise, and the line says so' if many else 'nothing said of it'),
+              g['shared'] == many and any('KiCad may count other bridges' in line for line in said(g)) == bool(many), (g['shared'], said(g)))
 
 
 def no_kicad(d):
-    print('3. no KiCad is asked')
+    print("3. KiCad's check is not asked")
     # (one constraint KiCad does not know, and it enforces none of the file's rules: the clearance of 6 mm is not asked for)
     import kicad_oracle
     from closing_grade import closing_grade, said

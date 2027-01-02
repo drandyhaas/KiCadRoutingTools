@@ -125,7 +125,8 @@ def _of_the_route(rows, came):
 
 def closing_grade(board, given):
     """{'by': who says so, 'errors': {kind: how many}, 'worst': {kind: [the rule in mm, the value found farthest from it]}, 'came_with': how
-    many errors are GIVEN's own, 'unsaid': {kind: how many} of the route's faults that KiCad does not name, 'unread': [the rules of GIVEN's rules
+    many errors are GIVEN's own, 'shared': how many of the openings of the mask with an error of GIVEN's own have one of the route's too,
+    'unsaid': {kind: how many} of the route's faults that KiCad does not name, 'unread': [the rules of GIVEN's rules
     file that the check does not know], 'refused': [why KiCad loads none of that file's], 'lowered': [..]} for BOARD, routed from GIVEN, under the rules GIVEN came with. `by` None: nobody could say"""
     try:
         from board_check import board_check
@@ -138,7 +139,9 @@ def closing_grade(board, given):
         m = re.search(r'([\d.]+) mm; actual (-?[\d.]+) mm', v['description'])
         if m and (v['type'] not in worst or abs(float(m.group(2)) - float(m.group(1))) > abs(worst[v['type']][1] - worst[v['type']][0])):
             worst[v['type']] = [float(m.group(1)), float(m.group(2))]
+    openings = [{v['items'][0]['uuid'] for v in its if v['type'] == 'solder_mask_bridge'} - {''} for its in (rows, _of_the_route(errors, rows))]
     return {'by': 'our own check', 'errors': dict(collections.Counter(v['type'] for v in rows)), 'worst': worst, 'came_with': len(errors) - len(rows),
+            'shared': len(openings[0] & openings[1]),
             'unsaid': dict(collections.Counter(v['type'] for v in _of_the_route(now['ours'], was['ours']))), 'unread': now['unread_rules'],
             'refused': now['refused_rules'], 'lowered': lowered(given, board)}
 
@@ -161,6 +164,9 @@ def said(g, held_to="routed finer than the board's rules ask"):
             f"finds {many} of the route's making{own}: {kinds}")
     out.append(f"by the rules the board came with {g['by']} {what}" + (f"; it does not know the rule(s) {', '.join(g['unread'])}" if g.get('unread') else '')
                + (f"; {g['refused'][0]}" if g.get('refused') else ''))
+    if g.get('shared'):
+        out.append(f"KiCad may count other bridges of the mask: {g['shared']} opening(s) bared two nets as the board came and have copper of the route in them too, and which"
+                   ' of the things in an opening it names goes by its own order')
     if g.get('unsaid'):
         out.append('wrong beside that, though KiCad would not say so: ' + ', '.join(f"{k.replace('_', ' ')} {c}" for k, c in sorted(g['unsaid'].items())))
     return out
