@@ -5,6 +5,7 @@
 //! gives it, every point once and in its order.
 
 use crate::lane_ways::Marks;
+use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -338,10 +339,68 @@ impl SideCounts {
     }
 }
 
+/// one_search.Search.maps: [point] `price` x `unit` where somebody stands (`many`), nothing where nobody does
+#[pyfunction]
+pub fn stood_on<'py>(py: Python<'py>, many: PyReadonlyArray1<i32>, price: PyReadonlyArray1<f64>, unit: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (many, price) = (many.as_slice()?, price.as_slice()?);
+    if many.len() != price.len() {
+        return Err(PyValueError::new_err("stood_on: a price for each point"));
+    }
+    Ok(many.iter().zip(price).map(|(n, p)| if *n > 0 { p * unit } else { 0.0 }).collect::<Vec<f64>>().into_pyarray(py))
+}
+
+/// one_matched.Drawn.low: what every way from the places of `a` to those of `b` owes by its length, in vias. A way: its `run` between them by `unit`, then by `fast`, `more` one after the other, and `a`, `b` by what
+/// a mm costs there (`by`); how far it reaches: that and its run by one of its `tracks`. What is owed: between the lengths `at` from `owed` to the next, past the last by `slope`, and `price` for each mm that it reaches
+/// short of `most`. The sums in the order numpy made them in
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn owed_by_length<'py>(py: Python<'py>, run: PyReadonlyArray2<f64>, unit: f64, fast: f64, more: [f64; 3], a: PyReadonlyArray1<f64>, b: PyReadonlyArray1<f64>, by: (f64, f64), tracks: f64, at: PyReadonlyArray1<f64>,
+                           owed: PyReadonlyArray1<f64>, slope: f64, price: f64, most: f64) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let (run, a, b, at, owed) = (run.as_array(), a.as_array(), b.as_array(), at.as_slice()?, owed.as_slice()?);
+    if run.nrows() != a.len() || run.ncols() != b.len() || at.len() != owed.len() || at.is_empty() {
+        return Err(PyValueError::new_err("owed_by_length: the tables do not fit"));
+    }
+    let last = at.len() - 1;
+    let slopes: Vec<f64> = (0..last).map(|j| (owed[j + 1] - owed[j]) / (at[j + 1] - at[j])).collect();
+    let (b, mut j) = (b.iter().map(|b| by.1 * b).collect::<Vec<f64>>(), 0usize);
+    let mut out = Vec::with_capacity(run.len());
+    for (row, a) in run.rows().into_iter().zip(a) {
+        let a = by.0 * a;
+        for (r, b) in row.iter().zip(&b) {
+            let mid = r / unit * fast;
+            let mm = mid + more[0] + more[1] + more[2] + (a + b);
+            let between = if mm > at[last] {
+                owed[last]
+            } else if mm < at[0] {
+                owed[0]
+            } else {
+                while j < last && mm >= at[j + 1] {
+                    j += 1;
+                }
+                while mm < at[j] {
+                    j -= 1;
+                }
+                // (numpy's own compiler makes one operation of the two on this processor: the last digit is its)
+                if j == last || at[j] == mm {
+                    owed[j]
+                } else if cfg!(target_arch = "aarch64") {
+                    slopes[j].mul_add(mm - at[j], owed[j])
+                } else {
+                    slopes[j] * (mm - at[j]) + owed[j]
+                }
+            };
+            out.push(between + (mm - at[last]).max(0.0) * slope + price * (most - (mm + mid / tracks)).max(0.0));
+        }
+    }
+    Ok(Array2::from_shape_vec((run.nrows(), run.ncols()), out).map_err(|e| PyValueError::new_err(format!("{e}")))?.into_pyarray(py))
+}
+
 /// this file's part of the module
 pub fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Footing>()?;
     m.add_class::<SideCounts>()?;
     m.add_function(wrap_pyfunction!(cast, m)?)?;
+    m.add_function(wrap_pyfunction!(stood_on, m)?)?;
+    m.add_function(wrap_pyfunction!(owed_by_length, m)?)?;
     Ok(())
 }

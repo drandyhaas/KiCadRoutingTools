@@ -6200,8 +6200,12 @@ def supply_cuts(routed, board, log=print, work=None):
                 # capacitors a millimetre past the piece read cut, and the chain joined every one)
                 if not near:
                     if fixed is None:
-                        fixed = _fixed_nets(pcb, path, ())
-                    near = _pour_reach(pcb, p, fixed, (r.track, r.via_size, r.clearance), mpolys)
+                        import way_out
+                        from kicad_parser import is_immutable_copper
+                        fixed, sizes = _fixed_nets(pcb, path, ()), (r.track, r.via_size, r.clearance)
+                        room = way_out.Room(_CageCrop(pcb, lambda o: o.net_id in fixed or is_immutable_copper(o) or _peer(o)), sizes, CAGE_STEP, CAGE_VIEW, square=True)         # noqa: B023
+                    # (looked for point by point first, as the cage question's: way_out)
+                    near = room.into(p, mpolys, *_fill_view(p, mpolys)) or _pour_reach(pcb, p, fixed, sizes, mpolys)
                 if near:
                     got.add(f'{p.component_ref}.{p.pad_number}')
                 elif where is not None:
@@ -6339,6 +6343,13 @@ def _cut_box(pad, clusters, il, main, r):
     return [round(x0 - g, 3), round(y0 - g, 3), round(x1 + g, 3), round(y1 + g, 3)]
 
 
+def _fill_view(pad, polys):
+    """(the box _pour_reach reads for `pad` and the fill `polys` [(layer, polygon)], its raster's cell)"""
+    its = [(pad.global_x, pad.global_y)] + [q for _L, P in polys for q in P]
+    view = (min(q[0] for q in its) - CAGE_VIEW, min(q[1] for q in its) - CAGE_VIEW, max(q[0] for q in its) + CAGE_VIEW, max(q[1] for q in its) + CAGE_VIEW)
+    return view, max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
+
+
 def _pour_reach(pcb, pad, fixed, rung, polys, way=False):
     """whether a track of `rung` (track, via, clearance) gets from `pad` into any of the fill `polys` [(layer,
     polygon)] -- _far_field's raster (each layer's room labelled, the layers joined where a via of `rung` fits on the
@@ -6356,11 +6367,7 @@ def _pour_reach(pcb, pad, fixed, rung, polys, way=False):
         sys.path.insert(0, os.path.join(HERE, '..', 'py_placer'))
     from placement.reachability import field_items, slack_field
     track, via, clearance = rung
-    g = CAGE_VIEW
-    xs = [pad.global_x] + [q[0] for _L, P in polys for q in P]
-    ys = [pad.global_y] + [q[1] for _L, P in polys for q in P]
-    view = (min(xs) - g, min(ys) - g, max(xs) + g, max(ys) + g)
-    step = max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
+    view, step = _fill_view(pad, polys)
     walls = _walls(pcb, fixed, pad.net_id, is_immutable_copper)
     layers = list(pcb.board_info.copper_layers)
     # (A WAY THE ROUTE STEP'S GRID TAKES: a cell's room a track and two cells more, a via's site a cell more -- a gap

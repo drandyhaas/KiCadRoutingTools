@@ -198,9 +198,9 @@ class Buses:
     def before(self, k, L, lines):
         """the pairs before which the track `lines` [(a, b)] of pad k on layer L passes, where they come out (comes_out): of the pair it hangs on by one leg, the other's"""
         a, out = self.others.get(k), set()
-        for j in self.lanes:
+        for j in self.pairs:
             mine = isinstance(a, Hang) and a.lane == j
-            if self.lanes[j].legs == 2 and (mine or self.net(k) not in self.nets(j)) and any(
+            if (mine or self.net(k) not in self.nets(j)) and any(
                     on == L and not (mine and leg == a.leg) and seg_near(*u, p, q, self.bar) for leg, on, p, q in self.comes_out(j, self.way.get(j)) for u in lines):
                 out.add(j)
         return out
@@ -228,13 +228,8 @@ class Buses:
 
     def posts(self, k, ways):
         """the parties of other nets of whose vias on no lattice one stands nearer the lines `ways` [[n, 2]] of lane k than a lane may pass"""
-        its = [(o, *q) for o, vs in self.off_vias.items() if self.net(o) not in self.nets(k) for q in vs]
-        ways = [w for w in ways if w is not None and len(w) > 1] if its else []
-        if not ways:
-            return set()
-        at = np.array([q[1] for q in its], float)
-        near = np.min([to_line(at, w) for w in ways], 0)
-        return {q[0] for q, d in zip(its, near) if d < q[2] - 1e-6}
+        ways = [points(w) for w in ways if w is not None and len(w) > 1] if self.off_vias else []
+        return {self.said[n] for n in self.book().posts(ways, self.nets(k))} if ways else set()
 
     def ways_past(self, k, vias):
         """the lanes of other nets one of whose ways between the parts passes nearer `vias` [((x, y), how near it may)] of party k than it may"""

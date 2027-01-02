@@ -19,9 +19,9 @@ SNAP = 0.036            # (mm: how far the route step's finest grid has a point 
 class Room:
     """what stands on board copper `a` (route_bus._CageCrop of all of it) for a track and a via of `rung`; `cell` a near view's raster, `view` how far that goes round a pad. With `config`, the route
     step's settings (route_bus._grid_config), a way has to be one on its map too: past `areas` that no copper enters and the board's `edge` (the rings that hold the board, those cut out of it,
-    lines drawn inside it). Without, for the rasters alone, which read neither"""
+    lines drawn inside it). Without, for the rasters alone, which read neither; `square`: for one that reads every pad as the rectangle round it (placement.reachability's slack field)"""
 
-    def __init__(self, a, rung, cell, view, config=None, areas=(), edge=((), (), ())):
+    def __init__(self, a, rung, cell, view, config=None, areas=(), edge=((), (), ()), square=False):
         self.a, self.rung, self.cell, self.view, self.grid, self.g = a, rung, cell, view, config is not None, 0.1 if config is None else config.grid_step
         (track, via, clr), asks, most = rung, np.zeros(len(a.pad_of)), 0.0
         if config is not None:
@@ -42,9 +42,13 @@ class Room:
                     of = max(of, self.hole_off + (p.drill - min(p.size_x, p.size_y)) / 2)
                 return max(0.0, of - clr)
             asks = np.array([beyond(p) for p in a.pad_of], float)
+        pads = a.pads
+        if square:
+            pads = a.pads.copy()
+            pads[:, 8] = 0.0
         on, cuts, lines = edge
         rim = [(*p, *q) for ring in (*on, *cuts, *lines) for p, q in zip(ring, ring[1:] + ring[:1])]
-        self.its = compiled.WayOut(len(a.layers), a.segs, a.seg_layer, a.seg_net, a.vias, a.via_net, np.array([v.drill or 0.0 for v in a.pcb.vias], float), a.holes, a.pads, a.pad_mask, a.pad_net, a.pad_polys,
+        self.its = compiled.WayOut(len(a.layers), a.segs, a.seg_layer, a.seg_net, a.vias, a.via_net, np.array([v.drill or 0.0 for v in a.pcb.vias], float), a.holes, pads, a.pad_mask, a.pad_net, [] if square else a.pad_polys,
                                    asks, np.array([p.drill or 0.0 for p in a.pad_of], float), [*a.keepouts, *areas], rim, list(on), list(cuts), max(track, via) / 2 + max(clr, most) + 1.0)
         self.row = {id(p): n for n, p in enumerate(a.pad_of)}
 
@@ -69,6 +73,13 @@ class Room:
         t, v = clr + track / 2 + self.cell + half, clr + via / 2 + self.cell + half
         home = [next((n for n, L in enumerate(self.a.layers) if L in p.layers), 0) for p in pads]
         return self.its.out(self.a.seg_keep, via_wall, int(pads[0].net_id), [self.row[id(p)] for p in pads], home, self.view, [t] * 5 + [t + 2 * self.cell], [v] * 5 + [v + 2 * self.cell], half, 0.1, POINTS)
+
+    def into(self, pad, areas, box, step):
+        """whether a way leads from `pad` into the fill `areas` [(layer, outline)] in the box `box` of cells `step` across, a track and a via with a cell to spare"""
+        half, (track, via, clr) = step * 0.5 ** 0.5 + 1e-6, self.rung
+        t, v, at = clr + track / 2 + step + half, clr + via / 2 + step + half, {L: n for n, L in enumerate(self.a.layers)}
+        return id(pad) in self.row and self.its.into(self.a.seg_keep, self.a.via_keep, int(pad.net_id), self.row[id(pad)], [(at[L], [(float(q[0]), float(q[1])) for q in ring]) for L, ring in areas if L in at],
+                                                     2 * step, [box[0] + step, box[1] + step, box[2] - step, box[3] - step], [t] * 6, [v] * 6, [v + SNAP] * 6, half, 0.1, POINTS)
 
     def reach(self, pads, to, box, step, margin, via_wall):
         """[each of `pads`, of one net: 0, or 1 where a way leads from it to one of the pads `to` in the box `box` of cells `step` across, 3 where that one leaves the view round the pad too, as `leave`]"""

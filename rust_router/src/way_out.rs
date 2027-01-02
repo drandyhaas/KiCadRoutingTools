@@ -9,8 +9,9 @@
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
 type P2 = (f64, f64);
 
@@ -149,6 +150,33 @@ struct Ask<'a> {
     view: [f64; 4],
 }
 
+/// where a way may end: the windows of pads [(x, y, half its side, layers)]; anywhere past a box; so deep in an area [(layer, outline)], with points along it to go by
+enum Goal<'a> {
+    Pads(&'a [(f64, f64, f64, u64)]),
+    Past([f64; 4]),
+    In(&'a [(usize, Vec<P2>, Vec<P2>)], f64),
+}
+
+impl Goal<'_> {
+    fn there(&self, l: usize, x: f64, y: f64) -> bool {
+        match self {
+            Goal::Pads(to) => to.iter().any(|w| w.3 >> l & 1 == 1 && (x - w.0).abs() <= w.2 && (y - w.1).abs() <= w.2),
+            Goal::Past(b) => x <= b[0] || y <= b[1] || x >= b[2] || y >= b[3],
+            Goal::In(its, deep) => its.iter().any(|(layer, ring, _)| *layer == l && inside(x, y, ring) && off_ring(x, y, ring) >= *deep),
+        }
+    }
+
+    /// how far that is at the most, as the crow flies
+    fn far(&self, x: f64, y: f64) -> f64 {
+        let to = |d: f64, p: &P2| d.min((x - p.0).hypot(y - p.1));
+        match self {
+            Goal::Pads(to) => to.iter().fold(f64::INFINITY, |d, w| d.min((x - w.0).hypot(y - w.1))),
+            Goal::Past(b) => (x - b[0]).min(y - b[1]).min(b[2] - x).min(b[3] - y).max(0.0),
+            Goal::In(its, _) => its.iter().flat_map(|(_, _, by)| by).fold(f64::INFINITY, to),
+        }
+    }
+}
+
 const FREE: u8 = 1;
 const OWN: u8 = 2;
 const ALONG: f64 = 0.0125; // (mm between the places asked of a step that leaves its own copper)
@@ -271,22 +299,13 @@ impl WayOut {
         out
     }
 
-    /// whether a way leads from the middle of pad `from` on `layers`, or from the copper that hangs on it there, to one of the windows `to` [(x, y, half its side, layers)] or the points `ends` -- or, `out`, past that box
-    #[allow(clippy::too_many_arguments)]
-    fn leads(&self, q: &Ask, from: usize, layers: u64, to: &[(f64, f64, f64, u64)], ends: Option<&HashMap<(u8, i32, i32), ()>>, out: Option<[f64; 4]>, most: usize) -> bool {
+    /// whether a way leads from the middle of pad `from` on `layers`, or with `ends` from the copper that hangs on it there, to `goal` or one of the points `ends`
+    fn leads(&self, q: &Ask, from: usize, layers: u64, goal: &Goal, ends: Option<&HashMap<(u8, i32, i32), ()>>, most: usize) -> bool {
         let g = q.s.g;
         let Shape::Pad(cx, cy, ..) = self.things[self.pads[from].0].shape else { return false };
-        let there = |l: usize, x: f64, y: f64| match out {
-            Some(b) => x <= b[0] || y <= b[1] || x >= b[2] || y >= b[3],
-            None => to.iter().any(|w| w.3 >> l & 1 == 1 && (x - w.0).abs() <= w.2 && (y - w.1).abs() <= w.2),
-        };
-        let far = |x: f64, y: f64| match out {
-            Some(b) => (x - b[0]).min(y - b[1]).min(b[2] - x).min(b[3] - y).max(0.0),
-            None => to.iter().fold(f64::INFINITY, |d, w| d.min((x - w.0).hypot(y - w.1))),
-        };
-        let mut seen: HashMap<(u8, i32, i32), u8> = HashMap::new();
+        let mut seen: HashMap<(u8, i32, i32), u8> = HashMap::default();
         let mut open: BinaryHeap<(Reverse<u64>, u8, i32, i32, u32)> = BinaryHeap::new();
-        let rank = |x: f64, y: f64, gone: u32| Reverse(((far(x, y) + 0.3 * g * gone as f64) * 1e6) as u64);
+        let rank = |x: f64, y: f64, gone: u32| Reverse(((goal.far(x, y) + 0.3 * g * gone as f64) * 1e6) as u64);
         for l in (0..self.nl).filter(|l| layers >> l & 1 == 1) {
             if !self.own(q, l, cx, cy, q.s.deep) {
                 return false;
@@ -308,11 +327,11 @@ impl WayOut {
                 open.push((rank(x, y, 0), l, i, j, 0));
             }
         }
-        let middles: Vec<(i32, i32)> = to.iter().map(|w| ((w.0 / g).round_ties_even() as i32, (w.1 / g).round_ties_even() as i32)).collect();
+        let middles: Vec<(i32, i32)> = if let Goal::Pads(to) = goal { to.iter().map(|w| ((w.0 / g).round_ties_even() as i32, (w.1 / g).round_ties_even() as i32)).collect() } else { Vec::new() };
         let mut asked = 0;
         while let Some((_, l, i, j, gone)) = open.pop() {
             let (lu, x, y, is) = (l as usize, i as f64 * g, j as f64 * g, seen[&(l, i, j)]);
-            if there(lu, x, y) || end(&(l, i, j)) {
+            if goal.there(lu, x, y) || end(&(l, i, j)) {
                 return true;
             }
             asked += 1;
@@ -362,7 +381,7 @@ impl WayOut {
         let all = if nl >= 63 { u64::MAX >> 1 } else { (1u64 << nl) - 1 };
         let line = |x0: f64, y0: f64, x1: f64, y1: f64, r: f64| Shape::Line(x0, y0, x1 - x0, y1 - y0, (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0), r);
         let (mut things, mut on): (Vec<Thing>, Vec<u64>) = (Vec::new(), Vec::new());
-        let mut runs: HashMap<i64, Vec<usize>> = HashMap::new();
+        let mut runs: HashMap<i64, Vec<usize>> = HashMap::default();
         let (s, layer, net) = (segs.as_array(), seg_layer.as_array(), seg_net.as_array());
         for i in 0..s.nrows() {
             if layer[i] >= 0 && (layer[i] as usize) < nl {
@@ -383,7 +402,7 @@ impl WayOut {
         }
         let (p, mask, net, more) = (pads.as_array(), pad_mask.as_array(), pad_net.as_array(), pad_asks.as_array());
         let drills = pad_drill.as_array();
-        let mut outlines: HashMap<usize, Vec<Vec<P2>>> = HashMap::new();
+        let mut outlines: HashMap<usize, Vec<Vec<P2>>> = HashMap::default();
         for (i, ring) in pad_polys {
             if ring.len() >= 3 {
                 outlines.entry(i).or_default().push(ring);
@@ -478,9 +497,9 @@ impl WayOut {
                     if !self.on_board(x, y) || windows.is_empty() {
                         return 0;
                     }
-                    if !self.leads(&q, b, self.pads[b].1, &windows, None, None, most) {
+                    if !self.leads(&q, b, self.pads[b].1, &Goal::Pads(&windows), None, most) {
                         let ends = ends.get_or_insert_with(|| self.hangs_on(&q, &to, u64::MAX).into_iter().map(|p| (p, ())).collect::<HashMap<_, _>>());
-                        if !self.runs.contains_key(&net) || !self.leads(&q, b, self.pads[b].1, &windows, Some(ends), None, 2 * most) {
+                        if !self.runs.contains_key(&net) || !self.leads(&q, b, self.pads[b].1, &Goal::Pads(&windows), Some(ends), 2 * most) {
                             return 0;
                         }
                     }
@@ -513,10 +532,31 @@ impl WayOut {
                     let Shape::Pad(x, y, ..) = self.things[self.pads[b].0].shape else { return false };
                     let past = near + 1.0;
                     let q = Ask { net, wall: [sw, vw], s: Sizes { track, via, deep, g, bare: false, hole: 0.0, stands: via }, view: [x - past, y - past, x + past, y + past] };
-                    let out = Some([x - near, y - near, x + near, y + near]);
-                    self.on_board(x, y) && (self.leads(&q, b, 1 << l, &[], None, out, most) || self.runs.contains_key(&net) && self.leads(&q, b, 1 << l, &[], Some(&HashMap::new()), out, most))
+                    let out = Goal::Past([x - near, y - near, x + near, y + near]);
+                    self.on_board(x, y) && (self.leads(&q, b, 1 << l, &out, None, most) || self.runs.contains_key(&net) && self.leads(&q, b, 1 << l, &out, Some(&HashMap::default()), most))
                 })
                 .collect())
+        })
+    }
+
+    /// ...and whether a way leads from pad `ball` into one of `areas` [(layer, outline)], `within` from its edge, in the box `view`
+    #[allow(clippy::too_many_arguments)]
+    fn into(&self, py: Python, seg_wall: PyReadonlyArray1<bool>, via_wall: PyReadonlyArray1<bool>, net: i64, ball: usize, areas: Vec<(usize, Vec<P2>)>, within: f64, view: [f64; 4],
+            track: [f64; KINDS], via: [f64; KINDS], stands: [f64; KINDS], deep: f64, g: f64, most: usize) -> PyResult<bool> {
+        let (sw, vw) = (seg_wall.as_slice()?, via_wall.as_slice()?);
+        self.fits(&[ball], &[], &track, &via, g)?;
+        py.detach(|| {
+            let q = Ask { net, wall: [sw, vw], s: Sizes { track, via, deep, g, bare: false, hole: 0.0, stands }, view };
+            let areas: Vec<(usize, Vec<P2>, Vec<P2>)> = areas
+                .into_iter()
+                .filter(|(l, ring)| *l < self.nl && ring.len() >= 3)
+                .map(|(l, ring)| {
+                    let by = ring.iter().step_by(ring.len().div_ceil(200)).copied().collect();
+                    (l, ring, by)
+                })
+                .collect();
+            let (goal, none) = (Goal::In(&areas, within), HashMap::default());
+            Ok(!areas.is_empty() && [None, Some(&none)].into_iter().any(|ends| self.leads(&q, ball, self.pads[ball].1, &goal, ends, most)))
         })
     }
 }

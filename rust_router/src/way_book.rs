@@ -141,6 +141,22 @@ impl WayBook {
         self.its.iter().enumerate().filter_map(one).collect()
     }
 
+    /// Buses.posts: those of other nets than `nets` of whose vias on no lattice one stands nearer one of `lines` [[n, 2]] than it lets a lane come
+    fn posts(&self, lines: Vec<PyReadonlyArray2<f64>>, nets: Vec<i64>) -> PyResult<Vec<usize>> {
+        let lines = lines.iter().map(along).collect::<PyResult<Vec<_>>>()?;
+        let off = |at: &P2, l: &Seg| {
+            let (dx, dy) = (l[2] - l[0], l[3] - l[1]);
+            let t = (((at[0] - l[0]) * dx + (at[1] - l[1]) * dy) / (dx * dx + dy * dy).max(1e-18)).max(0.0).min(1.0);
+            let (x, y) = (at[0] - l[0] - t * dx, at[1] - l[1] - t * dy);
+            (x * x + y * y).sqrt()
+        };
+        let one = |(n, p): (usize, &Party)| {
+            let hit = !p.nets.first().is_some_and(|q| nets.contains(q)) && p.vias.iter().any(|(at, r)| lines.iter().flatten().any(|l| off(at, l) < r - 1e-6));
+            hit.then_some(n)
+        };
+        Ok(self.its.iter().enumerate().filter_map(one).collect())
+    }
+
     /// Buses.tracks_over: the pads of other nets than `nets` whose track on layer `layer` lies across the line through `pts`
     fn tracks_over(&self, layer: usize, pts: PyReadonlyArray2<f64>, nets: Vec<i64>) -> PyResult<Vec<usize>> {
         let line = along(&pts)?;

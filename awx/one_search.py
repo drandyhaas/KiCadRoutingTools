@@ -102,7 +102,8 @@ class Side:
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
         self.counts = compiled.SideCounts(ni, nj, self.na, (self.Ct, self.Pt), (self.Cv, self.Pv), (self.Ce, self.Pe), (self.Cw, self.Pw))         # (who lays on and takes off: ends_tables.rs)
         self._in, self._taken = np.zeros(self.na * self.n, bool), {}
-        self._foot, self._bare, self._vias_off = None, None, {}             # (footing; bare; {bars: [row] how far a via on no lattice keeps a track of this side off}, cast)
+        # (footing; bare; {bars: [row] how far a via on no lattice keeps a track of this side off}, cast; {a lane's number: the other lanes' pins}, Search.maps)
+        self._foot, self._bare, self._vias_off, self._others = None, None, {}, {}
         self._xy = None             # (points)
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
@@ -1086,7 +1087,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.tell = lambda doing=None, left=None, of=None: None     # (how far it is, to whoever follows the step: bus_events.search_progress)
         self.hard = self.eps = via                      # (each time a party is put off, and each fight over a place, is worth ONE VIA more)
         self.lanes = {k.key: k for k in lanes}
-        self.nth = {k: n for n, k in enumerate(self.lanes)}
+        self.nth, self.pairs = {k: n for n, k in enumerate(self.lanes)}, [k for k, L in self.lanes.items() if L.legs == 2]
         self.others = {a.key: a for s in sides for a in s.agents}
         self.others.update((a.key, a) for a in pads)
         self.gap_of = gap_of
@@ -1156,7 +1157,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                     Cv[sv] -= 1
                     Pw[ev] -= p
                     Pw[h] += p
-            T = np.where(Ct > 0, s.Ht[:m] * s.unit, 0.0)
+            T = compiled.stood_on(Ct, s.Ht[:m], s.unit)
             V = np.where(Cv > 0, Pw + s.Hv, 0.0)
             E = Pe.reshape(4, s.nl, s.n), P0
         else:
@@ -1173,8 +1174,9 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
                 # (...but on the edge: from there on the two lanes of a line are two nets' to every stage after this, and leave the part as two do)
                 T[st[(st < m) & s.on_edge[st % s.n]]] += SHUT
         T = T.reshape(s.nl, s.n)
-        shut = (s.whose != 0) & (s.whose != me)
-        T[0][shut] += SHUT
+        if me not in s._others:
+            s._others[me] = np.flatnonzero((s.whose != 0) & (s.whose != me))
+        T[0][s._others[me]] += SHUT
         return T, V, E
 
     def via_cost(self, s):
@@ -1501,7 +1503,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.way[k] = w
         self.changed(k)
         if k in self.fellows_of:
-            self.length_of[k] = self.long(k, w)
+            self.lasts(k, self.long(k, w))
         if k in self.byte_of:
             self.on_of[k] = frozenset(w[5]['on'])
         self.cu[k] = (cu, self.p[k])

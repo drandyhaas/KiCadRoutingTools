@@ -271,7 +271,7 @@ check('5. whom the ways of a pad cross, asked of one party for all of them: as o
 
 # (a pad on one leg of a pair: the other leg is no way across either)
 lane, was = Q.lanes['a'], Q.second
-Q.lanes['a'], Q.untold['a'] = types.SimpleNamespace(legs=2, net=1, leg=types.SimpleNamespace(net=2, key='a2'), key='a'), True
+Q.lanes['a'], Q.untold['a'], Q.pairs = types.SimpleNamespace(legs=2, net=1, leg=types.SimpleNamespace(net=2, key='a2'), key='a'), True, ['a']
 Q.second = lambda k, w: [pts + (0.0, 0.3)]
 got = {}
 for leg, net in ((0, 1), (1, 2)):
@@ -306,7 +306,7 @@ check('5. ...nor before the tips where the pair comes out, on its layer: a pad o
 check('5. ...and its via stands clear of there, on whatever layer', all(got == (what != 'past where they turn', False) for (net, *kind), got in tips.items() if len(kind) == 2 for what in kind[1:]), tips)
 check('5. ...the same on either leg of a pair, and where it comes out', all(None not in t.values() and t['remembered'] for t in its_2) and all(t['a'] for t in its_2[:2]), its_2)
 Q.way['a'], Q.untold['a'] = w, True
-Q.lanes['a'], Q.second = lane, was
+Q.lanes['a'], Q.second, Q.pairs = lane, was, []
 check('5. ...a pad that hangs on one leg of a pair comes to it from its own side, not across the pair\'s other leg', got == {(0, 'from its own side'): set(), (0, 'across the other'): {'a'},
       (1, 'from its own side'): set(), (1, 'across the other'): {'a'}}, got)
 
@@ -325,14 +325,17 @@ for what, net, at, want in (('nearer it than a lane may pass', 9, mid + 0.34 * n
             end = [tuple(at)], tuple(at)
             Q.others[k] = OS.Agent(k, net, A, [], goal=OS.Goal('B', np.zeros(len(U)), None, Q.gap_of['a'], None, end, 1.0, ON))
         Q.p[k], Q.off_vias[k] = 3.0, Q.alone_at(k, w2)
+        stand(Q, k, [net], vias=Q.off_vias[k])
         got = Q.off_vias[k][0][1], Q.in_way('a', w), Q.beside((), (), 'a', (), (L, pts)), 'a' in Q.in_way(k, w2)
         del Q.off_vias[k], Q.others[k]
+        gone(Q, k)
         check(f'6. a via on no lattice, {kind}, {what} on another layer: ' + ('each is in the other\'s way, at its count' if want else 'neither is'),
               got == (0.35, {k} if want else set(), 3.0 if want else 0, want), got)
 # (a pair's second leg passes too near where the first does not)
 k = 'V'
 Q.others[k] = OS.Agent(k, 9, A, [], goal=OS.Goal('B', np.zeros(len(U)), None, Q.gap_of['a'], None, ([tuple(mid + 0.7 * n_)] * 2, tuple(mid + 0.7 * n_)), 1.0, ON))
 Q.p[k], Q.off_vias[k] = 3.0, [(tuple(mid + 0.7 * n_), 0.35)]
+stand(Q, k, [9], vias=Q.off_vias[k])
 got = Q.beside((), (), 'a', (), (L, pts, (None, True), None)), Q.beside((), (), 'a', (), (L, pts, (None, True), pts + 0.4 * n_))
 check('6. ...or of a pair\'s second leg alone', got == (0, 3.0), got)
 Q.set_('a', w)

@@ -20,6 +20,8 @@ import math
 
 import numpy as np
 
+import compiled
+
 
 def mm_of(pts):
     """mm along `pts` [(x, y)]"""
@@ -98,7 +100,7 @@ class Matched:
     def set_matched(self, groups=(), pace=None, step_mm=1.0):
         """`groups` [[lane]], a pair by its first leg; `step_mm`: what a mm of a lane's own way costs, in vias"""
         self.fellows_of = {k: [j for j in g if j != k] for g in groups for k in g}
-        self.pace, self.step_mm, self.length_of, self._inside = pace, step_mm, {}, {}
+        self.pace, self.step_mm, self.length_of, self._inside, self._owing = pace, step_mm, {}, {}, {}
 
     def least_inside(self, k):
         """[each end's edge points]: mm that lane k's way inside that part is at the least"""
@@ -120,8 +122,20 @@ class Matched:
         """WHAT LANE k IS HELD AGAINST: [(length, reach, tracks)] of the others of its group, as they stand or stood last"""
         return [(*self.length_of[j], self.lanes[j].legs) for j in self.fellows_of.get(k, ()) if j in self.length_of]
 
+    def lasts(self, k, long):
+        """lane k's length and reach are `long` from here on: what each of its group owes is another then"""
+        if self.length_of.get(k) != long:
+            self.length_of[k] = long
+            for j in self.fellows_of[k]:
+                self._owing.pop(j, None)
+
     def owing(self, k):
-        """(its length, its reach) -> the vias lane k owes for them (WHO PAYS), the others of its group as they are; None: nothing, whatever they are"""
+        """WHAT LANE k OWES FOR ITS LENGTH (WHO PAYS), the others of its group as they are (Owing); None: nothing, whatever it is"""
+        if k not in self._owing:
+            self._owing[k] = self.owing_now(k)
+        return self._owing[k]
+
+    def owing_now(self, k):
         its = self.others_of(k)
         if not its:
             return None
@@ -132,12 +146,12 @@ class Matched:
         price = self.VIA * self.step_mm * self.lanes[k].legs
         slope = price * short / (beyond + self.lanes[k].legs)
         by, most = np.concatenate([[0.0], np.cumsum(slope[:-1] * np.diff(at))]), long.max()
-        return lambda mm, r: np.interp(mm, at, by) + np.maximum(np.asarray(mm) - at[-1], 0.0) * slope[-1] + price * np.maximum(most - r, 0.0)
+        return Owing(at, by, float(slope[-1]), float(price), float(most))
 
     def share(self, k):
         """...for the way it has"""
         owed = self.owing(k)
-        return 0.0 if owed is None else float(owed(*self.length_of[k]))
+        return 0.0 if owed is None else owed(*self.length_of[k])
 
     def lacked(self):
         """what the groups lack in all, in vias: the sum of their lanes' shares holds it twice, by those that are too long and by those that are too short"""
@@ -153,13 +167,24 @@ class Matched:
         return None if owed is None else Drawn(self, k, owed, got)
 
 
+class Owing:
+    """vias for a length and a reach: between the lengths `at` from `by` to the next, past the last by `slope` a mm, and `price` for each mm that it reaches short of `most`"""
+    __slots__ = ('at', 'by', 'slope', 'price', 'most')
+
+    def __init__(self, at, by, slope, price, most):
+        self.at, self.by, self.slope, self.price, self.most = at, by, slope, price, most
+
+    def __call__(self, mm, r):
+        return float(np.interp(mm, self.at, self.by) + max(mm - self.at[-1], 0.0) * self.slope + self.price * max(self.most - r, 0.0))
+
+
 class Drawn:
     """WHAT LANE k OWES FOR A WAY, for Gap.choose: `low` for every way at once, each as short as it can be -- straight up and across inside its two parts --, and `more` the rest, once the choice
     falls on one and its ends are traced"""
 
     def __init__(self, Q, k, owed, got):
         self.pace, self.step_mm, self.got, self.edges, self._end, tracks = Q.pace, Q.step_mm, got, Q.gap_of[k].edges, {}, Q.lanes[k].legs
-        self.owes = lambda length, mid: owed(length, reach(length, mid, tracks))
+        self.owed, self.tracks = owed, tracks
         self.a, self.b = Q.least_inside(k)
         self.pads = [s.rows[0] for s, _st, _m in Q.lanes[k].ends]
 
@@ -167,15 +192,19 @@ class Drawn:
         """the length of a way between the parts: `run` in vias, on the layers of `kind` (Gap.kinds)"""
         return run / self.step_mm * min(self.pace.track[L] for L in kind[3])
 
-    def least(self, run, kind, a=slice(None), b=None):
-        """...and of all of it at the least: `run` [a, b] of the edge points `a` to every other, or of one pair"""
-        (La, Lb), t, f = kind[:2], self.pace.track, self.pace.via
-        x = self.mid(run, kind) + f(self.pads[0], La) + f(La, Lb) + f(Lb, self.pads[1])
-        return x + (t[La] * self.a[a][:, None] + t[Lb] * self.b[None] if b is None else t[La] * self.a[a] + t[Lb] * self.b[b])
+    def owes(self, length, mid):
+        """vias for a way so long, `mid` of it between the parts"""
+        return self.owed(length, reach(length, mid, self.tracks))
 
-    def low(self, run, kind, a=slice(None)):
-        """[a, b] vias"""
-        return self.owes(self.least(run, kind, a), self.mid(run, kind))
+    def least(self, run, kind, a, b):
+        """...and of all of it at the least, between the edge points a and b"""
+        (La, Lb), t, f = kind[:2], self.pace.track, self.pace.via
+        return self.mid(run, kind) + f(self.pads[0], La) + f(La, Lb) + f(Lb, self.pads[1]) + (t[La] * self.a[a] + t[Lb] * self.b[b])
+
+    def low(self, run, kind, a):
+        """[a, b] vias, `run` [a, b] the ways of the edge points `a` to every other: owes of least, of all of them at once (ends_tables.rs)"""
+        (La, Lb), t, f, o = kind[:2], self.pace.track, self.pace.via, self.owed
+        return compiled.owed_by_length(run, self.step_mm, min(t[L] for L in kind[3]), (f(self.pads[0], La), f(La, Lb), f(Lb, self.pads[1])), self.a[a], self.b, (t[La], t[Lb]), float(self.tracks), o.at, o.by, o.slope, o.price, o.most)
 
     def end(self, e, L, i):
         """how long its way is inside its part at end e, out on layer L by edge point i"""
@@ -187,9 +216,9 @@ class Drawn:
 
     def traced(self, mid, kind, a, b):
         """vias, for a way `mid` long between a and b"""
-        return float(self.owes(mid + self.pace.via(*kind[:2]) + self.end(0, kind[0], a) + self.end(1, kind[1], b), mid))
+        return self.owes(mid + self.pace.via(*kind[:2]) + self.end(0, kind[0], a) + self.end(1, kind[1], b), mid)
 
     def more(self, run, kind, a, b):
         """vias, below nothing where it is the short one; `run` the way between a and b, in vias"""
         mid = self.mid(run, kind)
-        return self.traced(mid, kind, a, b) - float(self.owes(self.least(run, kind, a, b), mid))
+        return self.traced(mid, kind, a, b) - self.owes(self.least(run, kind, a, b), mid)
