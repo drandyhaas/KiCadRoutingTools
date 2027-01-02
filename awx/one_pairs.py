@@ -119,6 +119,9 @@ class Walk:
         if s.into is None:
             s.into = [before(s.go[w], a, b) for w, (a, b) in enumerate(WAYS)]
         self.two = compiled.PairWalk(s.ni, s.nj, self.off, self.ok, self.every, self.unfit, self.by, self.turned, s.into, [int(c) for c in edge], SHUT)
+        # (OF PLACES TO COME OUT THAT COST THE SAME A CHOICE TAKES THE FIRST (Pairs.pair): every pair then, and they crowd to one side, out of order with one another. So no two places cost quite the same:
+        # by less than two prices ever differ (pair_walk.rs: whole), and alike whoever asks)
+        self.stir = {h: np.random.default_rng(n).random((s.nl, len(edge))) * 2.0 ** -31 for n, h in enumerate((1, -1))}
         at = {int(c): i for i, c in enumerate(edge)}
         self.rim = {g: (np.full(len(edge), -1), np.full(len(edge), -1)) for g in (1, -1)}          # hand -> ([edge point] offset, N's edge point)
         for i, c in enumerate(edge):
@@ -246,7 +249,7 @@ class Pairs:
             """[row, edge point] what the two cost to come out at end e by hand h, with what the second leg's place there does"""
             W = P.walk[e]
             q, j = W.rim[h]
-            return np.where(q[None] >= 0, np.minimum(rims[e][h][rows] + fN[e][rows][:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT)
+            return np.where(q[None] >= 0, np.minimum(rims[e][h][rows] + W.stir[h][rows] + fN[e][rows][:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT)
         F = [{h: to_end(e, h) for h in W.rim} for e, W in enumerate(P.walk)]
         C = g.choice(P, st, under, passes, None if bare else self.at_least(k), None if bare else self.by_length(k, None), None if bare else self.owes_layer(k))
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
