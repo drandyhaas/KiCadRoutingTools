@@ -1,3 +1,15 @@
+b1b5fe115e508dbe8d91f821b4862482ae90b9c5 2027-01-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through b1b5fe115: 6747fb849..HEAD is the round of the compiled router and of our own fill and checks: the plan of all nets, the search of pairs, the placer's run, the near questions of the route step and the search of the bus step's ends are in the crate
+  (0.27.0); every step, check and tool fills a board's pours by our own fill (pour_fill.py, asked through kicad_exact_fill) and judges it by our own checks (board_check.py, which check_drc.py reads), and asks no KiCad; a pad whose middle lies off the board or on
+  drawn copper is routed to its free part; a net called "unconnected-.." that holds pads of two parts is an open net; a pair at any price is none; the field of a ball array without a fan-out is no shut zone; a curve of the outline is read as finely as an arc.
+(A) Flags: none new on a routing command, none gone. board_check.py is a new tool (BOARD, --given, --json-out). py_tools/kicad_unconnected.py, which asks KiCad for what is open, has lost --json (board_check.py --json-out says the same). ONE DEFAULT CHANGED: a placement tries 4,000 moves a part, not
+  500, and takes less time for it (place_simple.MOVES_PER_PART; both fronts run place_simple.py).
+(B) Engine parameters: none for a user. Inside: art_terminals.add_art_terminals has `needs` (the room a landing wants), route_bus.LAID_AGAIN is 256, net_rescue and the plan read area_clearance's floors.
+(C) After the engine: nothing new in a main(). What the chain grades, fills and counts at its end is ours in both fronts: the Autorouter tab starts the same autoroute.py.
+(D) The plugin: gui_utils.run_kicad_oracle_on_live_board no longer asks for a kicad-cli before it runs; the help of "write fill" says "as KiCad fills them". The live board's own pours are still filled by KiCad's filler (refill_all_zones).
+(E) Parsers: both read the curves of Edge.Cuts at EDGE_CHORD_EPS for the outline's rings; the bounds keep theirs (kicad_parser, one function for both). build_pcb_data_from_board is otherwise untouched.
+GATES: KiCad 10.0.6 on macOS: 126 of the 129 in tests/gui_parity in a plain copy, and in the checkout the two that ask git and test_progress_and_cancel_gui, mended since: all pass. The suite: 2263 passed in a plain copy, the 18 units that ask git in the checkout, 3 skipped themselves. The documentation: 0 findings. KiCad 9.0, 10.0.0, 10.0.9 and Linux are for the next release.
+
 e28da351ce7d71e1ddc371e8d1b9adca36785356 2027-01-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through e28da351c: 4f02a7869..HEAD is the round on a board's own rules (autoroute.py --board-rules) and on its hour: each chip and each ball array that needs a line of the routing grid is shifted onto it by itself, by
   0.05 mm at most, with what is drawn for it, and the board is no longer shifted as a whole (py_router/board_frame.py is gone); the bus step starts from the least sizes the rules allow, keeps the rules in every route run inside it and
