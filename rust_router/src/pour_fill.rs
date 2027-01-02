@@ -280,7 +280,7 @@ impl Fill {
             // (the fill lies right of a side that goes down)
             match rows.left(p, hole) {
                 Some((x, ring, side, true)) if of[ring as usize] != NONE => { of[hole as usize] = of[ring as usize]; cuts.push(Cut { hole, corner, ring, side, at: (x.round(), p.1) }); }
-                _ => stray += 1,
+                _ => stray += (area(&rings[hole as usize]).abs() > 10.0 * SLIVER) as usize,
             }
         }
         Fill { rings, of, n, rows, cuts, stray, mended: 0 }
@@ -878,14 +878,14 @@ fn bored(f: Vec<Ring>, drills: &[Ring]) -> Vec<Ring> {
     let f = Fill::new(f);
     let mut out: Vec<Ring> = vec![];
     let mut near = vec![false; f.rings.len()];
-    // the drills that come near a ring of each piece
+    // the drills that touch a ring of each piece
     let mut by: BTreeMap<u32, Vec<&Ring>> = BTreeMap::new();
     for d in drills {
         let b = bounds(d.iter());
         let mut of: Vec<u32> = vec![];
         for k in f.rows.row(b[1])..=f.rows.row(b[3]) {
             for &(a, c, q, _) in &f.rows.side[f.rows.first[k] as usize..f.rows.first[k + 1] as usize] {
-                if meet(&box_of(a, c, 0.0), &b, 1.0) { near[q as usize] = true; if !of.contains(&f.of[q as usize]) { of.push(f.of[q as usize]); } }
+                if meet(&box_of(a, c, 0.0), &b, 1.0) && (inside(d, a) || (0..d.len()).any(|i| seg_far(a, c, d[i], d[(i + 1) % d.len()]) < 1.0)) { near[q as usize] = true; if !of.contains(&f.of[q as usize]) { of.push(f.of[q as usize]); } }
             }
         }
         if of.is_empty() && f.at(d[0]).is_some() { out.push(cw(d)); }
