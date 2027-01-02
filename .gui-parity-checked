@@ -1,3 +1,26 @@
+e28da351ce7d71e1ddc371e8d1b9adca36785356 2027-01-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through e28da351c: 4f02a7869..HEAD is the round on a board's own rules (autoroute.py --board-rules) and on its hour: each chip and each ball array that needs a line of the routing grid is shifted onto it by itself, by
+  0.05 mm at most, with what is drawn for it, and the board is no longer shifted as a whole (py_router/board_frame.py is gone); the bus step starts from the least sizes the rules allow, keeps the rules in every route run inside it and
+  leaves the project as it came; a group of buses that leaves more than its remedies mend is given up, and none is laid again for supply pads alone or with more than 64 lanes; where nets stay open the supplies give way, in one pass from the
+  best board on, and are widened again at the end; what is open when the last tracks have moved is asked for once more (#2349, with the dead ends of #2351); a first pass that finer sizes follow is light where its plan leaves many nets;
+  the final reconciliation is one lap, and its lap on half the grid is gone; whether there is a way at all is asked of the map before any whole search; what every obstacle map, every ground net and every fan-out question found anew is found
+  once or by place (#2345, #2346, #2347); the QFN lattice keeps same_net_pad_clearance for all its vias (#2344) and its vias a via's distance from the board's edge; an HDMI lane may arrive 50 ps from its clock (#2350); a board of over 300 nets routes every whole pass on the 0.1 mm grid and the passes after it on its own; no second pass where no
+  net has a way, and one pass without a pair, not one after another; a whole pass at finer sizes is asked of its plan first; a clearance asked between two items both in a courtyard is routed to; a pair pays two vias for crossing a short link
+  that is still to be laid; a supply that is widened keeps to a width rule's window, in a rule area or a courtyard too (#2353, #2356), and a pair is laid at a width its rules allow (#2357); rules that list nets by name are read as sets (#2352); the bus step plans on the grids of the chain's own route
+  passes and leads out every supply pad its lanes leave no way.
+(A) Flags: none new, and no default changed.
+(B) Engine parameters: none for a user. Inside: KICAD_PLAN_ANEW and KICAD_PLAN_LEAVES (set by autoroute.py for its own steps), routing_defaults.PLAN_OVER, route.LEFT_TO_FINER, obstacle_map.edge_ring_columns in place of the plane step's own
+  rasterizer, domains._kept, the keep-out gate's ends_clear, a `.many` on the site filters, obstacle_map._area_runs, connectivity._first_groups, bga_fanout.geometry.PadsNear, obstacle_costs.links_to_come (read by batch_route_diff_pairs itself), route._rail_widths_pass's `at_ohms`, routing_defaults.PLAN_SHORT, autoroute.MANY_NETS, the setting BUS_ROUTE_GRIDS (route_bus.py reads the grids off
+  the board it is given, whoever starts it). Gone: routing_defaults.FINER_GRID_RUNG_MAX_CELLS and
+  finer_grid_rung.py. batch_route, create_plane and the two fan-outs are called as they were.
+(C) After the engine: nothing new in a main(). Where the board's own rules are kept create_plane itself gives the vias of an exposed pad or a stitch the ring that the board's distance from a hole asks (fab_tiers.hole_ring_of), on both fronts.
+  The reconciliation's one lap is run by batch_route for the command line on the file and for the plugin on the board in memory, as its laps were. What the chain does otherwise (the shifts, the light pass, the supplies' pass, the pass for
+  what is still open) are steps of autoroute.py, which the plugin's Autorouter tab runs as the command line does.
+(D) The plugin: not a line of it changed. The Bus tab starts route_bus.py, which finds its grids itself; the fan-out tab calls the same lattice and the same array escapes; match_lengths.py, which reads the 50 ps, is a step of the chain and of the skill. The skill names the light pass and the pass for what
+  is still open as the chain runs them (tests/test_skill_and_autoroute_same.py).
+(E) Parsers: the text reader looks once a file, not once a zone, for a footprint that keeps its outline in its own frame: the same zones. build_pcb_data_from_board is untouched.
+GATES: KiCad 10.0.6 on macOS: 126 of the 129 in tests/gui_parity in a plain copy, and in the checkout the two that ask git and test_wx_log_no_modal: all pass. The suite: 2252 passed in a plain copy, the 18 units that ask git in the checkout, 3 skipped themselves. The documentation: 0 findings. The commit after the suite (#2357, a pair's width inside its rules) was given its own test, every test near pairs and widths, all the gates, and the eleven boards of the corpus that have a track_width rule.
+
 889d3ddfba824e1a4342ff876755d538b2b2424c 2026-12-31 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through 889d3ddfb: d68d17356..HEAD is the round after high voltages: the lanes of a link arrive with the clock that reads them; a line on the Margin layer and the usual rule for a fine-pitch part (clearance, track
   and via in one, for its area or its courtyard) are obeyed; a pad of mask alone that a pour lies in is closed to the other nets' tracks; a pair's track comes no nearer to its partner's vias when it is straightened; a
