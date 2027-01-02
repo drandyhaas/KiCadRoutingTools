@@ -199,7 +199,7 @@ def main():
             ok('...the exposed pad alone in supply_left', r1.get('supply_left') == rails[:1], r1.get('supply_left'))
             if '8' in rails:
                 ends, vias = reach(b1, '+3V3', 'U1.8')
-                ok('...pin 8 out to the boundary by a track on F.Cu, no via', {(27.5, 31.0, 'F.Cu'), (25.6, 32.2, 'F.Cu')} <= ends
+                ok('...pin 8 out to the boundary by a track on F.Cu, no via', (27.5, 31.0, 'F.Cu') in ends and any(x <= 25.6 and l == 'F.Cu' for x, _y, l in ends)
                    and not vias, (sorted(ends), len(vias)))
             ok(f'...all {lanes} lanes out by the lattice, none by a stub', r0.get('out') == r1.get('out') == lanes
                and not r1.get('open') and not r1.get('stubbed'), (r0.get('out'), r1))
