@@ -219,7 +219,7 @@ impl Placement {
         }
         if let Some((k, i)) = self.cap[r] {
             let (s, p) = (&b.clusters[k].sites, self.pose(r));
-            let first = v.site[k][i] as usize;
+            let first = v.site(k, i);
             for j in std::iter::once(first).chain(0..s.len()) {
                 let near = s.get(j).into_iter().flatten().map(|&(ic, pad)| v.pad(b, ic, pad)).min_by(|a, c| {
                     let d = |q: &[f64; 2]| (q[0] - p.x).hypot(q[1] - p.y);
@@ -577,11 +577,13 @@ impl Placement {
     }
 
     // -- out of an overlap -----------------------------------------------------------
-    /// The place of least overlap of `r` among some drawn over the board.
+    /// The place of least overlap of `r` among some drawn over the board. Where
+    /// Python has a say in the overlap it is asked in the order of what is known
+    /// without it, until no place left can be better.
     fn somewhere(&mut self, r: usize) -> (f64, Pose) {
         let i = self.b.inner;
         let now = self.pose(r).a;
-        let mut best = (INF, self.pose(r));
+        let (mut best, mut open) = ((INF, self.pose(r)), vec![]);
         for _ in 0..self.m.tries {
             let a = self.quarter();
             let c = self.b.tab(r, a).rect;
@@ -592,7 +594,19 @@ impl Placement {
             if let Some(s) = &self.seats[r] {
                 p = s.project(p, now);
             }
-            let v = self.v.overlap_at(&self.b, r, p);
+            let (v, more) = self.v.overlap_at(&self.b, r, p);
+            if more {
+                open.push((v, p));
+            } else if v < best.0 {
+                best = (v, p);
+            }
+        }
+        open.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (v, p) in open {
+            if v >= best.0 {
+                break;
+            }
+            let v = self.v.overlap_whole(&self.b, r, p);
             if v < best.0 {
                 best = (v, p);
             }
@@ -977,11 +991,13 @@ impl Placement {
         Ok((w.cost, w.over))
     }
 
-    /// These parts moved there.
-    fn step(&mut self, new: Vec<(usize, f64, f64, f64)>) -> PyResult<(f64, f64)> {
+    /// These parts moved there, if it costs less than `most` (the overlap at its
+    /// present weight) or nothing at all: what it changed, or None.
+    #[pyo3(signature = (new, most=None))]
+    fn step(&mut self, new: Vec<(usize, f64, f64, f64)>, most: Option<f64>) -> PyResult<Option<(f64, f64)>> {
         let new = new.into_iter().map(|q| self.checked(q.0, q.1, q.2, q.3)).collect::<PyResult<Move>>()?;
-        let w = self.v.weigh(&self.b, &new, self.lam, INF, true);
-        Ok((w.cost, w.over))
+        let w = self.v.weigh(&self.b, &new, self.lam, most.unwrap_or(INF), true);
+        Ok(w.kept.then_some((w.cost, w.over)))
     }
 
     /// The random stream begun anew from `seed`.

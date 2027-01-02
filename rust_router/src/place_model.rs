@@ -474,6 +474,20 @@ struct Gate {
     grid: Option<(f64, f64, f64, usize, usize, Vec<i64>)>,
 }
 
+impl Tab {
+    /// What the part presents on its own face, or on the far one.
+    #[inline]
+    fn on(&self, own: bool) -> &[R4] {
+        if !own {
+            &self.far
+        } else if self.boxes.is_empty() {
+            std::slice::from_ref(&self.rect)
+        } else {
+            &self.boxes
+        }
+    }
+}
+
 impl Gate {
     /// Only the board's straight sides can charge box `c`: the usable box
     /// decides it (`rect_bbox_decides`).
@@ -572,11 +586,17 @@ pub struct Board {
     pub pad_part: Vec<u32>,
     pad_wt: Vec<u16>,
     pad_on: Vec<u32>,
+    /// the places for tree edges of the nets that take part in crossings, and
+    /// whose each is
     edges: usize,
+    edge_net: Vec<u32>,
     pub groups: Vec<Vec<u32>>,
     pub hints: Vec<HintIn>,
     pub claims: Vec<ClaimIn>,
     pub clusters: Vec<ClusterIn>,
+    /// how much further a site's second cap counts than its first: more than all
+    /// the distances of a cluster together
+    dearer: f64,
     pub templates: Vec<(usize, usize, [f64; 2], u16)>,
     shapes: Vec<Shape>,
     pub limits: Vec<LimitIn>,
@@ -713,10 +733,11 @@ impl Board {
                 q.parts.push(r);
             }
         }
-        let mut edges = 0;
-        for q in nets.iter_mut().take(signals) {
+        let (mut edges, mut edge_net) = (0, vec![]);
+        for (m, q) in nets.iter_mut().take(signals).enumerate() {
             q.slot = edges;
             edges += q.pads.len().saturating_sub(1);
+            edge_net.resize(edges, m as u32);
         }
         let know = |r: usize| if r < n { Ok(r) } else { Err(bad("a part the board does not list")) };
         for (g, m) in s.groups.iter().enumerate() {
@@ -811,9 +832,15 @@ impl Board {
             pad_wt,
             pad_on,
             edges,
+            edge_net,
             groups: s.groups.into_iter().map(|m| m.into_iter().map(|r| r as u32).collect()).collect(),
             hints: s.hints,
             claims: s.claims,
+            dearer: {
+                let most = s.clusters.iter().map(|c| c.caps.len()).max().unwrap_or(0) as f64;
+                let i = &s.inner;
+                (most + 1.0) * (i[2] - i[0] + i[3] - i[1] + 1000.0)
+            },
             clusters: s.clusters,
             templates: s.templates.into_iter().map(|t| (t.0, t.1, t.2, t.3 as u16)).collect(),
             shapes,
@@ -867,6 +894,15 @@ impl Board {
     #[inline]
     fn pads(&self, r: usize) -> std::ops::Range<usize> {
         self.parts[r].pad0..self.parts[r].pad0 + self.parts[r].pads
+    }
+
+    /// The heights may have a say in the pair: one has room under it.
+    #[inline]
+    fn judged(&self, p: usize, q: usize) -> bool {
+        let (s, t) = (&self.parts[p], &self.parts[q]);
+        (s.cover || t.cover)
+            && self.ask.heights.is_some()
+            && !(s.container || t.container || s.seated || t.seated)
     }
 
     pub fn rect(&self, r: usize, p: Pose) -> R4 {
@@ -983,60 +1019,226 @@ impl Grid {
         (left as f64 / self.pitch) as i32
     }
 
-    fn block(&mut self, b: usize) {
-        let (bi, bj) = (b / self.bw, b % self.bw);
-        let (mut peak, mut sq) = (i32::MIN, 0.0f32);
-        let (j0, j1) = (bj * BL, ((bj + 1) * BL).min(self.nx));
-        for i in bi * BL..((bi + 1) * BL).min(self.ny) {
-            let row = i * self.nx;
-            for (d, k) in self.d[row + j0..row + j1].iter().zip(&self.k[row + j0..row + j1]) {
-                let o = d - k;
-                peak = peak.max(o);
-                let f = o.max(0) as f32;
-                sq += f * f;
+    /// By how much each cell of block `b` is past what it can carry, below 0
+    /// where it is not; the cells past the board's edge far below.
+    #[inline]
+    fn past(&self, b: usize) -> [i32; BL * BL] {
+        let mut o = [i32::MIN / 2; BL * BL];
+        let (bi, j0) = (b / self.bw, (b % self.bw) * BL);
+        let w = BL.min(self.nx - j0);
+        for (i, o) in o.chunks_exact_mut(BL).enumerate().take(self.ny - bi * BL) {
+            let row = (bi * BL + i) * self.nx + j0;
+            for ((o, d), k) in o.iter_mut().zip(&self.d[row..row + w]).zip(&self.k[row..row + w]) {
+                *o = d - k;
             }
         }
+        o
+    }
+
+    /// Block `b`'s peak and overflow squared, from its cells.
+    fn block(&mut self, b: usize) {
+        let o = self.past(b);
         let was = self.sq[b];
-        self.peak[b] = peak;
-        self.sq[b] = sq as f64 / (FP * FP);
+        self.peak[b] = o.iter().fold(i32::MIN, |m, &v| m.max(v));
+        self.sq[b] = squared(&o);
         self.sum += self.sq[b] - was;
     }
+}
+
+/// The overflow squared of a block's cells, `o` past what each can carry.
+#[inline]
+fn squared(o: &[i32; BL * BL]) -> f64 {
+    let mut s = [0.0f32; BL];
+    for o in o.chunks_exact(BL) {
+        for (s, &v) in s.iter_mut().zip(o) {
+            let v = v.max(0) as f32;
+            *s += v * v;
+        }
+    }
+    s.iter().sum::<f32>() as f64 / (FP * FP)
 }
 
 // ---------------------------------------------------------------------------
 // one arrangement
 
+/// Boxes side by side, so that the ones a box meets are found many at a time. In
+/// single precision, and each held a hair wider than it is: what is found
+/// here is judged again by the exact boxes.
+#[derive(Clone, Default)]
+struct Boxes([Vec<f32>; 4]);
+
+const HAIR: f32 = 1e-4;
+
+impl Boxes {
+    fn new(n: usize) -> Boxes {
+        let far = f32::INFINITY;
+        Boxes([vec![far; n], vec![far; n], vec![-far; n], vec![-far; n]])
+    }
+
+    #[inline]
+    fn set(&mut self, i: usize, b: &R4) {
+        self.0[0][i] = b[0] as f32 - HAIR;
+        self.0[1][i] = b[1] as f32 - HAIR;
+        self.0[2][i] = b[2] as f32 + HAIR;
+        self.0[3][i] = b[3] as f32 + HAIR;
+    }
+
+    /// No boxes, and room for `n`.
+    fn empty(&mut self, n: usize) {
+        for v in &mut self.0 {
+            v.clear();
+            v.resize(n, 0.0);
+        }
+    }
+
+    /// The place of each box that meets `q`, in order.
+    #[inline]
+    fn near(&self, q: &R4, mut hit: impl FnMut(usize)) {
+        const L: usize = 16;
+        let q = [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32];
+        let [x0, y0, x1, y1] = &self.0;
+        let n = x0.len();
+        let on = |i: usize| (x0[i] <= q[2]) & (q[0] <= x1[i]) & (y0[i] <= q[3]) & (q[1] <= y1[i]);
+        let mut i = 0;
+        for (((a, b), c), d) in x0.chunks_exact(L).zip(y0.chunks_exact(L)).zip(x1.chunks_exact(L)).zip(y1.chunks_exact(L)) {
+            let mut m = [0u32; L];
+            for l in 0..L {
+                m[l] = ((a[l] <= q[2]) & (q[0] <= c[l]) & (b[l] <= q[3]) & (q[1] <= d[l])) as u32;
+            }
+            if m.iter().fold(0, |u, v| u | v) != 0 {
+                for (l, &v) in m.iter().enumerate() {
+                    if v != 0 {
+                        hit(i + l);
+                    }
+                }
+            }
+            i += L;
+        }
+        for j in i..n {
+            if on(j) {
+                hit(j);
+            }
+        }
+    }
+}
+
 /// What a weighed move would leave behind, kept only if it is taken.
 #[derive(Clone, Default)]
 struct Pending {
-    /// the touched nets, their new lengths and boxes, and the signal ones'
-    /// edges one net after the other
+    /// the touched nets -- those that take part in crossings first, the small
+    /// ones first -- with the least each can cost after the move, its new length
+    /// and box, and its edges, one net's after the other, as the pads they join
     nets: Vec<u32>,
+    least: Vec<f64>,
     len: Vec<f64>,
     bx: Vec<R4>,
     from: Vec<usize>,
     e: Vec<R4>,
-    eo: Vec<[u32; 2]>,
+    ep: Vec<[u32; 2]>,
+    es: Boxes,
     claims: Vec<(u32, f64, f64)>,
     groups: Vec<(u32, f64)>,
     hints: Vec<(u32, f64, [u32; 2])>,
-    clusters: Vec<(u32, f64)>,
-    sites: Vec<Vec<u32>>,
+    clusters: Vec<Matched>,
     templates: Vec<(u32, f64)>,
     limits: Vec<(u32, f64)>,
     pairs: Vec<Vec<f64>>,
+    /// the pairs the heights have a say in, and what they said
+    judged: Vec<(u32, u32, Option<(bool, f64)>)>,
+    /// each mover's charge for a rule area's band
+    bands: Vec<f64>,
+}
+
+/// A decap cluster's caps at their sites: each cap's distance to each site, the
+/// least of each cap's, the site it is matched to, and what it all costs.
+#[derive(Clone, Default)]
+struct Matched {
+    which: u32,
+    far: Vec<f64>,
+    low: Vec<f64>,
+    site: Vec<u32>,
+    cost: f64,
+    /// the matching with its prices, and the caps to be matched anew
+    plan: Plan,
+    anew: Vec<u32>,
+}
+
+/// Caps matched to places at the least total distance, with the prices that
+/// prove it: every site is a place for one cap, and for a second, `dearer`
+/// further off, and so on for as many as there are caps; the places left over
+/// are held by caps that are not there, at no distance.
+#[derive(Clone, Default)]
+struct Plan {
+    cap: Vec<f64>,
+    place: Vec<f64>,
+    held: Vec<u32>,
+    low: Vec<f64>,
+    way: Vec<u32>,
+    seen: Vec<bool>,
+}
+
+impl Plan {
+    /// Cap `i` (from 0) matched, by the shortest way through the places the
+    /// others hold (Kuhn and Munkres with prices). Every other cap of the `n`
+    /// holds a place, or is yet to come.
+    fn admit(&mut self, i: usize, n: usize, cost: impl Fn(usize, usize) -> f64) {
+        self.low.clear();
+        self.low.resize(n + 1, INF);
+        self.way.clear();
+        self.way.resize(n + 1, 0);
+        self.seen.clear();
+        self.seen.resize(n + 1, false);
+        self.held[0] = i as u32 + 1;
+        let mut j0 = 0;
+        loop {
+            self.seen[j0] = true;
+            let (i0, mut least, mut j1) = (self.held[j0] as usize, INF, 0);
+            for j in 1..=n {
+                if !self.seen[j] {
+                    let c = cost(i0 - 1, j - 1) - self.cap[i0] - self.place[j];
+                    if c < self.low[j] {
+                        self.low[j] = c;
+                        self.way[j] = j0 as u32;
+                    }
+                    if self.low[j] < least {
+                        least = self.low[j];
+                        j1 = j;
+                    }
+                }
+            }
+            for j in 0..=n {
+                if self.seen[j] {
+                    self.cap[self.held[j] as usize] += least;
+                    self.place[j] -= least;
+                } else {
+                    self.low[j] -= least;
+                }
+            }
+            j0 = j1;
+            if self.held[j0] == 0 {
+                break;
+            }
+        }
+        while j0 != 0 {
+            let j1 = self.way[j0] as usize;
+            self.held[j0] = self.held[j1];
+            j0 = j1;
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 struct Scratch {
-    xs: Vec<f64>,
-    ys: Vec<f64>,
+    /// a tree's points, how near the tree each is, and where
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+    pad: Vec<u32>,
+    to: Vec<u32>,
+    low: Vec<f32>,
     from: Vec<u32>,
     best: Vec<f64>,
     order: Vec<(f64, f64, u32)>,
     rects: Vec<R4>,
-    /// assignment
-    cost: Vec<f64>,
     /// the congestion's: shares' rows and columns, the move's new shares, the
     /// blocks it touches and the ones it can overfill, its pads per layer
     parts: Vec<f32>,
@@ -1078,17 +1280,24 @@ pub struct Live {
     court: Vec<R4>,
     grown: Vec<R4>,
     reach: Vec<R4>,
+    reaches: Boxes,
+    /// each pad's place, its obstacle, and per part the box of its obstacles
     px: Vec<f64>,
     py: Vec<f64>,
     row: Vec<R4>,
-    /// per part, the box of its pads' rows
-    rows: Vec<R4>,
+    rows: Boxes,
+    hull: Vec<R4>,
+    /// per net its tree's length and box; the edges of those that take part in
+    /// crossings, in a stretch of the list for each net, with the pads they
+    /// join; and per pad the length of the edges at it, one within a part
+    /// halved between its two ends
     len: Vec<f64>,
     bx: Vec<R4>,
     e: Vec<R4>,
-    eb: Vec<R4>,
-    eo: Vec<[u32; 2]>,
+    es: Boxes,
+    ep: Vec<[u32; 2]>,
     en: Vec<u32>,
+    hang: Vec<f64>,
     /// crossings net x net, and each net's; pads in the way net x part, each
     /// net's and each part's
     xc: Vec<u16>,
@@ -1099,18 +1308,22 @@ pub struct Live {
     group: Vec<f64>,
     hint: Vec<(f64, [u32; 2])>,
     claim: Vec<(f64, f64)>,
-    cluster: Vec<f64>,
-    pub site: Vec<Vec<u32>>,
+    cluster: Vec<Matched>,
     template: Vec<f64>,
     limit: Vec<f64>,
     pair: Vec<Vec<f64>>,
+    /// what Python said of the parts where they stand: the pairs the heights
+    /// judge, each part's charge for a rule area's band
+    judged: Vec<(u32, u32, Option<(bool, f64)>)>,
+    band: Vec<f64>,
     grid: Grid,
     nb: Vec<Option<Cover>>,
-    // the move being weighed
+    // the move being weighed: its parts, where they stood, the nets on them
+    // (their place among the move's, from 1)
     mine: Vec<u32>,
     was: Vec<Pose>,
     moving: Vec<bool>,
-    touched: Vec<bool>,
+    touched: Vec<u32>,
     pend: Pending,
     s: Scratch,
 }
@@ -1128,22 +1341,25 @@ fn snap(v: f64) -> f64 {
 
 impl Live {
     pub fn new(b: &Board, poses: &[Pose]) -> Live {
-        let (n, m, s) = (b.parts.len(), b.nets.len(), b.signals);
+        let (n, m, s, p) = (b.parts.len(), b.nets.len(), b.signals, b.pad_net.len());
         let mut v = Live {
             pose: poses.to_vec(),
             court: vec![NOWHERE; n],
             grown: vec![NOWHERE; n],
             reach: vec![NOWHERE; n],
-            px: vec![0.0; b.pad_net.len()],
-            py: vec![0.0; b.pad_net.len()],
-            row: vec![NOWHERE; b.pad_net.len()],
-            rows: vec![NOWHERE; n],
+            reaches: Boxes::new(n),
+            px: vec![0.0; p],
+            py: vec![0.0; p],
+            row: vec![NOWHERE; p],
+            rows: Boxes::new(p),
+            hull: vec![NOWHERE; n],
             len: vec![0.0; m],
             bx: vec![NOWHERE; m],
             e: vec![NOWHERE; b.edges],
-            eb: vec![NOWHERE; b.edges],
-            eo: vec![[NONE; 2]; b.edges],
+            es: Boxes::new(b.edges),
+            ep: vec![[NONE; 2]; b.edges],
             en: vec![0; s],
+            hang: vec![0.0; p],
             xc: vec![0; s * s],
             xt: vec![0; s],
             ph: vec![0; s * n],
@@ -1152,17 +1368,18 @@ impl Live {
             group: vec![0.0; b.groups.len()],
             hint: vec![(0.0, [0; 2]); b.hints.len()],
             claim: vec![(0.0, 0.0); b.claims.len()],
-            cluster: vec![0.0; b.clusters.len()],
-            site: b.clusters.iter().map(|c| vec![NONE; c.caps.len()]).collect(),
+            cluster: vec![Matched::default(); b.clusters.len()],
             template: vec![0.0; b.templates.len()],
             limit: vec![0.0; b.limits.len()],
             pair: b.limits.iter().map(|l| vec![INF; l.members.len()]).collect(),
+            judged: vec![],
+            band: vec![0.0; n],
             grid: Grid::new(&b.grid),
             nb: vec![None; m],
             mine: vec![],
             was: vec![],
             moving: vec![false; n],
-            touched: vec![false; m],
+            touched: vec![0; m],
             pend: Pending::default(),
             s: Scratch::default(),
         };
@@ -1182,6 +1399,7 @@ impl Live {
         self.court[r] = at(&t.rect, p.x, p.y);
         self.grown[r] = grow(&self.court[r], b.half);
         self.reach[r] = if b.parts[r].plain { self.grown[r] } else { grow(&at(&t.wide, p.x, p.y), b.half) };
+        self.reaches.set(r, &self.reach[r]);
     }
 
     /// Part `r`'s pads where it now stands.
@@ -1198,8 +1416,9 @@ impl Live {
             let q = at(w, x, y);
             h = hull(&h, &q);
             self.row[g0 + k] = q;
+            self.rows.set(g0 + k, &q);
         }
-        self.rows[r] = h;
+        self.hull[r] = h;
     }
 
     #[inline]
@@ -1224,6 +1443,11 @@ impl Live {
         b.nets[m].pads.iter().map(move |&g| (self.px[g as usize], self.py[g as usize], b.pad_part[g as usize] as usize))
     }
 
+    /// The site cap `i` of cluster `c` is matched to.
+    pub fn site(&self, c: usize, i: usize) -> usize {
+        self.cluster[c].site[i] as usize
+    }
+
     /// Every sum from the poses alone.
     pub fn rebuild(&mut self, b: &Board) {
         for r in 0..b.parts.len() {
@@ -1234,13 +1458,11 @@ impl Live {
         let mut pend = std::mem::take(&mut self.pend);
         for m in 0..b.nets.len() {
             pend.e.clear();
-            pend.eo.clear();
-            let (l, bx) = self.tree(b, m, &mut pend.e, &mut pend.eo);
+            pend.ep.clear();
+            let (l, bx) = self.tree(b, m, &mut pend.e, &mut pend.ep);
             self.len[m] = l;
             self.bx[m] = bx;
-            if m < b.signals {
-                self.lay(b, m, &pend.e, &pend.eo);
-            }
+            self.lay(b, m, &pend.e, &pend.ep);
         }
         self.pend = pend;
         self.xc.fill(0);
@@ -1249,9 +1471,11 @@ impl Live {
         self.pn.fill(0);
         self.pp.fill(0);
         for m in 0..b.signals {
-            self.count_crossings(b, m, m);
-            self.count_pads(b, m, None);
+            self.count_crossings(b, m);
+            self.touched[m] = 1; // counted with the nets after it
+            self.count_pads(b, m);
         }
+        self.touched.fill(0);
         for g in 0..b.groups.len() {
             self.group[g] = self.gap_tree(b, g);
         }
@@ -1262,9 +1486,11 @@ impl Live {
             self.claim[c] = (self.claim_cost(b, c), self.claim_over(b, c));
         }
         for c in 0..b.clusters.len() {
-            let mut site = std::mem::take(&mut self.site[c]);
-            self.cluster[c] = self.cluster_cost(b, c, &mut site);
-            self.site[c] = site;
+            let mut m = std::mem::take(&mut self.cluster[c]);
+            m.which = c as u32;
+            self.cluster_far(b, &mut m, true);
+            self.cluster_cost(b, &mut m);
+            self.cluster[c] = m;
         }
         for t in 0..b.templates.len() {
             self.template[t] = self.template_cost(b, t);
@@ -1275,6 +1501,19 @@ impl Live {
             }
             self.limit[l] = self.limit_value(b, l, &self.pair[l]);
         }
+        let all: Vec<u32> = (0..b.parts.len() as u32).collect();
+        self.moving.fill(true);
+        let mut judged = vec![];
+        self.each_pair(&all, |p, q| {
+            if b.judged(p, q) {
+                judged.push((p as u32, q as u32, self.heights(b, p, q)));
+            }
+        });
+        self.moving.fill(false);
+        self.judged = judged;
+        for r in 0..b.parts.len() {
+            self.band[r] = self.banded(b, r);
+        }
         self.fill_grid(b);
     }
 
@@ -1283,9 +1522,6 @@ impl Live {
     /// under the other, mm2 their bodies share under a raised one).
     fn heights(&self, b: &Board, p: usize, q: usize) -> Option<(bool, f64)> {
         let ask = b.ask.heights.as_ref()?;
-        if !meet(&self.reach[p], &self.reach[q]) {
-            return None;
-        }
         let (u, v) = (self.pose[p], self.pose[q]);
         let (ua, va) = (b.turns[u.a as usize], b.turns[v.a as usize]);
         Python::attach(|py| {
@@ -1297,32 +1533,39 @@ impl Live {
         })
     }
 
+    /// What part `r` is charged for reaching into a rule area's band, mm2.
+    fn banded(&self, b: &Board, r: usize) -> f64 {
+        let Some(ask) = b.ask.band.as_ref().filter(|_| b.parts[r].banded) else { return 0.0 };
+        let (p, c) = (self.pose[r], self.court[r]);
+        let past: f64 = Python::attach(|py| {
+            let got = ask.call1(py, (r, p.x, p.y, b.turns[p.a as usize])).and_then(|o| o.extract(py));
+            got.unwrap_or_else(|e| {
+                e.print(py);
+                panic!("a rule area's band could not be asked")
+            })
+        });
+        if past > 0.0 {
+            (past * (c[2] - c[0] + c[3] - c[1])).max(b.least)
+        } else {
+            0.0
+        }
+    }
+
     /// Two drilled or opposite parts: on each face they share, what each
     /// presents there, the larger face's area.
     fn far_area(&self, b: &Board, p: usize, q: usize) -> f64 {
         let (pp, pq) = (self.pose[p], self.pose[q]);
         let (tp, tq) = (b.tab(p, pp.a), b.tab(q, pq.a));
-        let on = |r: &Part, t: &'_ Tab, f: u8| -> Vec<R4> {
-            if r.side == f {
-                if t.boxes.is_empty() {
-                    vec![t.rect]
-                } else {
-                    t.boxes.clone()
-                }
-            } else {
-                t.far.clone()
-            }
-        };
         let mut worst = 0.0f64;
         for f in 0..2u8 {
             if b.parts[p].sides & b.parts[q].sides & (1 << f) == 0 {
                 continue;
             }
-            let qs = on(&b.parts[q], tq, f);
+            let (ps, qs) = (tp.on(b.parts[p].side == f), tq.on(b.parts[q].side == f));
             let mut v = 0.0;
-            for c in on(&b.parts[p], tp, f) {
-                let c = grow(&at(&c, pp.x, pp.y), b.half);
-                for d in &qs {
+            for c in ps {
+                let c = grow(&at(c, pp.x, pp.y), b.half);
+                for d in qs {
                     v += lap(&c, &grow(&at(d, pq.x, pq.y), b.half));
                 }
             }
@@ -1336,38 +1579,28 @@ impl Live {
     fn box_area(&self, b: &Board, p: usize, q: usize, whole: f64) -> f64 {
         let (pp, pq) = (self.pose[p], self.pose[q]);
         let (tp, tq) = (b.tab(p, pp.a), b.tab(q, pq.a));
-        let all = |t: &'_ Tab| -> Vec<R4> {
-            if t.boxes.is_empty() {
-                vec![t.rect]
-            } else {
-                t.boxes.clone()
-            }
-        };
-        let qs = all(tq);
         let mut v = 0.0;
-        for c in all(tp) {
-            let c = grow(&at(&c, pp.x, pp.y), b.half);
-            for d in &qs {
+        for c in tp.on(true) {
+            let c = grow(&at(c, pp.x, pp.y), b.half);
+            for d in tq.on(true) {
                 v += lap(&c, &grow(&at(d, pq.x, pq.y), b.half));
             }
         }
         v.min(whole)
     }
 
-    /// The overlap two parts are charged, mm2 (`simple_anneal.Annealer`'s
-    /// rules: seats, heights, leads, shaped courtyards).
-    fn pair(&self, b: &Board, p: usize, q: usize) -> f64 {
+    /// The overlap two parts are charged, mm2, `said` by the heights of them
+    /// (seats, heights, leads, shaped courtyards: `compiled.Compiled`).
+    fn pair(&self, b: &Board, p: usize, q: usize, said: Option<(bool, f64)>) -> f64 {
         let (s, t) = (&b.parts[p], &b.parts[q]);
         if s.plain && t.plain {
             return if s.faces & t.faces != 0 { lap(&self.grown[p], &self.grown[q]) } else { 0.0 };
         }
         let mut v = 0.0;
-        if (s.cover || t.cover) && !(s.container || t.container || s.seated || t.seated) {
-            if let Some((cleared, over)) = self.heights(b, p, q) {
-                v += over;
-                if cleared {
-                    return v;
-                }
+        if let Some((cleared, over)) = said {
+            v += over;
+            if cleared {
+                return v;
             }
         }
         if s.faces & t.faces == 0 {
@@ -1392,11 +1625,10 @@ impl Live {
         v + ox * oy
     }
 
-    /// What part `r` is charged for where it stands by itself: off the board,
-    /// in what the intent keeps it out of, in a rule area's band.
+    /// What part `r` is charged for where it stands by itself, a rule area's
+    /// band apart: off the board, in what the intent keeps it out of.
     fn alone(&self, b: &Board, r: usize) -> f64 {
-        let (s, p) = (&b.parts[r], self.pose[r]);
-        let t = b.tab(r, p.a);
+        let s = &b.parts[r];
         let c = self.court[r];
         let (w, h) = (c[2] - c[0], c[3] - c[1]);
         let mut v = 0.0;
@@ -1414,6 +1646,8 @@ impl Live {
             }
         }
         if !s.intent.is_empty() {
+            let p = self.pose[r];
+            let t = b.tab(r, p.a);
             let g = at(&t.grade, p.x, p.y);
             let far = t.far.iter().map(|f| at(f, p.x, p.y));
             for &(kind, z, most, centre) in &s.intent {
@@ -1441,21 +1675,6 @@ impl Live {
                 v += (a - most).max(0.0) * k;
             }
         }
-        if s.banded {
-            if let Some(ask) = &b.ask.band {
-                let a = b.turns[p.a as usize];
-                let past: f64 = Python::attach(|py| {
-                    let got = ask.call1(py, (r, p.x, p.y, a)).and_then(|o| o.extract(py));
-                    got.unwrap_or_else(|e| {
-                        e.print(py);
-                        panic!("a rule area's band could not be asked")
-                    })
-                });
-                if past > 0.0 {
-                    v += (past * (w + h)).max(b.least);
-                }
-            }
-        }
         v
     }
 
@@ -1475,57 +1694,112 @@ impl Live {
                     continue;
                 }
                 let o = self.pose[q];
-                let tq = b.tab(q, o.a);
-                let c = at(&tq.rect, o.x, o.y);
+                let c = self.court[q];
                 if c[2] <= h[0] || h[2] <= c[0] || c[3] <= h[1] || h[3] <= c[1] {
                     continue;
                 }
                 v += t.holes.iter().map(|q| lap(&c, &at(q, p.x, p.y))).sum::<f64>();
                 v += t.court.iter().filter(|q| q.1 & s.sides != 0).map(|q| lap(&c, &at(&q.0, p.x, p.y))).sum::<f64>();
-                if let Some(k) = tq.padbox.map(|q| at(&q, o.x, o.y)) {
-                    v +=
-                        t.pins.iter().filter(|q| q.1 & s.sides != 0).map(|q| lap(&k, &at(&q.0, p.x, p.y))).sum::<f64>();
+                if let Some(k) = b.tab(q, o.a).padbox.map(|q| at(&q, o.x, o.y)) {
+                    v += t.pins.iter().filter(|q| q.1 & s.sides != 0).map(|q| lap(&k, &at(&q.0, p.x, p.y))).sum::<f64>();
                 }
             }
         }
         v
     }
 
-    /// The overlap (mm2) of every pair with a part of `mine`, each once, and
-    /// what those parts are charged by themselves. `moving` marks `mine`.
-    fn overlap_of(&self, b: &Board, mine: &[u32]) -> f64 {
-        let mut v = 0.0;
+    /// Each pair with a part of `mine` (marked `moving`) whose reaches meet,
+    /// once.
+    #[inline]
+    fn each_pair(&self, mine: &[u32], mut f: impl FnMut(usize, usize)) {
         for &p in mine {
             let p = p as usize;
-            v += self.alone(b, p);
-            let g = self.reach[p];
-            for (q, h) in self.reach.iter().enumerate() {
-                if (g[0] < h[2]) & (h[0] < g[2]) & (g[1] < h[3]) & (h[1] < g[3]) && q != p && !(self.moving[q] && q < p)
-                {
-                    v += self.pair(b, p, q);
+            self.reaches.near(&self.reach[p], |q| {
+                if q != p && !(self.moving[q] && q < p) {
+                    f(p, q);
                 }
-            }
+            });
         }
+    }
+
+    /// The overlap (mm2) of every pair with a part of `mine`, each once, and
+    /// what those parts are charged by themselves, as far as it is known here:
+    /// the pairs the heights have a say in go into `judged`, and a rule area's
+    /// band is left out. None of the rest can be below nothing.
+    fn overlap_least(&self, b: &Board, mine: &[u32], judged: &mut Vec<(u32, u32, Option<(bool, f64)>)>) -> f64 {
+        let mut v: f64 = mine.iter().map(|&r| self.alone(b, r as usize)).sum();
+        judged.clear();
+        self.each_pair(mine, |p, q| {
+            if b.judged(p, q) {
+                judged.push((p as u32, q as u32, None));
+            } else {
+                v += self.pair(b, p, q, None);
+            }
+        });
         if !b.frames.is_empty() {
             v += self.pins(b, mine);
         }
         v
     }
 
-    /// `overlap_of` for any parts, at their present poses.
+    /// ... and the rest of it, asked of Python: the heights' answers into
+    /// `judged`, each part's band into `bands`.
+    fn overlap_rest(
+        &self,
+        b: &Board,
+        mine: &[u32],
+        judged: &mut [(u32, u32, Option<(bool, f64)>)],
+        bands: &mut Vec<f64>,
+    ) -> f64 {
+        let mut v = 0.0;
+        for q in judged.iter_mut() {
+            q.2 = self.heights(b, q.0 as usize, q.1 as usize);
+            v += self.pair(b, q.0 as usize, q.1 as usize, q.2);
+        }
+        bands.clear();
+        bands.extend(mine.iter().map(|&r| self.banded(b, r as usize)));
+        v + bands.iter().sum::<f64>()
+    }
+
+    /// The overlap where the parts stand, from what Python said of them there.
+    fn overlap_was(&self, b: &Board, mine: &[u32], judged: &mut Vec<(u32, u32, Option<(bool, f64)>)>) -> f64 {
+        let mut v = self.overlap_least(b, mine, judged);
+        for &(p, q, _) in judged.iter() {
+            let said = self.judged.iter().find(|j| (j.0, j.1) == (p, q) || (j.0, j.1) == (q, p)).and_then(|j| j.2);
+            v += self.pair(b, p as usize, q as usize, said);
+        }
+        v + mine.iter().map(|&r| self.band[r as usize]).sum::<f64>()
+    }
+
+    /// The overlap of any parts, at their present poses, all of it asked for.
     pub fn overlap(&mut self, b: &Board, mine: &[u32]) -> f64 {
         for &r in mine {
             self.moving[r as usize] = true;
         }
-        let v = self.overlap_of(b, mine);
+        let (mut judged, mut bands) = (vec![], vec![]);
+        let v = self.overlap_least(b, mine, &mut judged);
+        let v = v + self.overlap_rest(b, mine, &mut judged, &mut bands);
         for &r in mine {
             self.moving[r as usize] = false;
         }
         v
     }
 
-    /// The overlap part `r` alone would have at `p`.
-    pub fn overlap_at(&mut self, b: &Board, r: usize, p: Pose) -> f64 {
+    /// The overlap part `r` alone would have at `p`: as far as it is known
+    /// here, and whether Python has a say in the rest.
+    pub fn overlap_at(&mut self, b: &Board, r: usize, p: Pose) -> (f64, bool) {
+        let was = self.pose[r];
+        self.put(b, r, p);
+        let mut judged = std::mem::take(&mut self.pend.judged);
+        let v = self.overlap_least(b, &[r as u32], &mut judged);
+        let open = !judged.is_empty() || (b.parts[r].banded && b.ask.band.is_some());
+        self.pend.judged = judged;
+        self.put(b, r, was);
+        (v, open)
+    }
+
+    /// ... and all of it.
+    pub fn overlap_whole(&mut self, b: &Board, r: usize, p: Pose) -> f64 {
         let was = self.pose[r];
         self.put(b, r, p);
         let v = self.overlap(b, &[r as u32]);
@@ -1533,7 +1807,7 @@ impl Live {
         v
     }
 
-    /// The parts whose boxes meet `g` (part `r`'s, grown) on a face r has, and
+    /// The parts whose boxes meet part `r`'s, grown, at `p` on a face r has, and
     /// that r would be charged for there.
     pub fn hits(&mut self, b: &Board, r: usize, p: Pose) -> Vec<u32> {
         let was = self.pose[r];
@@ -1541,11 +1815,14 @@ impl Live {
         let g = self.grown[r];
         let out = (0..b.parts.len())
             .filter(|&q| {
-                q != r && b.parts[r].faces & b.parts[q].faces != 0 && lap(&g, &self.grown[q]) > 0.0 && {
-                    let (s, t) = (&b.parts[r], &b.parts[q]);
-                    // a seated part's pairs are its seat's: still in the way
-                    s.seated || t.seated || self.pair(b, r, q) > 0.0
-                }
+                let (s, t) = (&b.parts[r], &b.parts[q]);
+                // a seated part's pairs are its seat's: still in the way
+                q != r
+                    && s.faces & t.faces != 0
+                    && lap(&g, &self.grown[q]) > 0.0
+                    && (s.seated
+                        || t.seated
+                        || self.pair(b, r, q, if b.judged(r, q) { self.heights(b, r, q) } else { None }) > 0.0)
             })
             .map(|q| q as u32)
             .collect();
@@ -1553,15 +1830,16 @@ impl Live {
         out
     }
 
-    /// Where part `r` stands for a moment, without its pads: for `shove`.
+    /// Where part `r` stands for a moment, without its pads: for a shove.
     pub fn stand(&mut self, b: &Board, r: usize, p: Pose) {
         self.put(b, r, p);
     }
 
     // -- trees ----------------------------------------------------------------
-    /// Net `m`'s tree at the pads' present places: its length and box, and, for
-    /// one that takes part in crossings, its edges with the parts at their ends.
-    fn tree(&mut self, b: &Board, m: usize, e: &mut Vec<R4>, eo: &mut Vec<[u32; 2]>) -> (f64, R4) {
+    /// Net `m`'s tree at the pads' present places: its length and box, its edges
+    /// as the pads they join added to `ep`, and, for a net that takes part in
+    /// crossings, as they lie to `e`.
+    fn tree(&mut self, b: &Board, m: usize, e: &mut Vec<R4>, ep: &mut Vec<[u32; 2]>) -> (f64, R4) {
         let net = &b.nets[m];
         let k = net.pads.len();
         if k < 2 || !(net.w > 0.0 || net.cong) {
@@ -1574,19 +1852,19 @@ impl Live {
             if s[0] == s[2] && s[1] == s[3] {
                 return (0.0, NOWHERE);
             }
+            ep.push([g as u32, h as u32]);
             if net.signal {
                 e.push(s);
-                eo.push([b.pad_part[g], b.pad_part[h]]);
             }
             return ((s[0] - s[2]).abs() + (s[1] - s[3]).abs(), seg_box(&s));
         }
         let s = &mut self.s;
         if !net.signal {
-            return length(net, x, y, s);
+            return rail_tree(net, x, y, s, ep);
         }
         // Prim from the first point in reading order, the first of equal keys
         s.order.clear();
-        s.order.extend(net.pads.iter().map(|&g| (x[g as usize], y[g as usize], b.pad_part[g as usize])));
+        s.order.extend(net.pads.iter().map(|&g| (x[g as usize], y[g as usize], g)));
         s.order.sort_by(|p, q| (p.0, p.1).partial_cmp(&(q.0, q.1)).unwrap_or(std::cmp::Ordering::Equal));
         s.order.dedup_by(|q, p| q.0 == p.0 && q.1 == p.1);
         let k = s.order.len();
@@ -1616,7 +1894,7 @@ impl Live {
             total += d;
             let (f, t) = (o[s.from[j] as usize], o[j]);
             e.push([f.0, f.1, t.0, t.1]);
-            eo.push([f.2, t.2]);
+            ep.push([f.2, t.2]);
             for i in 0..k {
                 let v = (t.0 - o[i].0).abs() + (t.1 - o[i].1).abs();
                 if v < s.best[i] {
@@ -1628,13 +1906,30 @@ impl Live {
         (total, bx)
     }
 
-    /// Net `m`'s edges into its place in the list.
-    fn lay(&mut self, b: &Board, m: usize, e: &[R4], eo: &[[u32; 2]]) {
+    /// Net `m`'s edges into its stretch of the list, and their lengths to the
+    /// pads they join.
+    fn lay(&mut self, b: &Board, m: usize, e: &[R4], ep: &[[u32; 2]]) {
+        for &g in &b.nets[m].pads {
+            self.hang[g as usize] = 0.0;
+        }
+        for &[g, h] in ep {
+            let (g, h) = (g as usize, h as usize);
+            let l = (self.px[g] - self.px[h]).abs() + (self.py[g] - self.py[h]).abs();
+            let l = if b.pad_part[g] == b.pad_part[h] { l / 2.0 } else { l };
+            self.hang[g] += l;
+            self.hang[h] += l;
+        }
+        if m >= b.signals {
+            return;
+        }
         let at = b.nets[m].slot;
-        for (k, (s, o)) in e.iter().zip(eo).enumerate() {
+        for (k, (s, o)) in e.iter().zip(ep).enumerate() {
             self.e[at + k] = *s;
-            self.eb[at + k] = seg_box(s);
-            self.eo[at + k] = *o;
+            self.es.set(at + k, &seg_box(s));
+            self.ep[at + k] = *o;
+        }
+        for k in e.len()..self.en[m] as usize {
+            self.es.set(at + k, &NOWHERE);
         }
         self.en[m] = e.len() as u32;
     }
@@ -1645,71 +1940,92 @@ impl Live {
         s..s + self.en[m] as usize
     }
 
-    /// Edge (`s`, its box `sb`) against net `o`'s: how many it crosses.
+    /// The other nets' edges edge `s` crosses, those of the nets `touched` left
+    /// out: the net of each.
     #[inline]
-    fn crossed(&self, b: &Board, s: &R4, sb: &R4, o: usize) -> u32 {
-        let r = self.slots(b, o);
-        let mut c = 0;
-        for (q, qb) in self.e[r.clone()].iter().zip(&self.eb[r]) {
-            if meet(sb, qb) && crosses(s, q) {
-                c += 1;
+    fn crossed(&self, b: &Board, s: &R4, mut f: impl FnMut(usize)) {
+        let sb = seg_box(s);
+        self.es.near(&sb, |i| {
+            let o = b.edge_net[i] as usize;
+            if self.touched[o] == 0 && meet(&sb, &seg_box(&self.e[i])) && crosses(s, &self.e[i]) {
+                f(o);
             }
-        }
-        c
+        });
     }
 
-    /// Net `m`'s crossings with every net from `first` on counted into the sums.
-    fn count_crossings(&mut self, b: &Board, m: usize, first: usize) {
+    /// Net `m`'s crossings with the nets not `touched` into the sums.
+    fn count_crossings(&mut self, b: &Board, m: usize) {
         let n = b.signals;
-        for o in first..n {
-            if o == m || !meet(&self.bx[m], &self.bx[o]) {
-                continue;
-            }
-            let c: u32 = self.slots(b, m).map(|k| self.crossed(b, &self.e[k], &self.eb[k], o)).sum();
-            if c > 0 {
-                self.xc[m * n + o] += c as u16;
-                self.xc[o * n + m] += c as u16;
-                self.xt[m] += c as i64;
-                self.xt[o] += c as i64;
-            }
+        self.touched[m] += 1; // never with itself
+        let mut c: Vec<usize> = vec![];
+        for k in self.slots(b, m) {
+            self.crossed(b, &self.e[k], |o| c.push(o));
+        }
+        self.touched[m] -= 1;
+        for o in c {
+            self.xc[m * n + o] += 1;
+            self.xc[o * n + m] += 1;
+            self.xt[m] += 1;
+            self.xt[o] += 1;
         }
     }
 
-    /// The weight of part `r`'s pads edge (`s`, `sb`) of net `m` runs over, its
-    /// own net's and its two ends' left out.
+    /// Edge `s` of net `m` between pads `ends` runs over pad `g`'s obstacle: its
+    /// weight; nothing for its own net's pads and its two ends' parts'.
     #[inline]
-    fn over_pads(&self, b: &Board, m: u32, s: &R4, sb: &R4, ends: &[u32; 2], r: usize) -> u32 {
-        if ends[0] == r as u32 || ends[1] == r as u32 || !meet(sb, &self.rows[r]) {
+    fn over_pad(&self, b: &Board, m: u32, s: &R4, sb: &R4, ends: &[u32; 2], g: usize) -> u32 {
+        let r = b.pad_part[g];
+        if b.pad_net[g] == m
+            || b.pad_part[ends[0] as usize] == r
+            || b.pad_part[ends[1] as usize] == r
+            || !meet(sb, &self.row[g])
+            || !touches(s, &self.row[g])
+        {
             return 0;
         }
-        let mut c = 0;
-        for g in b.pads(r) {
-            if meet(sb, &self.row[g]) && b.pad_net[g] != m && touches(s, &self.row[g]) {
-                c += b.pad_wt[g] as u32;
-            }
-        }
-        c
+        b.pad_wt[g] as u32
     }
 
-    /// Net `m`'s edges over the pads of part `only`, or of every part, counted.
-    fn count_pads(&mut self, b: &Board, m: usize, only: Option<usize>) {
+    /// Net `m`'s edges over every part's pads into the sums.
+    fn count_pads(&mut self, b: &Board, m: usize) {
         let n = b.parts.len();
-        let parts = match only {
-            Some(r) => r..r + 1,
-            None => 0..n,
-        };
-        for r in parts {
-            if !meet(&self.bx[m], &self.rows[r]) {
-                continue;
-            }
-            let c: u32 =
-                self.slots(b, m).map(|k| self.over_pads(b, m as u32, &self.e[k], &self.eb[k], &self.eo[k], r)).sum();
-            if c > 0 {
-                self.ph[m * n + r] += c as u16;
-                self.pn[m] += c as i64;
-                self.pp[r] += c as i64;
-            }
+        for k in self.slots(b, m) {
+            let (s, ends) = (self.e[k], self.ep[k]);
+            let sb = seg_box(&s);
+            let (ph, rows) = (&mut self.ph, &self.row);
+            let (mut all, pp) = (0i64, &mut self.pp);
+            self.rows.near(&sb, |g| {
+                let r = b.pad_part[g];
+                if b.pad_net[g] != m as u32
+                    && b.pad_part[ends[0] as usize] != r
+                    && b.pad_part[ends[1] as usize] != r
+                    && meet(&sb, &rows[g])
+                    && touches(&s, &rows[g])
+                {
+                    let w = b.pad_wt[g];
+                    ph[m * n + r as usize] += w;
+                    pp[r as usize] += w as i64;
+                    all += w as i64;
+                }
+            });
+            self.pn[m] += all;
         }
+    }
+
+    /// The edges of the nets not `touched` over part `r`'s pads: each one's net
+    /// and weight.
+    #[inline]
+    fn over_part(&self, b: &Board, r: usize, mut f: impl FnMut(usize, u32)) {
+        self.es.near(&self.hull[r], |i| {
+            let o = b.edge_net[i];
+            if self.touched[o as usize] == 0 {
+                let (s, sb) = (&self.e[i], seg_box(&self.e[i]));
+                let c: u32 = b.pads(r).map(|g| self.over_pad(b, o, s, &sb, &self.ep[i], g)).sum();
+                if c > 0 {
+                    f(o as usize, c);
+                }
+            }
+        });
     }
 
     // -- groups, hints, claims ------------------------------------------------
@@ -1924,61 +2240,93 @@ impl Live {
     }
 
     // -- decaps ---------------------------------------------------------------
-    /// Cluster `c`'s caps each at a site, every site taking one before any
-    /// takes two, at the least total distance; and the halo a cap pays a chip
-    /// whose tracks it stands in the way of, on a side its pin is not on.
-    fn cluster_cost(&mut self, b: &Board, c: usize, site: &mut Vec<u32>) -> f64 {
-        let k = &b.clusters[c];
-        let (m, ns) = (k.caps.len(), k.sites.len());
-        site.clear();
-        site.resize(m, NONE);
-        if ns == 0 {
-            return 0.0;
-        }
-        let mut d = std::mem::take(&mut self.s.cost);
-        d.clear();
-        d.resize(m * ns, 0.0);
-        for (i, &(cap, pad)) in k.caps.iter().enumerate() {
+    /// The distances of cluster `k.which`'s caps to its sites, those of a cap
+    /// that moved (or all, `whole` or when a chip did), and the least of each.
+    fn cluster_far(&self, b: &Board, k: &mut Matched, whole: bool) {
+        let c = &b.clusters[k.which as usize];
+        let (m, ns) = (c.caps.len(), c.sites.len());
+        k.far.resize(m * ns, 0.0);
+        k.low.resize(m, 0.0);
+        k.anew.clear();
+        let whole = whole || c.sites.iter().flatten().any(|q| self.moving[q.0]);
+        for (i, &(cap, pad)) in c.caps.iter().enumerate() {
+            if !(whole || self.moving[cap]) || ns == 0 {
+                continue;
+            }
+            k.anew.push(i as u32);
             let Some(pad) = pad else { continue };
             let [x, y] = self.pad(b, cap, pad);
-            for (j, s) in k.sites.iter().enumerate() {
+            let mut low = INF;
+            for (d, s) in k.far[i * ns..(i + 1) * ns].iter_mut().zip(&c.sites) {
                 let v = s.iter().map(|&(r, p)| self.pad(b, r, p)).fold(INF, |v, q| v.min((q[0] - x).hypot(q[1] - y)));
-                if v < INF {
-                    d[i * ns + j] = v;
+                *d = if v < INF { v } else { 0.0 };
+                low = low.min(*d);
+            }
+            k.low[i] = low;
+        }
+    }
+
+    /// Each of its caps at a site, every site taking one before any takes two,
+    /// at the least total distance; and the halo a cap pays a chip whose tracks
+    /// it stands in the way of, on a side its pin is not on.
+    fn cluster_cost(&self, b: &Board, k: &mut Matched) {
+        let c = &b.clusters[k.which as usize];
+        let (m, ns) = (c.caps.len(), c.sites.len());
+        k.site.clear();
+        k.site.resize(m, 0);
+        k.cost = 0.0;
+        if ns == 0 {
+            return;
+        }
+        if m == 1 {
+            k.site[0] = (0..ns).fold(0, |a, j| if k.far[j] < k.far[a] { j } else { a }) as u32;
+        } else if ns > 1 {
+            let n = ns * m.div_ceil(ns);
+            let far = &k.far;
+            let cost = |i: usize, j: usize| if i < m { far[i * ns + j % ns] + b.dearer * (j / ns) as f64 } else { 0.0 };
+            let p = &mut k.plan;
+            if k.anew.len() * 2 > m {
+                // most of it changed: from the beginning
+                for v in [&mut p.cap, &mut p.place] {
+                    v.clear();
+                    v.resize(n + 1, 0.0);
+                }
+                p.held.clear();
+                p.held.resize(n + 1, 0);
+                (0..n).for_each(|i| p.admit(i, n, cost));
+            } else {
+                for &i in &k.anew {
+                    for h in p.held.iter_mut().filter(|h| **h == i + 1) {
+                        *h = 0;
+                    }
+                    p.cap[i as usize + 1] = 0.0;
+                }
+                k.anew.iter().for_each(|&i| p.admit(i as usize, n, cost));
+            }
+            for (j, &i) in p.held.iter().enumerate().skip(1) {
+                if i as usize <= m {
+                    k.site[i as usize - 1] = ((j - 1) % ns) as u32;
                 }
             }
         }
-        let mut cost = 0.0;
-        if m == 1 {
-            let j = (0..ns).fold(0, |a, j| if d[j] < d[a] { j } else { a });
-            site[0] = j as u32;
-            cost = d[j];
-        } else {
-            assign(&d, m, ns, site);
-            for i in 0..m {
-                cost += d[i * ns + site[i] as usize];
-            }
-        }
-        self.s.cost = d;
-        if b.w.decaps > 0.0 && !k.chips.is_empty() {
+        k.cost = (0..m).map(|i| k.far[i * ns + k.site[i] as usize]).sum();
+        if b.w.decaps > 0.0 && !c.chips.is_empty() {
             let mut halo = 0.0;
-            for (i, &(cap, _)) in k.caps.iter().enumerate() {
+            for (i, &(cap, _)) in c.caps.iter().enumerate() {
                 if b.parts[cap].pads > b.small {
                     continue; // a bigger cap pays as any part does
                 }
-                for &ic in &k.chips {
+                for &ic in &c.chips {
                     if !self.near_enough(b, cap, ic) {
                         continue;
                     }
                     let t = b.tab(ic, self.pose[ic].a);
-                    let own =
-                        k.sites[site[i] as usize].iter().filter(|q| q.0 == ic).fold(0u8, |v, q| v | t.facing[q.1]);
+                    let own = c.sites[k.site[i] as usize].iter().filter(|q| q.0 == ic).fold(0u8, |v, q| v | t.facing[q.1]);
                     halo += self.halo_raw(b, cap, ic, own);
                 }
             }
-            cost += halo / b.w.decaps;
+            k.cost += halo / b.w.decaps;
         }
-        cost
     }
 
     // -- the room fine-pitch parts' tracks need ---------------------------------
@@ -2218,7 +2566,7 @@ impl Live {
             let g = grow(&at(&g, self.pose[p].x, self.pose[p].y), most);
             for &q in &b.keep_parts {
                 let q = q as usize;
-                if q != p && !(self.moving[q] && q < p) && meet(&g, &self.rows[q]) {
+                if q != p && !(self.moving[q] && q < p) && meet(&g, &self.hull[q]) {
                     v += self.keep_pair(b, p, q);
                 }
             }
@@ -2255,7 +2603,7 @@ impl Live {
         for (i, &y) in (c.i0 as usize..c.i1 as usize).zip(rows) {
             let row = i * g.nx;
             for (d, &x) in g.d[row + c.j0 as usize..row + c.j1 as usize].iter_mut().zip(cols) {
-                *d += sign * (y * x) as i32;
+                *d += sign * (y * x + 0.5) as i32;
             }
         }
         self.s.parts = f;
@@ -2276,7 +2624,7 @@ impl Live {
                 for (i, &y) in (c.i0 as usize..c.i1 as usize).zip(rows) {
                     let row = (l * g.ny + i) * g.nx;
                     for (d, &x) in g.u[row + c.j0 as usize..row + c.j1 as usize].iter_mut().zip(cols) {
-                        *d += sign * (y * x) as i32;
+                        *d += sign * (y * x + 0.5) as i32;
                     }
                 }
             }
@@ -2345,14 +2693,10 @@ impl Live {
         }
     }
 
-    /// The change a weighed move makes to the overflow squared, or None when
-    /// even the least it can be (the touched blocks' overflow gone) is more
-    /// than `cut`. The move's nets are in `pend`; its parts `mine` stand where
-    /// they would go, and stood at `was`.
-    fn congestion(&mut self, b: &Board, pend: &Pending, mine: &[u32], was: &[Pose], cut: f64) -> Option<f64> {
+    /// The blocks the move's old shares and pads touch, marked.
+    fn mark_old(&mut self, b: &Board, pend: &Pending, mine: &[u32], was: &[Pose]) {
         self.s.tick = self.s.tick.wrapping_add(1);
         self.s.blocks.clear();
-        // the blocks the old shares touch: all a move can relieve
         for &m in &pend.nets {
             if let Some(c) = self.nb[m as usize] {
                 self.mark(&c, |_, _| 0);
@@ -2363,10 +2707,20 @@ impl Live {
                 self.mark(&c, |_, _| i32::MAX as i64);
             }
         }
-        let relief: f64 = self.s.blocks.iter().map(|&k| self.grid.sq[k as usize]).sum();
-        if -relief > cut {
-            return None;
-        }
+    }
+
+    /// All the overflow squared a move can relieve: that of the blocks its old
+    /// shares and pads touch.
+    fn relief(&mut self, b: &Board, pend: &Pending, mine: &[u32], was: &[Pose]) -> f64 {
+        self.mark_old(b, pend, mine, was);
+        self.s.blocks.iter().map(|&k| self.grid.sq[k as usize]).sum()
+    }
+
+    /// The change a weighed move makes to the overflow squared. The move's nets
+    /// are in `pend`; its parts `mine` stand where they would go, and stood at
+    /// `was`.
+    fn congestion(&mut self, b: &Board, pend: &Pending, mine: &[u32], was: &[Pose]) -> f64 {
+        self.mark_old(b, pend, mine, was);
         let mut fresh = std::mem::take(&mut self.s.fresh);
         fresh.clear();
         for (k, &m) in pend.nets.iter().enumerate() {
@@ -2395,7 +2749,7 @@ impl Live {
         }
         let v = self.overflow_change(b, pend, &fresh, mine, was);
         self.s.fresh = fresh;
-        Some(v)
+        v
     }
 
     fn overflow_change(
@@ -2447,7 +2801,7 @@ impl Live {
             let k = k as usize;
             let (i0, j0) = ((k / g.bw) * BL, (k % g.bw) * BL);
             let (i1, j1) = ((i0 + BL).min(g.ny), (j0 + BL).min(g.nx));
-            let mut d = [0i32; BL * BL];
+            let mut o = g.past(k);
             let mut under = false;
             for (n, (c, sign, on, at)) in shares.iter().enumerate() {
                 let (r0, r1) = (i0.max(c.i0 as usize), i1.min(c.i1 as usize));
@@ -2457,42 +2811,42 @@ impl Live {
                 }
                 let cols = at + (c.i1 - c.i0) as usize;
                 let xs = &f[cols + c0 - c.j0 as usize..cols + c1 - c.j0 as usize];
-                if n >= nets && !under {
+                let rows = &f[at + r0 - c.i0 as usize..at + r1 - c.i0 as usize];
+                if n < nets {
+                    for (i, &y) in (r0 - i0..).zip(rows) {
+                        let y = y * *sign as f32;
+                        let half = 0.5 * *sign as f32;
+                        for (v, &x) in o[i * BL + c0 - j0..].iter_mut().zip(xs) {
+                            *v += (y * x + half) as i32;
+                        }
+                    }
+                    continue;
+                }
+                if !under {
                     under = true;
                     used.fill(0);
                 }
-                for i in r0..r1 {
-                    let y = f[at + i - c.i0 as usize];
-                    let o = (i - i0) * BL + c0 - j0;
-                    if n < nets {
-                        for (v, &x) in d[o..o + xs.len()].iter_mut().zip(xs) {
-                            *v += sign * (y * x) as i32;
-                        }
-                    } else {
-                        for l in (0..g.nl).filter(|l| on >> l & 1 == 1) {
-                            let o = l * BL * BL + o;
-                            for (v, &x) in used[o..o + xs.len()].iter_mut().zip(xs) {
-                                *v += sign * (y * x) as i32;
-                            }
+                for l in (0..g.nl).filter(|l| on >> l & 1 == 1) {
+                    for (i, &y) in (r0 - i0..).zip(rows) {
+                        for (v, &x) in used[l * BL * BL + i * BL + c0 - j0..].iter_mut().zip(xs) {
+                            *v += sign * (y * x + 0.5) as i32;
                         }
                     }
                 }
             }
-            let mut sq = 0.0f32;
-            for i in i0..i1 {
-                let row = i * g.nx;
-                for j in j0..j1 {
-                    let o = (i - i0) * BL + j - j0;
-                    let room = if under && (0..g.nl).any(|l| used[l * BL * BL + o] != 0) {
-                        g.room((0..g.nl).map(|l| g.u[l * size + row + j] + used[l * BL * BL + o]))
-                    } else {
-                        g.k[row + j]
-                    };
-                    let v = (g.d[row + j] + d[o] - room).max(0) as f32;
-                    sq += v * v;
+            if under {
+                // a cell with other pads on it has other room
+                for i in i0..i1 {
+                    for j in j0..j1 {
+                        let (c, n) = (i * g.nx + j, (i - i0) * BL + j - j0);
+                        if (0..g.nl).any(|l| used[l * BL * BL + n] != 0) {
+                            let room = g.room((0..g.nl).map(|l| g.u[l * size + c] + used[l * BL * BL + n]));
+                            o[n] += g.k[c] - room;
+                        }
+                    }
                 }
             }
-            change += sq as f64 / (FP * FP) - g.sq[k];
+            change += squared(&o) - g.sq[k];
         }
         (self.s.hot, self.s.parts, self.s.shares, self.s.used) = (hot, f, shares, used);
         change
@@ -2535,104 +2889,144 @@ impl Live {
     /// together are below `cut` or not above 0 -- unless `keep` is false, when
     /// it is only weighed. A move refused before all is weighed reports the
     /// least it would have cost.
+    ///
+    /// What is dear is weighed last: the big rails' trees, the caps of a large
+    /// cluster matched to their sites, the congestion, the questions only Python
+    /// answers. Until then each stands for the least it can come to -- a net, its
+    /// tree without the edges at the parts that move (the tree over the others
+    /// holds all its edges between them); a cluster, each cap at its nearest site;
+    /// the grid, its touched blocks' overflow gone.
     pub fn weigh(&mut self, b: &Board, new: &[(u32, Pose)], lam: f64, cut: f64, keep: bool) -> Weighed {
         let w = &b.w;
         let (mut mine, mut was) = (std::mem::take(&mut self.mine), std::mem::take(&mut self.was));
+        let mut pend = std::mem::take(&mut self.pend);
         mine.clear();
         mine.extend(new.iter().map(|q| q.0));
         mine.sort_unstable();
         was.clear();
+        pend.nets.clear();
         for &r in &mine {
             was.push(self.pose[r as usize]);
             self.moving[r as usize] = true;
-        }
-        let mut pend = std::mem::take(&mut self.pend);
-        pend.nets.clear();
-        for &r in &mine {
             for &m in &b.parts[r as usize].nets {
-                if !self.touched[m as usize] && (b.nets[m as usize].w > 0.0 || b.nets[m as usize].cong) {
-                    self.touched[m as usize] = true;
+                if self.touched[m as usize] == 0 && (b.nets[m as usize].w > 0.0 || b.nets[m as usize].cong) {
+                    self.touched[m as usize] = 1;
                     pend.nets.push(m);
                 }
             }
         }
-        // the nets that take part in crossings first, the small ones first
         pend.nets.sort_unstable_by_key(|&m| (!b.nets[m as usize].signal, b.nets[m as usize].pads.len(), m));
         let sig = pend.nets.iter().take_while(|&&m| b.nets[m as usize].signal).count();
-
+        pend.least.clear();
+        for (k, &m) in pend.nets.iter().enumerate() {
+            self.touched[m as usize] = k as u32 + 1;
+            pend.least.push(self.len[m as usize]);
+        }
+        for &r in &mine {
+            for g in b.pads(r as usize) {
+                let k = self.touched[b.pad_net[g] as usize] as usize;
+                if k > 0 {
+                    pend.least[k - 1] -= self.hang[g];
+                }
+            }
+        }
+        let mut due = 0.0;
+        for (l, &m) in pend.least.iter_mut().zip(&pend.nets) {
+            *l = l.max(0.0) * b.nets[m as usize].w;
+            due += *l;
+        }
+        let was_over = self.overlap_was(b, &mine, &mut pend.judged);
         let before = self.before(b, &mine, &pend, sig);
-        let was_over = self.overlap_of(b, &mine);
         for &(r, p) in new {
             self.put(b, r as usize, p);
         }
-        let over = self.overlap_of(b, &mine) - was_over;
-        // what it costs at least, with the terms weighed so far
+        let mut over = self.overlap_least(b, &mine, &mut pend.judged) - was_over;
+        // what it costs with the terms weighed so far; with what is still due it
+        // costs at least that much more, less what the grid may be relieved of
         let mut acc = lam * over - before;
-        let all_cong = w.cong * self.grid.sum;
-        let mut live = !(acc - all_cong >= cut && acc - all_cong > 0.0);
-        let mut weighed = false;
-        let mut cong = 0.0;
+        let mut relief = w.cong * self.grid.sum;
+        let (mut live, mut weighed) = (false, false);
         'weighing: {
-            if !live {
-                break 'weighing;
-            }
-            weighed = true;
-            live = false;
-            for &r in &mine {
-                self.put_pads(b, r as usize);
-            }
             macro_rules! dear {
-                ($slack:expr) => {
-                    if acc - $slack >= cut && acc - $slack > 0.0 {
+                () => {
+                    let least = acc + due - relief;
+                    if least >= cut && least > 0.0 {
                         break 'weighing;
                     }
                 };
+            }
+            dear!();
+            weighed = true;
+            for &r in &mine {
+                self.put_pads(b, r as usize);
             }
             pend.len.clear();
             pend.bx.clear();
             pend.from.clear();
             pend.e.clear();
-            pend.eo.clear();
-            for &m in &pend.nets {
-                pend.from.push(pend.e.len());
-                let (l, bx) = self.tree(b, m as usize, &mut pend.e, &mut pend.eo);
-                acc += b.nets[m as usize].w * l;
+            pend.ep.clear();
+            for k in 0..sig {
+                let m = pend.nets[k] as usize;
+                pend.from.push(pend.ep.len());
+                let (l, bx) = self.tree(b, m, &mut pend.e, &mut pend.ep);
                 pend.len.push(l);
                 pend.bx.push(bx);
-                dear!(all_cong);
+                acc += b.nets[m].w * l;
+                due -= pend.least[k];
+                dear!();
             }
-            pend.from.push(pend.e.len());
             self.local_terms(b, &mine, &mut pend, &mut acc);
-            dear!(all_cong);
             acc += self.halo_with(b, &mine);
             if !b.keep.is_empty() {
                 acc += w.keep * self.keep_with(b, &mine);
             }
-            dear!(all_cong);
-            let most = if cut < INF { cut.max(0.0) + all_cong - acc } else { INF };
-            let c = self.new_crossings(b, &pend, sig, if w.cross > 0.0 { most / w.cross } else { INF });
-            acc += w.cross * c as f64;
-            dear!(all_cong);
+            for k in &pend.clusters {
+                due += w.decaps * k.low.iter().sum::<f64>();
+            }
+            dear!();
+            if relief > 0.0 && acc + due >= cut {
+                // only the grid could save it: by how much, at most
+                relief = w.cong * self.relief(b, &pend, &mine, &was);
+                dear!();
+            }
+            let room = |acc: f64, due: f64, w: f64| if cut < INF { (cut.max(0.0) + relief - acc - due) / w } else { INF };
+            if w.cross > 0.0 {
+                acc += w.cross * self.new_crossings(b, &mut pend, sig, room(acc, due, w.cross)) as f64;
+                dear!();
+            }
             if w.pads > 0.0 {
-                let most = if cut < INF { cut.max(0.0) + all_cong - acc } else { INF };
-                acc += w.pads * self.new_pad_hits(b, &pend, sig, &mine, most / w.pads) as f64;
-                dear!(all_cong);
+                acc += w.pads * self.new_pad_hits(b, &pend, sig, &mine, room(acc, due, w.pads)) as f64;
+                dear!();
             }
+            for k in pend.clusters.iter_mut() {
+                due -= w.decaps * k.low.iter().sum::<f64>();
+                self.cluster_cost(b, k);
+                acc += w.decaps * k.cost;
+                dear!();
+            }
+            for k in sig..pend.nets.len() {
+                let m = pend.nets[k] as usize;
+                pend.from.push(pend.ep.len());
+                let (l, bx) = self.tree(b, m, &mut pend.e, &mut pend.ep);
+                pend.len.push(l);
+                pend.bx.push(bx);
+                acc += b.nets[m].w * l;
+                due -= pend.least[k];
+                dear!();
+            }
+            pend.from.push(pend.ep.len());
             if w.cong > 0.0 {
-                let got =
-                    self.congestion(b, &pend, &mine, &was, if cut < INF { (cut.max(0.0) - acc) / w.cong } else { INF });
-                match got {
-                    Some(v) => cong = w.cong * v,
-                    None => {
-                        cong = -all_cong;
-                        break 'weighing;
-                    }
-                }
+                acc += w.cong * self.congestion(b, &pend, &mine, &was);
+                relief = 0.0;
+                dear!();
             }
+            let rest = self.overlap_rest(b, &mine, &mut pend.judged, &mut pend.bands);
+            over += rest;
+            acc += lam * rest;
+            dear!();
             live = true;
         }
-        let delta = acc + cong;
-        let kept = live && keep && (delta <= 0.0 || delta < cut);
+        let kept = live && keep;
         if kept {
             self.take(b, &pend, sig, &mine, &was);
         } else {
@@ -2647,11 +3041,10 @@ impl Live {
             self.moving[r as usize] = false;
         }
         for &m in &pend.nets {
-            self.touched[m as usize] = false;
+            self.touched[m as usize] = 0;
         }
-        (self.mine, self.was) = (mine, was);
-        self.pend = pend;
-        Weighed { kept, cost: delta - lam * over, over }
+        (self.mine, self.was, self.pend) = (mine, was, pend);
+        Weighed { kept, cost: acc - lam * over, over }
     }
 
     /// What the parts of `mine` and their nets cost where they stand, the
@@ -2674,7 +3067,7 @@ impl Live {
                 0 => b.claims[k].weight * (w.claims * self.claim[k].0 + w.over * self.claim[k].1),
                 1 => w.groups * self.group[k],
                 2 => Self::hint_cost(&b.hints[k], self.hint[k].0),
-                3 => w.decaps * self.cluster[k],
+                3 => w.decaps * self.cluster[k].cost,
                 4 => w.templates * self.template[k],
                 _ => w.limits * self.limit_over(b, k, self.limit[k]),
             }
@@ -2711,6 +3104,8 @@ impl Live {
         }
     }
 
+    /// Those terms after the move, added to `acc`; a decap cluster's distances
+    /// alone.
     fn local_terms(&mut self, b: &Board, mine: &[u32], pend: &mut Pending, acc: &mut f64) {
         let w = &b.w;
         let mut all = std::mem::take(&mut self.s.local);
@@ -2719,9 +3114,9 @@ impl Live {
         pend.claims.clear();
         pend.groups.clear();
         pend.hints.clear();
-        pend.clusters.clear();
         pend.templates.clear();
         pend.limits.clear();
+        let mut clusters = 0;
         for &(kind, k) in &all {
             match kind {
                 0 => {
@@ -2740,13 +3135,19 @@ impl Live {
                     pend.hints.push((k as u32, v, at));
                 }
                 3 => {
-                    let i = pend.clusters.len();
-                    if pend.sites.len() <= i {
-                        pend.sites.push(vec![]);
+                    if pend.clusters.len() <= clusters {
+                        pend.clusters.push(Matched::default());
                     }
-                    let v = self.cluster_cost(b, k, &mut pend.sites[i]);
-                    *acc += w.decaps * v;
-                    pend.clusters.push((k as u32, v));
+                    let c = &mut pend.clusters[clusters];
+                    clusters += 1;
+                    c.which = k as u32;
+                    let old = &self.cluster[k];
+                    c.far.clone_from(&old.far);
+                    c.low.clone_from(&old.low);
+                    c.plan.cap.clone_from(&old.plan.cap);
+                    c.plan.place.clone_from(&old.plan.place);
+                    c.plan.held.clone_from(&old.plan.held);
+                    self.cluster_far(b, c, false);
                 }
                 4 => {
                     let v = self.template_cost(b, k);
@@ -2771,49 +3172,54 @@ impl Live {
                 }
             }
         }
+        pend.clusters.truncate(clusters);
         self.s.local = all;
     }
 
     /// The crossings of the move's new edges with every other net's and with
     /// each other; counting stops past `most`.
-    fn new_crossings(&self, b: &Board, pend: &Pending, sig: usize, most: f64) -> u32 {
+    fn new_crossings(&self, b: &Board, pend: &mut Pending, sig: usize, most: f64) -> u32 {
         let mut c = 0u32;
-        let all = pend.bx[..sig].iter().fold(NOWHERE, |h, q| hull(&h, q));
-        for o in 0..b.signals {
-            if self.touched[o] || !meet(&all, &self.bx[o]) {
-                continue;
+        for s in &pend.e {
+            self.crossed(b, s, |_| c += 1);
+            if c as f64 > most {
+                return c;
             }
-            for k in 0..sig {
-                if !meet(&pend.bx[k], &self.bx[o]) {
-                    continue;
-                }
-                for s in &pend.e[pend.from[k]..pend.from[k + 1]] {
-                    let sb = seg_box(s);
-                    if meet(&sb, &self.bx[o]) {
-                        c += self.crossed(b, s, &sb, o);
+        }
+        if sig < 2 {
+            return c;
+        }
+        pend.es.empty(pend.e.len());
+        for (i, s) in pend.e.iter().enumerate() {
+            pend.es.set(i, &seg_box(s));
+        }
+        for k in 0..sig {
+            let own = pend.from[k]..self.edges_to(pend, sig, k);
+            for s in &pend.e[own.clone()] {
+                let sb = seg_box(s);
+                pend.es.near(&sb, |i| {
+                    // each pair once: from the net further on
+                    if i < own.start && meet(&sb, &seg_box(&pend.e[i])) && crosses(s, &pend.e[i]) {
+                        c += 1;
                     }
-                }
+                });
             }
             if c as f64 > most {
                 return c;
             }
         }
-        for k in 0..sig {
-            for j in 0..k {
-                if !meet(&pend.bx[k], &pend.bx[j]) {
-                    continue;
-                }
-                for s in &pend.e[pend.from[k]..pend.from[k + 1]] {
-                    let sb = seg_box(s);
-                    for q in &pend.e[pend.from[j]..pend.from[j + 1]] {
-                        if meet(&sb, &seg_box(q)) && crosses(s, q) {
-                            c += 1;
-                        }
-                    }
-                }
-            }
-        }
         c
+    }
+
+    /// Where the edges of the move's net `k` end: the last of the `sig` that take
+    /// part in crossings is not followed yet.
+    #[inline]
+    fn edges_to(&self, pend: &Pending, sig: usize, k: usize) -> usize {
+        if k + 1 < sig {
+            pend.from[k + 1]
+        } else {
+            pend.e.len()
+        }
     }
 
     /// The weight of the pads in the way of the move's new edges, and of the
@@ -2822,29 +3228,18 @@ impl Live {
     fn new_pad_hits(&self, b: &Board, pend: &Pending, sig: usize, mine: &[u32], most: f64) -> u32 {
         let mut c = 0u32;
         for k in 0..sig {
-            let (bx, m) = (&pend.bx[k], pend.nets[k]);
-            let (e, eo) = (&pend.e[pend.from[k]..pend.from[k + 1]], &pend.eo[pend.from[k]..pend.from[k + 1]]);
-            for (r, rows) in self.rows.iter().enumerate() {
-                if meet(bx, rows) {
-                    for (s, o) in e.iter().zip(eo) {
-                        c += self.over_pads(b, m, s, &seg_box(s), o, r);
-                    }
+            let m = pend.nets[k];
+            for i in pend.from[k]..self.edges_to(pend, sig, k) {
+                let (s, ends) = (&pend.e[i], &pend.ep[i]);
+                let sb = seg_box(s);
+                self.rows.near(&sb, |g| c += self.over_pad(b, m, s, &sb, ends, g));
+                if c as f64 > most {
+                    return c;
                 }
-            }
-            if c as f64 > most {
-                return c;
             }
         }
         for &r in mine {
-            let r = r as usize;
-            for o in 0..b.signals {
-                if self.touched[o] || !meet(&self.bx[o], &self.rows[r]) {
-                    continue;
-                }
-                for k in self.slots(b, o) {
-                    c += self.over_pads(b, o as u32, &self.e[k], &self.eb[k], &self.eo[k], r);
-                }
-            }
+            self.over_part(b, r as usize, |_, w| c += w);
             if c as f64 > most {
                 return c;
             }
@@ -2887,43 +3282,31 @@ impl Live {
                 }
             }
         }
-        for (k, &m) in pend.nets.iter().enumerate() {
-            self.len[m as usize] = pend.len[k];
-            self.bx[m as usize] = pend.bx[k];
-            if k < sig {
-                let r = pend.from[k]..pend.from[k + 1];
-                self.lay(b, m as usize, &pend.e[r.clone()], &pend.eo[r]);
-            }
-        }
-        // ... and as they now are back in, a pair of the move's own nets once
-        for &m in &pend.nets[..sig] {
-            self.touched[m as usize] = false;
-        }
-        for &m in &pend.nets[..sig] {
-            let m = m as usize;
-            self.touched[m] = true;
-            let was = std::mem::take(&mut self.touched);
-            for o in 0..s {
-                if was[o] || !meet(&self.bx[m], &self.bx[o]) {
-                    continue;
-                }
-                let c: u32 = self.slots(b, m).map(|k| self.crossed(b, &self.e[k], &self.eb[k], o)).sum();
-                if c > 0 {
-                    self.xc[m * s + o] = c as u16;
-                    self.xc[o * s + m] = c as u16;
-                    self.xt[m] += c as i64;
-                    self.xt[o] += c as i64;
-                }
-            }
-            self.touched = was;
-            self.count_pads(b, m, None);
-        }
+        // ... and as they now are back in: the other nets' over the moved parts'
+        // pads, then the move's own nets', a pair of them once
         for &r in mine {
-            for m in 0..s {
-                if !self.touched[m] {
-                    self.count_pads(b, m, Some(r as usize));
-                }
+            let mut over: Vec<(usize, u32)> = vec![];
+            self.over_part(b, r as usize, |m, w| over.push((m, w)));
+            for (m, w) in over {
+                self.ph[m * n + r as usize] += w as u16;
+                self.pn[m] += w as i64;
+                self.pp[r as usize] += w as i64;
             }
+        }
+        for (k, &m) in pend.nets.iter().enumerate() {
+            let m = m as usize;
+            self.len[m] = pend.len[k];
+            self.bx[m] = pend.bx[k];
+            let r = pend.from[k]..pend.from[k + 1];
+            self.lay(b, m, if k < sig { &pend.e[r.clone()] } else { &[] }, &pend.ep[r]);
+        }
+        for &m in &pend.nets[..sig] {
+            self.touched[m as usize] = 0;
+        }
+        for &m in &pend.nets[..sig] {
+            self.count_crossings(b, m as usize);
+            self.touched[m as usize] = 1;
+            self.count_pads(b, m as usize);
         }
         for &(k, c, o) in &pend.claims {
             self.claim[k as usize] = (c, o);
@@ -2934,9 +3317,8 @@ impl Live {
         for &(k, v, at) in &pend.hints {
             self.hint[k as usize] = (v, at);
         }
-        for (i, &(k, v)) in pend.clusters.iter().enumerate() {
-            self.cluster[k as usize] = v;
-            self.site[k as usize].clone_from(&pend.sites[i]);
+        for k in &pend.clusters {
+            self.cluster[k.which as usize].clone_from(k);
         }
         for &(k, v) in &pend.templates {
             self.template[k as usize] = v;
@@ -2944,6 +3326,14 @@ impl Live {
         for (i, &(k, v)) in pend.limits.iter().enumerate() {
             self.limit[k as usize] = v;
             self.pair[k as usize].clone_from(&pend.pairs[i]);
+        }
+        if b.ask.heights.is_some() {
+            let moving = &self.moving;
+            self.judged.retain(|q| !(moving[q.0 as usize] || moving[q.1 as usize]));
+            self.judged.extend_from_slice(&pend.judged);
+        }
+        for (&r, &v) in mine.iter().zip(&pend.bands) {
+            self.band[r as usize] = v;
         }
         if b.w.cong > 0.0 {
             self.take_grid(b, pend, mine, was);
@@ -2962,7 +3352,7 @@ impl Live {
             hints: b.hints.iter().zip(&self.hint).map(|(h, v)| Self::hint_cost(h, v.0)).collect(),
             claims: b.claims.iter().zip(&self.claim).map(|(c, v)| c.weight * v.0).sum(),
             claim_limits: b.claims.iter().zip(&self.claim).map(|(c, v)| c.weight * v.1).sum(),
-            decaps: self.cluster.iter().sum(),
+            decaps: self.cluster.iter().map(|k| k.cost).sum(),
             templates: self.template.iter().sum(),
             limits: (0..b.limits.len()).map(|l| self.limit_over(b, l, self.limit[l])).sum(),
             congestion: if w.cong > 0.0 { self.grid.sum } else { 0.0 },
@@ -2993,49 +3383,76 @@ impl Live {
     }
 }
 
-/// Net `net`'s tree length and box alone: Prim over points swapped out of the
-/// way as they join.
-fn length(net: &Net, x: &[f64], y: &[f64], s: &mut Scratch) -> (f64, R4) {
+/// The tree of a net that takes no part in crossings -- a rail, of hundreds of
+/// pads on a large board -- by its length and box, its edges added to `ep`:
+/// Prim, the points side by side and swapped out of the way as they join.
+fn rail_tree(net: &Net, x: &[f64], y: &[f64], s: &mut Scratch, ep: &mut Vec<[u32; 2]>) -> (f64, R4) {
+    const L: usize = 8;
+    let mut bx = NOWHERE;
     s.xs.clear();
     s.ys.clear();
-    s.xs.extend(net.pads.iter().map(|&g| x[g as usize]));
-    s.ys.extend(net.pads.iter().map(|&g| y[g as usize]));
-    let (xs, ys) = (&mut s.xs[..], &mut s.ys[..]);
-    let mut bx = NOWHERE;
-    for (&x, &y) in xs.iter().zip(ys.iter()) {
-        bx = [bx[0].min(x), bx[1].min(y), bx[2].max(x), bx[3].max(y)];
+    for &g in &net.pads {
+        let (u, v) = (x[g as usize], y[g as usize]);
+        bx = [bx[0].min(u), bx[1].min(v), bx[2].max(u), bx[3].max(v)];
+        s.xs.push(u as f32);
+        s.ys.push(v as f32);
     }
-    let mut k = xs.len() - 1;
-    let (mut tx, mut ty) = (xs[k], ys[k]);
-    s.best.clear();
-    s.best.resize(k, INF);
+    s.pad.clone_from(&net.pads);
+    let mut k = s.xs.len() - 1;
+    let (mut tx, mut ty, mut t) = (s.xs[k], s.ys[k], s.pad[k]);
+    s.low.clear();
+    s.low.resize(k, f32::INFINITY);
+    s.to.clear();
+    s.to.resize(k, 0);
     let mut total = 0.0;
     while k > 0 {
-        let best = &mut s.best[..k];
-        let mut low = [INF; 4];
-        let whole = k & !3;
-        for ((q, x), y) in best.chunks_exact_mut(4).zip(xs[..k].chunks_exact(4)).zip(ys[..k].chunks_exact(4)) {
-            for l in 0..4 {
+        let (low, to, xs, ys) = (&mut s.low[..k], &mut s.to[..k], &s.xs[..k], &s.ys[..k]);
+        let (mut best, mut at) = ([f32::INFINITY; L], [0u32; L]);
+        let whole = k - k % L;
+        let mut i = 0;
+        while i < whole {
+            let (q, o, x, y) = (&mut low[i..i + L], &mut to[i..i + L], &xs[i..i + L], &ys[i..i + L]);
+            for l in 0..L {
                 let v = (x[l] - tx).abs() + (y[l] - ty).abs();
-                q[l] = if v < q[l] { v } else { q[l] };
-                low[l] = if q[l] < low[l] { q[l] } else { low[l] };
+                let nearer = v < q[l];
+                q[l] = if nearer { v } else { q[l] };
+                o[l] = if nearer { t } else { o[l] };
+                let least = q[l] < best[l];
+                best[l] = if least { q[l] } else { best[l] };
+                at[l] = if least { (i + l) as u32 } else { at[l] };
+            }
+            i += L;
+        }
+        let (mut d, mut j) = (best[0], at[0] as usize);
+        for l in 1..L {
+            if best[l] < d {
+                d = best[l];
+                j = at[l] as usize;
             }
         }
-        let mut d = low[0].min(low[1]).min(low[2].min(low[3]));
         for i in whole..k {
-            best[i] = best[i].min((xs[i] - tx).abs() + (ys[i] - ty).abs());
-            d = d.min(best[i]);
+            let v = (xs[i] - tx).abs() + (ys[i] - ty).abs();
+            if v < low[i] {
+                low[i] = v;
+                to[i] = t;
+            }
+            if low[i] < d {
+                d = low[i];
+                j = i;
+            }
         }
-        let j = best.iter().position(|&v| v == d).unwrap_or(0);
-        total += d;
-        tx = xs[j];
-        ty = ys[j];
+        let g = s.pad[j];
+        total += (x[g as usize] - x[to[j] as usize]).abs() + (y[g as usize] - y[to[j] as usize]).abs();
+        ep.push([to[j], g]);
+        (tx, ty, t) = (s.xs[j], s.ys[j], g);
         k -= 1;
-        xs[j] = xs[k];
-        ys[j] = ys[k];
-        best[j] = best[k];
+        for v in [&mut s.xs, &mut s.ys, &mut s.low] {
+            v[j] = v[k];
+        }
+        s.pad[j] = s.pad[k];
+        s.to[j] = s.to[k];
     }
-    (if bx[0] == bx[2] && bx[1] == bx[3] { 0.0 } else { total }, bx)
+    (total, bx)
 }
 
 /// The shortfall squared of the room two boxes' fronts ask for, on the axis
@@ -3062,65 +3479,5 @@ fn halo_of(ra: &R4, rb: &R4, a: Pose, b: Pose, fa: &[[f64; 3]; 4], fb: &[[f64; 3
         0.0
     } else {
         short * short
-    }
-}
-
-/// `m` caps to `ns` sites at the least total distance, every site taking one
-/// cap before any takes two (a second costs a million mm more): shortest
-/// augmenting paths.
-fn assign(d: &[f64], m: usize, ns: usize, site: &mut [u32]) {
-    if ns == 1 {
-        site.fill(0);
-        return;
-    }
-    let cols = ns * m.div_ceil(ns);
-    let cost = |i: usize, j: usize| d[i * ns + j % ns] + 1e6 * (j / ns) as f64;
-    let (mut u, mut v) = (vec![0.0f64; m + 1], vec![0.0f64; cols + 1]);
-    let (mut of, mut way) = (vec![0usize; cols + 1], vec![0usize; cols + 1]);
-    let (mut low, mut used) = (vec![INF; cols + 1], vec![false; cols + 1]);
-    for i in 1..=m {
-        of[0] = i;
-        let mut j0 = 0;
-        low.fill(INF);
-        used.fill(false);
-        loop {
-            used[j0] = true;
-            let (i0, mut delta, mut j1) = (of[j0], INF, 0);
-            for j in 1..=cols {
-                if !used[j] {
-                    let c = cost(i0 - 1, j - 1) - u[i0] - v[j];
-                    if c < low[j] {
-                        low[j] = c;
-                        way[j] = j0;
-                    }
-                    if low[j] < delta {
-                        delta = low[j];
-                        j1 = j;
-                    }
-                }
-            }
-            for j in 0..=cols {
-                if used[j] {
-                    u[of[j]] += delta;
-                    v[j] -= delta;
-                } else {
-                    low[j] -= delta;
-                }
-            }
-            j0 = j1;
-            if of[j0] == 0 {
-                break;
-            }
-        }
-        while j0 != 0 {
-            let j1 = way[j0];
-            of[j0] = of[j1];
-            j0 = j1;
-        }
-    }
-    for j in 1..=cols {
-        if of[j] > 0 {
-            site[of[j] - 1] = ((j - 1) % ns) as u32;
-        }
     }
 }
