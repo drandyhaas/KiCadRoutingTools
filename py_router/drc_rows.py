@@ -545,7 +545,7 @@ class _Rows:
     def by_edge(self, r, who, seen):
         (_, line), (kind, thing) = who
         its = self.pieces(thing)
-        if not its or kind == 'pad' and not self.pad_edge:
+        if not its or kind == 'pad' and not self.pad_edge or r['by'][0] == 'rule' and r['by'][2] == 'ignore':
             return
         what = {'pad': 'npth-slot', 'margin': 'Margin'}.get(line['kind'], 'edge')
         # (the fab's own floor is of the edge itself, not of a line on the Margin layer)
@@ -576,6 +576,11 @@ class _Rows:
         if name is None or not its:
             return
         a, need, is_ = its[0], r['asked'], r['found']
+        if r['by'][0] == 'rule' and r['by'][2] == 'ignore':
+            # (a rule that says to ignore a size decides it: what the fab can make holds all the same)
+            need = self.own[{'track-width': 'track', 'via-size': 'via', 'via-annular': 'ring'}.get(name) or ('through' if a.via_type == 'through' else 'hole')]
+            if is_ >= need:
+                return
         if not self.meant(a.net_id) or abs(need - is_) <= max(self.size_margin, cd.SIZE_EPS_MM):
             return
         row = {'type': name, 'net1': self.net(a.net_id)}
