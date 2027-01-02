@@ -2702,7 +2702,7 @@ class Chain(ChainEvents):
         those of the board SINCE} (ways_on.ways_from; TRIED: every pass left them open, LAST: no other is left), and 'none': whether that is
         nothing at all. No way where the question fails, and no 'none'"""
         self.say('Which of the open nets have a way on the best board...')
-        got = self._ways('ways_from', board, [list(nets), [list(p) for p in pairs], last, since, tried], sizes)
+        got = self._ways('ways_from', board, [list(nets), [list(p) for p in pairs], bool(pairs and last), since, tried], sizes)
         return dict(got, none=not (got['way'] or got['without'] or got['ground'])) if got else {'way': [], 'without': [], 'ground': {}}
 
     def whose_distance(self, board, nets, sizes):
@@ -2731,14 +2731,19 @@ class Chain(ChainEvents):
         return sorted((p for p in pairs if all(why.get(n, 'diff-pair') == 'diff-pair' and n not in ohms and n not in drawn for n in p)), key=lambda p: sum(mm[n] for n in p))
 
     def _ways(self, what, board, args, sizes):
-        """the answer of that question of ways_on about BOARD, asked in a child (_WAY_PROBE); None where it fails, which is said"""
-        r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _WAY_PROBE, HERE, what, board, json.dumps(args), json.dumps(sizes)],
-                           capture_output=True, text=True, env=_child_env())
-        m = re.search(r'^AUTOROUTE_WAYS: (\{.*\})$', r.stdout, re.M)
-        if not m:
-            print(f"  whether the open nets have a way at all could not be asked: {(r.stderr.strip() or 'no answer').splitlines()[-1][:200]}",
-                  flush=True)
-        return json.loads(m.group(1)) if m else None
+        """the answer of that question of ways_on about BOARD, asked in a child (_WAY_PROBE); None where it fails, which is said. Asked the same again -- before each of
+        three passes whether a net has a way on the best board, which is the same one while none comes to a better -- it is the answer of the first time (kicad_parser.kept)"""
+        from kicad_parser import board_key, kept
+
+        def asked():
+            r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _WAY_PROBE, HERE, what, board, json.dumps(args), json.dumps(sizes)],
+                               capture_output=True, text=True, env=_child_env())
+            m = re.search(r'^AUTOROUTE_WAYS: (\{.*\})$', r.stdout, re.M)
+            if not m:
+                print(f"  whether the open nets have a way at all could not be asked: {(r.stderr.strip() or 'no answer').splitlines()[-1][:200]}",
+                      flush=True)
+            return json.loads(m.group(1)) if m else None
+        return kept(lambda: ('ways_on', what, board_key(board), json.dumps([args, sizes])), asked, lambda got: got is not None)
 
     def check_drc(self, board):
         """check_drc's JSON report for BOARD at the board's recorded floors
