@@ -8,7 +8,8 @@ The search takes the cheapest way and, of ways that cost the same, the first: a 
 1. what is settled is what plain numpy makes of it, byte for byte: open ground, walls, prices that tie and prices a hair apart, a surcharge by the way a point is entered, some rows of many,
    steps of its own;
 2. WHAT A ROW COSTS AT THE LEAST, asked before the row itself (one_search.Rows.low): never more than what it costs, and with nobody on it that;
-3. arrays that do not fit are refused, never read past.
+3. what standing on a point costs (SideCounts' counts: stood_on), and what a lane owes by how long its way is, for every two places at once (one_matched.Drawn.low: owed_by_length): numpy's bytes too;
+4. arrays that do not fit are refused, never read past.
 """
 import os
 import sys
@@ -121,8 +122,27 @@ def at_least():
     check('2. ...and one that is as cheap as a row can be costs that', near == 200, near)
 
 
-def refused():
+def owed():
     """3."""
+    rng, bad = np.random.default_rng(3), []
+    for seed in range(1000):
+        n = int(rng.integers(1, 9))
+        at, by = np.cumsum(rng.uniform(0.01, 9, n)), np.concatenate([[0.0], np.cumsum(rng.uniform(0, 3, n - 1))])
+        a, b, slope, price, most = rng.uniform(0, 12, int(rng.integers(1, 7))), rng.uniform(0, 12, int(rng.integers(1, 30))), *rng.uniform(0, 5, 2).tolist(), float(rng.uniform(0, 30))
+        run, unit, fast, tracks, more, ab = rng.uniform(0, 3, (len(a), len(b))), float(rng.uniform(0.01, 0.2)), float(rng.uniform(1, 1.3)), float(rng.integers(1, 3)), rng.uniform(0, 2, 3).tolist(), rng.uniform(1, 2, 2).tolist()
+        if seed % 5 == 0:           # (round numbers: lengths that are one of `at`, ways as long as one another)
+            at, by, a, b, run, unit, fast, more, ab = np.arange(float(n)), np.round(by), np.round(a), np.round(b), np.round(run), 1.0, 1.0, [0.0] * 3, [1.0, 1.0]
+        mid = run / unit * fast
+        x = mid + more[0] + more[1] + more[2] + (ab[0] * a[:, None] + ab[1] * b[None])
+        want = np.interp(x, at, by) + np.maximum(x - at[-1], 0.0) * slope + price * np.maximum(most - (x + mid / tracks), 0.0)
+        bad += [] if same(want, compiled.owed_by_length(run, unit, fast, tuple(more), a, b, tuple(ab), tracks, at, by, slope, price, most)) else [seed]
+        many, p = rng.integers(0, 3, 50).astype(np.int32), rng.uniform(0, 9, 50)
+        bad += [] if same(np.where(many > 0, p, 0.0) * unit, compiled.stood_on(many, p, unit)) else [-seed]
+    check('3. what a length owes and what standing on a point costs are numpy\'s, to the last digit', not bad, bad[:5])
+
+
+def refused():
+    """4."""
     ni, nj, rows = 6, 7, 2
     t, go, d = np.zeros((rows, ni, nj)), [np.ones((rows, ni, nj)) for _ in range(4)], np.zeros((1, ni, nj))
     none, way, leg = np.zeros((ni, nj), bool), [np.ones((rows, ni, nj))] * 4, (np.zeros(ni * nj), None, np.zeros(ni * nj))
@@ -153,12 +173,13 @@ def refused():
             let.append(what)
         except ValueError:
             pass
-    check(f'3. arrays that do not fit: all {len(asks)} refused', not let, let)
+    check(f'4. arrays that do not fit: all {len(asks)} refused', not let, let)
 
 
 def main():
     lanes()
     at_least()
+    owed()
     refused()
     print(f'\n{N[0] - N[1]}/{N[0]} checks passed')
     return 1 if BAD else 0

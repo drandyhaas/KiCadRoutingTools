@@ -185,7 +185,7 @@ def straights(ls):
     return np.array([(*u, *v) for u, v in ls], float)
 
 
-book, its, wrong, hits = compiled.WayBook(), {}, [], dict.fromkeys(('beside', 'pads beside', 'tracks over', 'ways over', 'met', 'changed sides'), 0)
+book, its, wrong, hits = compiled.WayBook(), {}, [], dict.fromkeys(('beside', 'pads beside', 'tracks over', 'ways over', 'met', 'changed sides', 'vias beside'), 0)
 for i in range(1500):
     n = int(rng.integers(60))
     its.pop(n, None)
@@ -206,9 +206,10 @@ for i in range(1500):
         'tracks over': [o for o, q in sorted(its.items()) if not q[1] and q[0][0] not in (net, 7) and any(K == L and over(ls) for K, ls in q[3])],
         'ways over': [o for o, q in sorted(its.items()) if q[1] and net not in q[0] and any(K == L and over(ls[1:4]) for K, ls in q[2])],
         'met': [o for o, q in sorted(its.items()) if any(K == L and over(ls) for K, ls in q[2])],
-        'changed sides': [o for o, q in sorted(its.items()) if any(K == L and LW.change_sides(turns(mine), turns(ls), True) for K, ls in q[2])]}
+        'changed sides': [o for o, q in sorted(its.items()) if any(K == L and LW.change_sides(turns(mine), turns(ls), True) for K, ls in q[2])],
+        'vias beside': [o for o, q in sorted(its.items()) if q[0][0] not in (net, 7) and any(near(mine, v, v, r - 1e-6) for v, r in q[4])]}
     got = {'beside': book.beside(L, mine, bar, me, net, pad), 'pads beside': book.pads_beside(at, 0.6, me, net), 'tracks over': book.tracks_over(L, turns(mine), [net, 7]),
-           'ways over': book.ways_over(L, mine, net), 'met': book.met(L, turns(mine), False), 'changed sides': book.met(L, turns(mine), True)}
+           'ways over': book.ways_over(L, mine, net), 'met': book.met(L, turns(mine), False), 'changed sides': book.met(L, turns(mine), True), 'vias beside': book.posts([turns(mine)], [net, 7])}
     wrong += [(i, k, want[k], got[k]) for k in want if want[k] != got[k]]
     hits = {k: n_ + len(want[k]) for k, n_ in hits.items()}
 check('4. fifteen hundred times who stands in whose way: who each says by itself', not wrong and min(hits.values()) > 200, (wrong[:3], hits))
