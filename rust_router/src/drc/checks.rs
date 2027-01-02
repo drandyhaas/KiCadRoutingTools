@@ -39,7 +39,9 @@ pub struct Found {
     pub from: From,
 }
 
-/// where a short is ours alone
+/// where the hole of a pad that is on no layer of copper is ours alone
+const BY_CHANCE: &str = "KiCad names the hole or not by what else is on the board";
+/// where a short is
 const NO_CLEARANCE: &str = "KiCad names no short where the clearance asked for is 0";
 /// where a gap between two pours is
 const NOT_SEEN: &str = "KiCad compares the borders of two pieces of pours alone, and only where their boxes meet";
@@ -481,9 +483,7 @@ impl<'a> Checks<'a> {
         let most = [x, y].map(|q| self.r.hole_reach_of(q.net).max(q.own_clr.unwrap_or(0) as f64)).into_iter().fold(0.0, f64::max);
         let to_hole = |c: &Item, on: Layers, h: &Item, l: u8| -> Option<f64> {
             let hole = h.hole.as_ref()?;
-            // (a pad asks of another pad's hole only on the layers that one says it is on)
-            let through = if c.kind == Kind::Pad && h.kind == Kind::Pad { hole.cu & h.on } else { hole.cu };
-            if on >> l & 1 == 0 || through >> l & 1 == 0 {
+            if on >> l & 1 == 0 || hole.cu >> l & 1 == 0 {
                 return None;
             }
             // (KiCad measures from a round hole to the middle of a drawn circle's line)
@@ -498,12 +498,19 @@ impl<'a> Checks<'a> {
         for l in layers(on) {
             // (one finding, the nearer, where each has a hole)
             let found = [(x, y, &tx, &ty), (y, x, &ty, &tx)].into_iter().filter_map(|(c, h, tc, th)| {
+                // (KiCad asks a pad about another pad's hole on the layers that one says it is on, and now and then on others)
+                let asked = !(c.kind == Kind::Pad && h.kind == Kind::Pad) || h.on >> l & 1 == 1;
+                if !asked && !self.r.floors.every_hole {
+                    return None;
+                }
                 let g = to_hole(c, c.cu, h, l)?;
                 let lim = self.off_bare(self.r.hole_clearance(b, tc, th, l), c, h);
-                (g < lim.min - PLAY || lim.min <= 0.0 && self.in_hole(c, h, l)).then_some((g, lim, std::ptr::eq(h, y)))
+                (g < lim.min - PLAY || lim.min <= 0.0 && self.in_hole(c, h, l)).then_some((g, lim, std::ptr::eq(h, y), asked))
             });
-            let Some((g, lim, second)) = found.min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+            let Some((g, lim, second, asked)) = found.min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+            let before = self.out.len();
             self.hole_words(lim, g, i, j, l, second as u8);
+            self.ours_if(!asked, BY_CHANCE, before);
         }
         // KiCad comes to a pad beside a via twice: the second time the pad's shape against the via's hole, with copper or without
         if x.kind == Kind::Via && y.kind == Kind::Pad && y.on & b.all_cu() != 0 {

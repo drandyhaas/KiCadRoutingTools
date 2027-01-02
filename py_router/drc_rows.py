@@ -69,7 +69,7 @@ def floors(pcb, clearance, hole_clearance, sizes=(None, None, None)):
     track, via, drill = sizes
     return {'track': flat['track_width'] if track is None else track, 'via': flat['via_diameter'] if via is None else via, 'hole': flat['via_drill'] if drill is None else drill,
             'through': through['via_drill'] if drill is None else drill, 'ring': max(0.0, (flat['via_diameter'] - flat['via_drill']) / 2), 'bare': hole_clearance or 0.0,
-            'bare_track': max(NPTH_TO_TRACK_CLEARANCE, clearance), 'bare_via': clearance, 'peg': hole_clearance if (hole_clearance or 0.0) > clearance + 1e-9 else 0.0, 'one_net': clearance}
+            'bare_track': max(NPTH_TO_TRACK_CLEARANCE, clearance), 'bare_via': clearance, 'peg': hole_clearance if (hole_clearance or 0.0) > clearance + 1e-9 else 0.0, 'one_net': clearance, 'every_hole': 1.0}
 
 
 def laid(pcb):

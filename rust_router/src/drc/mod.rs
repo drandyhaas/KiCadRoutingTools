@@ -176,6 +176,7 @@ impl BoardCheck {
             bare_track: own("bare_track"),
             bare_via: own("bare_via"),
             peg: own("peg"),
+            every_hole: own("every_hole") > 0.0,
             one_net: floors.as_ref().and_then(|f| f.get("one_net")).map(|v| v * 1e6),
         };
         r.class_of = class_of;

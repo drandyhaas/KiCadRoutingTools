@@ -165,6 +165,8 @@ pub struct Floors {
     pub bare_track: f64,
     pub bare_via: f64,
     pub peg: f64,
+    /// a pad is asked about another pad's bare hole on layers, too, that one does not say it is on
+    pub every_hole: bool,
     /// how far apart two vias of one net are to stand, and tracks of one net do not cross: below 0 nothing is said of two things of one net
     pub one_net: Option<f64>,
 }

@@ -158,6 +158,14 @@ def main():
         got = {r['type'] for r in judged(free, sizes=(0.1, 0.15, 0.05))[0]}
         check('sizes given by the caller stand in place of the fab\'s', not {'via-size', 'via-drill-size', 'track-width'} & got, got)
 
+        two = scenes.Board()
+        two.at('a pad by the hole of another that is on no layer of copper')
+        two.part([(0, 0, 'A', scenes.SMD), (0.6, 0, '', 'np_thru_hole circle (size 0.4 0.4) (drill 0.4) (layers "*.Mask")')])
+        from board_check import board_check
+        where_ = two.write(os.path.join(d, 'two.kicad_pcb'))
+        check('a hole beside a pad that KiCad names or not by what else is on the board: a row here, in the report none', [(r['type'], round(r['overlap_mm'], 6)) for r in judged(where_)[0]] == [('pad-hole', 0.15)]
+              and not board_check(where_, refill=False)['violations'], (judged(where_)[0], board_check(where_, refill=False)['violations']))
+
         print('5. the filters')
         net = next(r['net1'] for r in per['a track through another net\'s pad'])
         few = judged(path, nets={net})[0]
