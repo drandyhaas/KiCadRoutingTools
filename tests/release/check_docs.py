@@ -76,7 +76,8 @@ NOT_OF_THE_CODE = {
         USB_DMINUS IO_L10_N_35 ColdFire load_a load_b load_c SOC_ROOM RAM_ROOM CUT_REF''',
     'fields of an answer an agent writes (the skills\' own contracts)': '''polarity_swappable
         agent_wall_clock_s thinking_driving_s wall_clock_total_s step_wall''',
-    'folders, files and fields of a stress run on its own machine': 'board_step6_route diff_groupA peak_footprint',
+    'folders, files and fields of a stress run on its own machine': '''board_step6_route diff_groupA peak_footprint
+        original_routed_violations''',
     'GitLab\'s own names': 'started_at head_pipeline merge_request_event',
 }
 #: A dotted name whose first word is also a module here, and means something else.

@@ -787,7 +787,7 @@ is graded by `check_drc` at the pair's own value instead, and these methods retu
 
 - `pair_clearance(net_a, net_b, layer=None, *, kind='layer', base=None)` —
   `max(base or clearance, class A, class B)`, then by `kind`: `'layer'` applies the
-  `.kicad_dru` rule for `layer` (replacement, as `check_drc`'s `_pair_cl`); `'track'`
+  `.kicad_dru` rule for `layer` (replacement, as `check_drc` grades it); `'track'`
   additionally raises it by the #735 track rule (track vs track); `'stack'` is the max
   over the layer rules (via vs via). Net-0 copper takes the widest track rule. A diff
   pair's P against its own N, on a layer a coupled-pair rule governs
@@ -795,7 +795,7 @@ is graded by `check_drc` at the pair's own value instead, and these methods retu
 - `pad_pair_clearance(pad, other_net, layer=None, *, other_pad=None, base=None, other_type=None)` — the
   same against a pad: the layer rule on `layer` (a track), else the max over the copper
   layers the two share (a via, or `other_pad`), then the pad / footprint override, which
-  replaces the value (`check_drc`'s `_pad_pair_cl`). `other_type` (`'track'` or `'via'`)
+  replaces the value, as `check_drc` grades it. `other_type` (`'track'` or `'via'`)
   names the copper `other_net` lays, so a class/type-scoped rule for the other type does
   not price it; omitted, the value is the max over both. route_diff's connector-graze
   guard prices every foreign pad this way, with `other_type='track'` (#1574).
