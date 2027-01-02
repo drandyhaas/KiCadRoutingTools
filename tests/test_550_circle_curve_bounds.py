@@ -60,6 +60,10 @@ def _parse(text):
         return parse_kicad_pcb(p).board_info
 
 
+#: how near the bounds read a curve (kicad_parser.BOUNDS_CHORD_EPS), finer as the rings are
+BOUNDS_CHORD_EPS = 0.005
+
+
 def _contains(bounds, pts, tol=1e-6):
     """Every point inside the bbox?"""
     if bounds is None:
