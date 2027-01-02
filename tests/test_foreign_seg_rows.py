@@ -7,7 +7,8 @@ measures what stands near. The answers are those of the plain formulas over ever
 2. Pads, turned, rounded, oval and drawn, and holes without copper, round and long.
 3. Who asks only whether it is less than a number hears the right distance below it, and else nothing less than it.
 4. The board's edges and the cut-outs in it, for a track and for a point.
-5. A track that ends well before another net's in the same slanted line may lie there. What had refused the track tried before it was remembered as a line, and by
+5. The region of a keep-out, of four hundred sides and with holes: which tracks and vias reach into it (net_keepouts.audit_items).
+6. A track that ends well before another net's in the same slanted line may lie there. What had refused the track tried before it was remembered as a line, and by
    the last digit of its ends that line crossed the next one: a no that the copper does not give.
 
     python3 tests/test_foreign_seg_rows.py
@@ -24,10 +25,12 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router'), TESTS_DIR]
 
 import check_drc as CD                                           # noqa: E402
+import net_keepouts as NK                                        # noqa: E402
 import pcb_modification as PM                                    # noqa: E402
 import single_ended_routing as SER                               # noqa: E402
-from geometry_utils import pad_corner_radius, point_to_segment_distance, segments_intersect  # noqa: E402
+from geometry_utils import pad_corner_radius, point_to_segment_distance, segment_to_segment_distance, segments_intersect  # noqa: E402
 from kicad_parser import BoardInfo, Pad, Segment, Via            # noqa: E402
+from obstacle_map import point_in_polygon                        # noqa: E402
 from routing_config import GridRouteConfig                       # noqa: E402
 from synth import make_net, make_pcb                             # noqa: E402
 
@@ -166,6 +169,29 @@ def edges(r):
     check('4. ...and a point', not other, (len(other), other[:3]))
 
 
+def regions(r):
+    """keep-outs with holes in them against tracks and vias, as the plain formulas have it: an end inside by the count of sides to its right, or a side too near"""
+    wave = lambda x, y, size, n: [(x + size * (1 + .2 * math.sin(9 * a)) * math.cos(a), y + size * (1 + .2 * math.sin(5 * a)) * math.sin(a)) for a in (2 * math.pi * k / n for k in range(n))]      # noqa: E731
+    kos = [dict(name=f'K{k}', polygon=wave(x, y, 9.0, 400), holes=[wave(x + 2, y, 2.0, 60), wave(x - 3, y - 1, 1.0, 5)], layers={'F.Cu'}, tracks_allowed=False, vias_allowed=False, nets={'N1', 'N2'},
+                clearance=gap) for k, (x, y, gap) in enumerate(((12.0, 12.0, 0.0), (25.0, 24.0, 0.3)))]
+    pcb = board(r)
+    vias = pcb.vias + [Via(r.uniform(0, 40), r.uniform(0, 40), .6, .3, ['F.Cu', 'B.Cu'], r.choice((1, 2, 3))) for _ in range(400)]
+    segs = [Segment(x, y, x + r.uniform(-2, 2), y + r.uniform(-2, 2), .2, r.choice(('F.Cu', 'F.Cu', 'B.Cu')), r.choice((1, 2, 3))) for x, y in ((r.uniform(0, 40), r.uniform(0, 40)) for _ in range(900))]
+
+    def reaches(ko, x1, y1, x2, y2, reach):
+        rings = [ko['polygon'], *ko['holes']]
+        if any(sum(point_in_polygon(x, y, ring) for ring in rings) % 2 for x, y in ((x1, y1), (x2, y2))):
+            return True
+        return any(segment_to_segment_distance(x1, y1, x2, y2, *a, *b) < reach - 1e-6 for ring in rings for a, b in zip(ring, ring[1:] + ring[:1]))
+    want = []
+    for ko in kos:
+        want += [(ko['name'], 'track', id(s)) for s in segs if s.layer == 'F.Cu' and s.net_id < 3 and reaches(ko, s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2 + ko['clearance'])]
+        want += [(ko['name'], 'via', id(v)) for v in vias if v.net_id < 3 and reaches(ko, v.x, v.y, v.x, v.y, v.size / 2 + NK.past_rim(ko, v.size, v.drill))]
+    got = [(ko['name'], kind, id(it)) for ko, kind, it in NK.audit_items(pcb, segs, vias, kos)]
+    kinds = [sum(k == kind for _n, k, _i in want) for kind in ('track', 'via')]
+    check(f'5. {kinds[0]} tracks and {kinds[1]} vias reach into two keep-outs', got == want and min(kinds) > 80, (len(got), len(want), [g for g in got if g not in want][:3]))
+
+
 def in_one_line():
     """Two tracks tried one after the other in one slanted line with a third that stands there: the first ends 0.14 mm before it, which is too near, the second
     0.28 mm, which is not. Of many such lines those are taken where the last digit of the ends makes the second seem to cross the third."""
@@ -181,13 +207,14 @@ def in_one_line():
         n += 1
         if (clears(*end, *near, 'F.Cu', 2, .1), clears(*end, *off, 'F.Cu', 2, .1)) != (False, True):
             other.append((b, a, end, off))
-    check(f'5. of {n} tracks that end 0.28 mm before another in the same line each may lie there', n > 10 and not other, (len(other), other[:2]))
+    check(f'6. of {n} tracks that end 0.28 mm before another in the same line each may lie there', n > 10 and not other, (len(other), other[:2]))
 
 
 def main():
     r = random.Random(7)
     copper(r)
     edges(r)
+    regions(r)
     in_one_line()
     print('PASS' if not FAILS else f'FAIL: {FAILS}')
     return 1 if FAILS else 0

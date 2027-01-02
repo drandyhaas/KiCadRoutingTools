@@ -14,8 +14,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap;
 
-/// (mm) the side of a cell of the index by place
+/// (mm) the side of a cell of the index by place, at the least: where the rows are few for their ground it is larger, so that there are no more than SHARE cells for a
+/// row (a lone outline round a board had a hundred thousand)
 const CELL: f64 = 1.0;
+const SHARE: f64 = 16.0;
 /// (mm) how far copper is looked for at the most: no caller asks about more
 const FAR: f64 = 5.0;
 /// (mm) the steps in which it is looked for
@@ -44,6 +46,7 @@ impl Bounds {
 
 /// Rows by place: the rows that stand in each cell of a grid, one after the other
 struct Places {
+    cell: f64,
     x0: f64,
     y0: f64,
     nx: i64,
@@ -58,7 +61,7 @@ struct Places {
 impl Places {
     /// `line`: of a row the two ends of its middle line, where it stands in the cells along that alone
     fn new(boxes: &[Bounds], line: impl Fn(usize) -> Option<(f64, f64, f64, f64, f64)>) -> Places {
-        let mut p = Places { x0: 0.0, y0: 0.0, nx: 0, ny: 0, from: vec![0], rows: vec![], met: vec![0; boxes.len()], question: 0 };
+        let mut p = Places { cell: CELL, x0: 0.0, y0: 0.0, nx: 0, ny: 0, from: vec![0], rows: vec![], met: vec![0; boxes.len()], question: 0 };
         if boxes.is_empty() {
             return p;
         }
@@ -67,22 +70,24 @@ impl Places {
             all = Bounds { x0: all.x0.min(b.x0), y0: all.y0.min(b.y0), x1: all.x1.max(b.x1), y1: all.y1.max(b.y1) };
         }
         (p.x0, p.y0) = (all.x0, all.y0);
-        (p.nx, p.ny) = (((all.x1 - all.x0) / CELL) as i64 + 1, ((all.y1 - all.y0) / CELL) as i64 + 1);
+        p.cell = CELL.max(((all.x1 - all.x0) * (all.y1 - all.y0) / (SHARE * (boxes.len() as f64 + 4.0))).sqrt());
+        let cell = p.cell;
+        (p.nx, p.ny) = (((all.x1 - all.x0) / cell) as i64 + 1, ((all.y1 - all.y0) / cell) as i64 + 1);
         let mut at: Vec<(u32, u32)> = Vec::with_capacity(boxes.len() * 4);
         for (k, b) in boxes.iter().enumerate() {
             let (i0, i1, j0, j1) = p.cells(b);
             // (only a line that is long both ways leaves cells of its box out: a wide hole fills its own)
-            let slanted = if i1 - i0 > 2 && j1 - j0 > 2 { line(k).filter(|l| (l.2 - l.0).abs() > CELL && (l.3 - l.1).abs() > CELL) } else { None };
+            let slanted = if i1 - i0 > 2 && j1 - j0 > 2 { line(k).filter(|l| (l.2 - l.0).abs() > cell && (l.3 - l.1).abs() > cell) } else { None };
             for i in i0..=i1 {
                 let (mut from, mut to) = (j0, j1);
                 if let Some((ax, ay, bx, by, half)) = slanted {
                     // (a column's cells are those the line goes through in it, its half width either side)
-                    let (left, right) = (p.x0 + i as f64 * CELL - half - SLACK, p.x0 + (i + 1) as f64 * CELL + half + SLACK);
+                    let (left, right) = (p.x0 + i as f64 * cell - half - SLACK, p.x0 + (i + 1) as f64 * cell + half + SLACK);
                     let up = (by - ay) / (bx - ax);
                     let (lo, hi) = (ax.min(bx).max(left), ax.max(bx).min(right));
                     let (u, v) = (ay + (lo - ax) * up, ay + (hi - ax) * up);
-                    from = from.max(((u.min(v) - half - p.y0) / CELL - 1e-6).floor() as i64);
-                    to = to.min(((u.max(v) + half - p.y0) / CELL + 1e-6).floor() as i64);
+                    from = from.max(((u.min(v) - half - p.y0) / cell - 1e-6).floor() as i64);
+                    to = to.min(((u.max(v) + half - p.y0) / cell + 1e-6).floor() as i64);
                 }
                 for j in from..=to {
                     at.push(((i * p.ny + j) as u32, k as u32));
@@ -107,7 +112,7 @@ impl Places {
 
     /// the cells under a box: columns from, to, rows from, to
     fn cells(&self, b: &Bounds) -> (i64, i64, i64, i64) {
-        let cell = |v: f64, of: f64, n: i64| (((v - of) / CELL).floor() as i64).clamp(0, n - 1);
+        let cell = |v: f64, of: f64, n: i64| (((v - of) / self.cell).floor() as i64).clamp(0, n - 1);
         (cell(b.x0, self.x0, self.nx), cell(b.x1, self.x0, self.nx), cell(b.y0, self.y0, self.ny), cell(b.y1, self.y0, self.ny))
     }
 
@@ -601,23 +606,31 @@ impl EdgeLines {
 
     /// Whether a point is inside one of the polygons
     fn holds(&self, x: f64, y: f64) -> bool {
-        self.rings.iter().any(|(b, r)| {
-            if y < b.y0 || y > b.y1 || x > b.x1 + SLACK {
-                return false;
-            }
-            let Some(&(mut before)) = r.last() else {
-                return false;
-            };
-            let mut inside = false;
-            for &here in r {
-                if (here.1 > y) != (before.1 > y) && x < (before.0 - here.0) * (y - here.1) / (before.1 - here.1) + here.0 {
-                    inside = !inside;
-                }
-                before = here;
-            }
-            inside
-        })
+        self.rings.iter().any(|r| inside(r, x, y))
     }
+
+    /// Whether a point is inside an odd number of them: in the first and in none of the holes in it
+    fn within(&self, x: f64, y: f64) -> bool {
+        self.rings.iter().filter(|r| inside(r, x, y)).count() % 2 == 1
+    }
+}
+
+/// Whether a point is inside a closed line, the box round it beside it
+fn inside((b, r): &(Bounds, Vec<(f64, f64)>), x: f64, y: f64) -> bool {
+    if y < b.y0 || y > b.y1 || x > b.x1 + SLACK {
+        return false;
+    }
+    let Some(&(mut before)) = r.last() else {
+        return false;
+    };
+    let mut inside = false;
+    for &here in r {
+        if (here.1 > y) != (before.1 > y) && x < (before.0 - here.0) * (y - here.1) / (before.1 - here.1) + here.0 {
+            inside = !inside;
+        }
+        before = here;
+    }
+    inside
 }
 
 impl EdgeLines {
@@ -627,7 +640,7 @@ impl EdgeLines {
         }
         let track: Side = (x1, y1, x2 - x1, y2 - y1, (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
         let all = Bounds::of(x1, y1, x2, y2, 0.0);
-        let whole = (self.at.nx.max(self.at.ny) as f64 + 2.0) * CELL;
+        let whole = (self.at.nx.max(self.at.ny) as f64 + 2.0) * self.at.cell;
         let away = (self.at.x0 - all.x1).max(all.x0 - self.at.x0 - whole).max(self.at.y0 - all.y1).max(all.y0 - self.at.y0 - whole).max(0.0);
         let (mut ring, mut near) = (1.0 + away, Vec::<(f64, usize)>::new());
         let (ends, sides, bounds) = (&self.ends, &self.sides, &self.bounds);

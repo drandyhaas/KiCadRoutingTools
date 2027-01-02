@@ -91,7 +91,7 @@ from typing import Dict, FrozenSet, Iterable, List, Optional, Tuple
 import numpy as np
 
 import rules_said
-from routing_utils import columns_of, joined_columns
+from routing_utils import _kernels, columns_of, joined_columns
 
 #: `disallow` item tokens naming copper the router lays, by the kind it lays.
 #: The router's vias are through vias; KiCad's other tokens (blind_via,
@@ -2228,15 +2228,30 @@ def _via_layers(via, copper: List[str]) -> List[str]:
     return copper[i:j + 1]
 
 
+_LINES: Dict[int, tuple] = {}          # {the id of an outline: (it, what it was read as, `_region_lines`' answer)}
+
+
+def _region_lines(ko):
+    """(the box round the region of the keep-out KO, the lines round it and round the holes in it, in the compiled router: room.rs, EdgeLines), kept while they
+    stand as they are"""
+    ring, holes = ko['polygon'], [h for h in (ko.get('holes') or []) if len(h) >= 3]
+    read_as = tuple((len(r), tuple(r[0]), tuple(r[len(r) // 2]), tuple(r[-1])) for r in (ring, *holes))
+    had = _LINES.get(id(ring))
+    if had is None or had[0] is not ring or had[1] != read_as:
+        if len(_LINES) > 4096:                          # (one process, board after board)
+            _LINES.clear()
+        xs, ys = zip(*ring)
+        had = _LINES[id(ring)] = ring, read_as, ((min(xs), min(ys), max(xs), max(ys)), _kernels().EdgeLines([[(float(x), float(y)) for x, y in r] for r in (ring, *holes)]))
+    return had[2]
+
+
 def audit_items(pcb_data, segments, vias, keepouts):
     """Every item of `segments` / `vias` a net-filtered keep-out forbids and
     that INTERSECTS its region (the polygon minus its holes), or -- a track
     ban (#1527) -- that lies on one of its layers: `(keep-out, 'track' |
     'via', item)`, in keep-out order. `audit` counts them per (region, net);
     check_drc grades each one as KiCad's items_not_allowed."""
-    from geometry_utils import segment_to_segment_distance
-    from obstacle_map import point_in_polygon, point_to_polygon_edge_distance
-    names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
+    nets = pcb_data.nets
     copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
     eps = 1e-6
     # (a board's vias by their place: a region round each pad would ask every one of them)
@@ -2245,7 +2260,7 @@ def audit_items(pcb_data, segments, vias, keepouts):
     xs, widest = [vias[i].x for i in by_x or ()], max((v.size for v in vias), default=0.0) / 2
 
     def bound(ko, nid):
-        name = names.get(nid)
+        name = getattr(nets.get(nid), 'name', None) if nid else None
         return bool(name) and binds(ko, name)
 
     for ko in keepouts:
@@ -2265,20 +2280,7 @@ def audit_items(pcb_data, segments, vias, keepouts):
                 if bound(ko, v.net_id):
                     yield ko, 'via', v
             continue
-        ring = ko['polygon']
-        rings = [ring] + [h for h in (ko.get('holes') or []) if len(h) >= 3]
-        edges = [e for rg in rings for e in zip(rg, rg[1:] + rg[:1])]
-        x0 = min(p[0] for p in ring)
-        y0 = min(p[1] for p in ring)
-        x1 = max(p[0] for p in ring)
-        y1 = max(p[1] for p in ring)
-
-        def inside(x, y):
-            # even-odd over the outline and its holes
-            return sum(point_in_polygon(x, y, rg) for rg in rings) % 2 == 1
-
-        def near(x, y, r):
-            return any(point_to_polygon_edge_distance(x, y, rg) < r - eps for rg in rings)
+        (x0, y0, x1, y1), lines = _region_lines(ko)
 
         # a part's clearance region (#2071) forbids copper within its
         # `clearance` of the ring (edge to edge), every other region its
@@ -2289,10 +2291,7 @@ def audit_items(pcb_data, segments, vias, keepouts):
             if (max(xa, xb) < x0 - r or min(xa, xb) > x1 + r
                     or max(ya, yb) < y0 - r or min(ya, yb) > y1 + r):
                 return False
-            if inside(xa, ya) or inside(xb, yb):
-                return True
-            return any(segment_to_segment_distance(xa, ya, xb, yb, a[0], a[1], b[0], b[1])
-                       < r - eps for a, b in edges)
+            return lines.within(xa, ya) or lines.within(xb, yb) or lines.distance(xa, ya, xb, yb) < r - eps
 
         if not ko.get('tracks_allowed', True):
             for s in segments:
@@ -2308,8 +2307,8 @@ def audit_items(pcb_data, segments, vias, keepouts):
                 if not (x0 - far <= v.x <= x1 + far and y0 - far <= v.y <= y1 + far) or not any(
                         _on_layer(ko['layers'], l) for l in _via_layers(v, copper)):
                     continue
-                if bound(ko, v.net_id) and (inside(v.x, v.y) or near(
-                        v.x, v.y, v.size / 2 + past_rim(ko, v.size, getattr(v, 'drill', None)))):
+                if bound(ko, v.net_id) and (lines.within(v.x, v.y) or lines.point_distance(v.x, v.y)
+                                            < v.size / 2 + past_rim(ko, v.size, getattr(v, 'drill', None)) - eps):
                     yield ko, 'via', v
 
 
