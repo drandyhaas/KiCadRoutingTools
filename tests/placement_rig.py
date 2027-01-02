@@ -45,7 +45,7 @@ def placement(parts, poses, nets=0, board=(0.0, 0.0, 40.0, 40.0), **over):
     """The placement of `parts` at `poses` [(x, y, degrees)] on a `board` with
     `nets` signal nets of weight 1; `over` replaces entries of the spec."""
     spec = {'parts': parts, 'turns': [0.0, 90.0, 180.0, 270.0], 'clearance': 0.2, 'seat_gap': 0.01,
-            'least': 2e-3, 'small': 4, 'inner': board,
+            'least': 2e-3, 'hard': 1.0, 'small': 4, 'inner': board,
             'centre': ((board[0] + board[2]) / 2, (board[1] + board[3]) / 2),
             'nets': [(1.0, True, False, True)] * nets if isinstance(nets, int) else nets, 'groups': [], 'hints': [], 'claims': [],
             'clusters': [], 'templates': [], 'shapes': [], 'limits': [], 'limit_reach': 0.0, 'keep': [],

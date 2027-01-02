@@ -266,12 +266,12 @@ class Compiled:
         frames = sorted(r for r in st.container_refs if r in st.frame_refs and r in st.parts)
         areas, near = self._areas()
         from .simple import HALO_SMALL_PADS, KEEP_AWAY_WEIGHT
-        from .simple_anneal import FLOOR
+        from .simple_anneal import FLOOR, HARD
         fine = sorted(m._fine)
         spec = {
             'parts': self._parts(set(frames)),
             'turns': sorted(self.turn, key=self.turn.get),
-            'clearance': st.clearance, 'seat_gap': SEAT_GAP_MM, 'least': FLOOR,
+            'clearance': st.clearance, 'seat_gap': SEAT_GAP_MM, 'least': FLOOR, 'hard': HARD,
             'small': HALO_SMALL_PADS, 'inner': self.inner,
             'centre': ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0),
             'nets': [(m.wire_weight(n) if n in priced else 0.0, n in m.signal, n in spread,

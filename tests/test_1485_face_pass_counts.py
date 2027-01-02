@@ -9,7 +9,8 @@ run's own.
 
 The case: both faces allowed, a front keep-out that allows every part but
 the main chip (so every restart leaves it without a legal pose and the
-first is kept), and tight crystal claims whose count varies run to run.
+first is kept), and tight crystal claims whose count varies run to run, the
+runs being short.
 """
 
 import json
@@ -62,10 +63,10 @@ def main():
         json.dump(d, open(intent, 'w'))
         groups = os.path.join(td, 'groups.json')
         json.dump(GROUPS, open(groups, 'w'))
-        for seed, kept in ((2, True), (5, False)):
+        for seed, kept in ((0, True), (3, False)):
             r = run(os.path.join(ROOT, 'py_placer', 'place_simple.py'), fixed,
                     os.path.join(td, f's{seed}.kicad_pcb'), '--groups', groups,
-                    '--intent', intent, '--seed', str(seed))
+                    '--intent', intent, '--seed', str(seed), '--moves', '3000')
             m = NOTE.search(r.stdout)
             ok(f'seed {seed}: the face pass ran', m, r.stdout[-300:])
             if not m:

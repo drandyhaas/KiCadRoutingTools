@@ -254,9 +254,11 @@ def _overlap(pl, refs=None):
 
 def _off_board(st, ref):
     """What the anneal charges `ref` for its overhang past the usable board:
-    past each side, times its size along it."""
+    past each side, times its size along it, `HARD` times as the board's edge
+    never makes way."""
+    from placement.simple_anneal import HARD
     c, i = st.parts[ref].rect(), st.usable
-    return ((c[3] - c[1]) * (max(0.0, i[0] - c[0]) + max(0.0, c[2] - i[2]))
+    return HARD * ((c[3] - c[1]) * (max(0.0, i[0] - c[0]) + max(0.0, c[2] - i[2]))
             + (c[2] - c[0]) * (max(0.0, i[1] - c[1]) + max(0.0, c[3] - i[3])))
 
 
@@ -266,7 +268,7 @@ def test_anneal_overlap(td):
     (7.395..10.605 x 2.145..3.855) and the grown arm (..8.125) share
     0.73 x 1.71 = 1.2483 mm2, where the bounding box swallows all of R1's
     3.21 x 1.71 = 5.4891. R1's own sum and the full-board sum agree."""
-    from placement.simple_anneal import _place
+    from placement.simple_anneal import HARD, _place
     for shaped, notch, into in ((True, 0.0, 1.2483), (False, 3.21 * 1.71, 5.4891)):
         st = _state(_u_board(os.path.join(td, f'a{int(shaped)}.kicad_pcb'), shaped,
                              r1=(10, 3)))
@@ -279,6 +281,9 @@ def test_anneal_overlap(td):
         _place(st, 'R1', 9.0, 3.0, 0.0)
         inc, full = _overlap(pl, ['R1']), _overlap(pl)
         ok(f'{tag}: 1 mm into the arm, {into} mm2', abs(inc - into) < 1e-9, inc)
+        held = _overlap(_model(st).placement(['R1']), ['R1'])
+        ok(f'{tag}: ... {HARD:g} times that on a part that cannot move',
+           abs(held - HARD * into) < 1e-9, held)
         ok(f'{tag}: ... the full-board sum the same', abs(full - inc) < 1e-9, (full, inc))
         if shaped:
             # across the seam of the left arm and the bottom (x = 8): each

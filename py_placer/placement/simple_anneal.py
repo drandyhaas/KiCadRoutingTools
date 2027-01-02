@@ -13,8 +13,12 @@ and zones and the board's rule-area keep-outs (`compiled.Compiled` says how each
 part is paired). Its weight rises from
 `LAM_START` to `LAM_END` as the run cools, so parts may pass through each
 other early and a group can cross a crowded board; only an overlap-free
-state can become the best one,
-and the best one is finally checked by the exact pad legality
+state can become the best one. An overlap with what cannot move -- a fixed
+part, the outline, a keep-out -- counts `HARD` times from the start: what lies
+on a movable part can be left by it, what lies on a fixed one has to leave by
+itself, and a big part that stays there until the small ones are packed round
+it never gets away.
+The best state is finally checked by the exact pad legality
 (`simple.legal`), a part failing it moved to the nearest legal pose. Asked
 to (`repair`: place_simple's last run), a run that never came clean is first
 mended where it stands (`Annealer.repair`): its overlapping parts shoved
@@ -103,6 +107,7 @@ SHOVE_GAP = 1e-3    # mm a shove leaves between two grown courtyards
 REPAIR_ROUNDS = 3   # passes of the repair over the parts a stuck run left overlapping
 CLEAN = 1e-3        # mm2 of overlap that counts as none
 FLOOR = 2 * CLEAN   # the least an outline or keep-out-band breach costs: never clean
+HARD = 16.0         # how often an overlap counts with what cannot move
 ACCEPT = 0.1        # the start: the median cost change taken uphill this often
 T_END = 0.02
 LAM_START, LAM_END = 1.0, 10000.0

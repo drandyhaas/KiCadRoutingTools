@@ -213,6 +213,9 @@ pub struct Spec {
     pub seat_gap: f64,
     /// the least a breach of the outline or a band is charged, mm2
     pub least: f64,
+    /// how many times over an overlap counts with what cannot move: a fixed part,
+    /// the outline, a keep-out
+    pub hard: f64,
     /// a part of at most this many pads may stand in the room a fine-pitch part
     /// it is wired to needs
     pub small: usize,
@@ -610,6 +613,7 @@ pub struct Board {
     pub half: f64,
     seat_gap: f64,
     least: f64,
+    hard: f64,
     small: usize,
     pub inner: R4,
     pub centre: [f64; 2],
@@ -650,6 +654,17 @@ pub struct Board {
 }
 
 impl Board {
+    /// How many times over what two parts share counts: a part that cannot move
+    /// never makes way, so only the other can end it.
+    #[inline]
+    fn times(&self, p: usize, q: usize) -> f64 {
+        if self.parts[p].movable && self.parts[q].movable {
+            1.0
+        } else {
+            self.hard
+        }
+    }
+
     pub fn new(s: Spec, ask: Ask) -> PyResult<Board> {
         let bad = |t: &str| pyo3::exceptions::PyValueError::new_err(t.to_string());
         let n = s.parts.len();
@@ -869,6 +884,7 @@ impl Board {
             half: s.clearance / 2.0,
             seat_gap: s.seat_gap,
             least: s.least,
+            hard: s.hard,
             small: s.small,
             inner: s.inner,
             centre: s.centre,
@@ -1460,7 +1476,7 @@ impl Live {
             })
         });
         if past > 0.0 {
-            (past * (c[2] - c[0] + c[3] - c[1])).max(b.least)
+            b.hard * (past * (c[2] - c[0] + c[3] - c[1])).max(b.least)
         } else {
             0.0
         }
@@ -1528,9 +1544,14 @@ impl Live {
         b.tab(p, u.a).barred.iter().map(over).sum()
     }
 
-    /// The overlap two parts are charged, mm2, `said` by the heights of them
-    /// (seats, heights, leads, shaped courtyards: `compiled.Compiled`).
+    /// The overlap two parts are charged.
     fn pair(&self, b: &Board, p: usize, q: usize, said: Option<(bool, f64)>) -> f64 {
+        b.times(p, q) * self.shared(b, p, q, said)
+    }
+
+    /// What two parts share, mm2, `said` by the heights of them (seats, heights,
+    /// leads, shaped courtyards: `compiled.Compiled`).
+    fn shared(&self, b: &Board, p: usize, q: usize, said: Option<(bool, f64)>) -> f64 {
         let (s, t) = (&b.parts[p], &b.parts[q]);
         if s.plain && t.plain {
             return if s.faces & t.faces != 0 { lap(&self.grown[p], &self.grown[q]) } else { 0.0 };
@@ -1614,7 +1635,7 @@ impl Live {
                 v += (a - most).max(0.0) * k;
             }
         }
-        v
+        b.hard * v
     }
 
     /// The pin frames' pairs with a part of `mine`: a courtyard over their
@@ -1637,10 +1658,11 @@ impl Live {
                 if c[2] <= h[0] || h[2] <= c[0] || c[3] <= h[1] || h[3] <= c[1] {
                     continue;
                 }
-                v += t.holes.iter().map(|q| lap(&c, &at(q, p.x, p.y))).sum::<f64>();
-                v += t.court.iter().filter(|q| q.1 & s.sides != 0).map(|q| lap(&c, &at(&q.0, p.x, p.y))).sum::<f64>();
+                let times = b.times(f as usize, q);
+                v += times * t.holes.iter().map(|q| lap(&c, &at(q, p.x, p.y))).sum::<f64>();
+                v += times * t.court.iter().filter(|q| q.1 & s.sides != 0).map(|q| lap(&c, &at(&q.0, p.x, p.y))).sum::<f64>();
                 if let Some(k) = b.tab(q, o.a).padbox.map(|q| at(&q, o.x, o.y)) {
-                    v += t.pins.iter().filter(|q| q.1 & s.sides != 0).map(|q| lap(&k, &at(&q.0, p.x, p.y))).sum::<f64>();
+                    v += times * t.pins.iter().filter(|q| q.1 & s.sides != 0).map(|q| lap(&k, &at(&q.0, p.x, p.y))).sum::<f64>();
                 }
             }
         }
