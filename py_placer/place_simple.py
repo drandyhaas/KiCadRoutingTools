@@ -138,9 +138,9 @@ KRT_TOOL = {'scope': ['placement', 'combined'], 'kind': 'actor'}
 
 import _path  # noqa: F401  (py_placer -> py_router/py_tools on sys.path)
 
-#: The anneal's default length per movable part: about 0.2 s for 25 parts,
-#: 2 s for 90, half a minute for 240. More moves still pay (`--moves`); fewer
-#: leave the run cooling too fast.
+#: The anneal's default length per movable part, on a board of any size: about
+#: 0.3 s for 25 parts, 2 s for 90, 20 s for 240. What fewer and more bring
+#: (`--moves`) is measured in placement/README.md, "How many moves".
 MOVES_PER_PART = 4000
 #: Further anneals, each from a fresh start, when one leaves parts illegal.
 RESTARTS = 2
@@ -1183,8 +1183,8 @@ def build_parser():
                     help='mm of board one track takes, width plus clearance, for the '
                          'congestion supply (default 0.33)')
     ap.add_argument('--moves', type=int, default=0,
-                    help='annealing moves (default 0: MOVES_PER_PART per movable '
-                         'part)')
+                    help=f'annealing moves in all (default 0: {MOVES_PER_PART} per '
+                         f'movable part)')
     ap.add_argument('--seed', type=int,
                     help='the random stream: the start and the moves (default 0); with '
                          'an OUT carrying {seed}, that one seed placed there')

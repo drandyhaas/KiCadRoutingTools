@@ -1141,7 +1141,8 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
 - **The seeds run in parallel, then the fast routes.** An OUT carrying
   `{seed}` places the default seeds, one process per seed (`--jobs N` caps how many at once; default one per seed, at most 4),
   each giving exactly the placement a `--seed` run would, its log beside its
-  board as `s<S>.log`; one placement process takes about 120 MB. A judging
+  board as `s<S>.log`; one placement process takes about 100 MB, on a board of
+  240 parts half a GB. A judging
   route takes up to about 1.3 GB on a small board and 5 GB on a 350-part one:
   run as many at once as memory allows, and on a machine with 2 GB to spare
   one at a time, never beside a placement.
@@ -1153,8 +1154,10 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
   group's parts gathered round one random point instead: on boards dominated
   by one big IC those route clearly better, on others the scattered ones do,
   and the judge takes whichever routes best.
-  The run is 4000 moves per movable part by default (`--moves N` sets the
-  total): about 0.2 s for 25 parts, 2 s for 90, half a minute for 240. A
+  The run is 4,000 moves per movable part by default, on a board of any size
+  (`--moves N` sets the total): about 0.3 s for 25 parts, 2 s for 90, 20 s for
+  240. Leave it there: eight times as many complete no more nets and take 4 %
+  off the vias and 6 % off the copper, less than seeds differ by. A
   seed may anneal several times (restarts, the courtyard fallback, the face
   pass): place_simple names the worst case up front, prints an estimate after
   each anneal's first tenth, and its last line counts every anneal that ran --

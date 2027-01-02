@@ -432,8 +432,9 @@ python3 -X utf8 py_placer/place_simple.py board.kicad_pcb preview.png \
   intent seats at a declared pose, written there first. Faces the intent or a
   group's `side` declares are applied first, by the writer's flip.
 - **What moves.** Every other part starts at a random place on the board and
-  is annealed: 4000 moves per movable part by default (`--moves` sets the
-  total instead). A seed named in `--clustered-seeds` starts instead with each
+  is annealed: 4,000 moves per movable part by default, on a board of any size
+  (`--moves` sets the total instead; [what it costs and what more
+  brings](../py_placer/placement/README.md#how-many-moves)). A seed named in `--clustered-seeds` starts instead with each
   group's movable parts gathered round one random point of the board, in a
   square of their courtyards' area; one named in `--anchored-seeds` (opt-in)
   gathers them round the point its wiring prefers -- a least-squares solve

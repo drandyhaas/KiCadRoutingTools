@@ -12,13 +12,13 @@ where they are.
 The `plan-pcb-placement` skill (`.claude/skills/plan-pcb-placement/`) runs the
 whole loop, and the KiCad plugin's **Auto › AI Placement** tab runs the skill.
 
-![tigard: the pile, and seed 9 placed](../../docs/placement-tigard-placed.png)
+![tigard: the pile, and seed 0 placed](../../docs/placement-tigard-placed.png)
 
 *`kicad_files/tigard.kicad_pcb` (92 parts, 4 layers), both panels
 `render_placement --flat --view 27,27,79,95` (the pile also `--no-labels
 --no-legality --no-legend`). Left: the Quick start's
 `fixed.kicad_pcb`, every part except the connectors, switches and mounting
-holes piled below the board. Right: seed 9 of `place_simple` with the example
+holes piled below the board. Right: seed 0 of `place_simple` with the example
 groups file, the one of the twelve it names first for the judging route.*
 
 - [Quick start](#quick-start)
@@ -64,9 +64,9 @@ python3 -X utf8 py_placer/place_simple.py wk/tig/fixed.kicad_pcb 'wk/tig/s{seed}
     --jobs 4 --json 'wk/tig/s{seed}.json'
 
 # 6. Check the seed it names first to judge, and look at it.
-python3 -X utf8 py_tools/check_assembly.py wk/tig/s9.kicad_pcb --baseline wk/tig/fixed.kicad_pcb
-python3 -X utf8 py_tools/render_placement.py wk/tig/s9.kicad_pcb \
-    --groups docs/examples/tigard.groups.json -o wk/tig/s9.png
+python3 -X utf8 py_tools/check_assembly.py wk/tig/s0.kicad_pcb --baseline wk/tig/fixed.kicad_pcb
+python3 -X utf8 py_tools/render_placement.py wk/tig/s0.kicad_pcb \
+    --groups docs/examples/tigard.groups.json -o wk/tig/s0.png
 ```
 
 What to read in the output:
@@ -80,9 +80,9 @@ What to read in the output:
   mistake by itself).
 - **`place_simple`** with an OUT carrying `{seed}` runs one process per seed (`--jobs N`
   limits how many at once; the default is one per seed, at most 4) and prints
-  one line per seed: `seed 9 (clustered): cost 2808.8, 38000 moves in 10.7 s ->
-  wk/tig/s9.kicad_pcb`, then the seeds to judge: `judge seeds 9, 8, 0, 3, 10, 1`.
-  Each seed's own log goes beside its board (`s9.log`): the movable and fixed
+  one line per seed: `seed 0: cost 2537.6, 304000 moves in 2.1 s ->
+  wk/tig/s0.kicad_pcb`, then the seeds to judge: `judge seeds 0, 2, 1, 3, 8, 10`.
+  Each seed's own log goes beside its board (`s0.log`): the movable and fixed
   parts, the groups after folding, one cost line per stage of the anneal, the
   final cost broken down by term, and a `JSON_SUMMARY:` line. `--json` writes the
   full report (`final` costs,
@@ -97,16 +97,16 @@ What to read in the output:
   disagree on, or a part the board locks declared on another face or at
   another pose; with `--seeds`, the worst seed's code.
 - **`check_assembly`** says `buildable` or not, with every reason.
-- **`render_placement`** writes one PNG per board side (`s9_F.png` and
-  `s9_B.png`: tigard's JP1 and JP2 are on the back; a one-sided board gets
-  `s9.png`).
+- **`render_placement`** writes one PNG per board side (`s0_F.png` and
+  `s0_B.png`: tigard's JP1 and JP2 are on the back; a one-sided board gets
+  `s0.png`).
 
 The quick start keeps the locked parts on the board (`--keep-locked`). A board
 piled whole (no part locked) does not look placed to `check_floorplan`, which
 then refuses (exit 3) unless given `--allow-unplaced`.
 
-On tigard each seed anneals its 76 movable parts in about 12 s, and the twelve,
-four at a time, take under a minute (Mac mini). The same board, inputs and seed always give the same placement.
+On tigard each seed anneals its 76 movable parts in about 2 s, and the twelve,
+four at a time, take about 20 s in all (Mac mini). The same board, inputs and seed always give the same placement.
 Seeds differ more than most changes to the inputs, so place several and keep
 the one that routes best ([Judging seeds by routing](#judging-seeds-by-routing)).
 
@@ -133,9 +133,9 @@ three of its nine groups:
  ]}
 ```
 
-![tigard seed 9, coloured by group](../../docs/placement-tigard-groups.png)
+![tigard seed 0, coloured by group](../../docs/placement-tigard-groups.png)
 
-*`render_placement wk/tig/s9.kicad_pcb --groups docs/examples/tigard.groups.json
+*`render_placement wk/tig/s0.kicad_pcb --groups docs/examples/tigard.groups.json
 --flat --no-ratsnest --no-legality`: each group's parts tinted and outlined in
 its colour, keyed bottom right. Locked parts take their group's outline: J1
 anchors `usb_in`, J2 anchors `shift_a`. The colours are the file's, so Y1 and
@@ -213,12 +213,12 @@ side's fan-out. Everything else packs as tight as legality lets it.
 
 ![U3 with its decaps on its supply pins](../../docs/placement-tigard-qfn.png)
 
-*`render_placement wk/tig/s9.kicad_pcb --side F --view 33,35,61,59
---ratsnest-nets '+3V3'`: tigard's FT2232H (U3) with six +3V3 decaps by its supply
-pins, spread round three sides (C15, C16 and C19 above, C17 to the right, C14 and
-C20 below), and the rail's seventh (C18) by the 93LC46 EEPROM U4, the core group's
-other IC on +3V3; the +3V3 tree in green. The other parts keep back from U3's pad
-rows, leaving the fan-out room.*
+*`render_placement wk/tig/s0.kicad_pcb --side F --view 34,40,62,69
+--ratsnest-nets '+3V3'`: tigard's FT2232H (U3) with five +3V3 decaps by its supply
+pins, spread round three sides (C16 and C20 above, C17 to the right, C15 and C19
+below), and the rail's other two (C14, C18) by the 93LC46 EEPROM U4, the core
+group's other IC on +3V3; the +3V3 tree in green. The other parts keep back from
+U3's pad rows, leaving the fan-out room.*
 
 **The anneal.** Every unlocked part starts at a random place on the board,
 except an edge connector the intent declares on an edge (`edge_connectors[]`
@@ -260,9 +260,9 @@ or a pad with a clearance of its own asks of other parts' copper past its
 courtyard, the board's real outline with its cutouts and notches, the intent's
 keep-outs and zones, and the board's rule-area keep-out bands) rises from soft
 to hard over the run, so parts may pass through each other early and a group can
-cross a crowded board. The run is
-4000 moves per movable part (`--moves` sets the total) from `--seed`: about 0.2
-s for 25 parts, 2 s for 90, half a minute for 240. At the end every part is
+cross a crowded board. What lies on something that cannot move, a fixed part or
+the outline, counts sixteen times: it has to leave by itself, and a big part has
+to do so before the small ones are packed round it. At the end every part is
 checked by the exact legality gate, and a part that fails it moves to the
 nearest legal pose. A run that leaves a part with no legal pose anneals again
 from a fresh start, up to two more times; the first legal run is kept. A run
@@ -271,6 +271,29 @@ fresh start pays for itself; but if the last run never comes clean either -- a
 big part wedged among its neighbours, which no move of one part frees -- it is
 mended where it stands: each part still overlapping is shoved one straight step
 out of what it overlaps, the movable parts in its way pushed aside in turn.
+
+### How many moves
+
+A run is 4,000 moves for each movable part, on a board of any size; `--moves`
+sets the total instead. The same board, inputs and `--seed` give the same run.
+
+**What it costs.** One anneal takes about 0.3 s on a board of 25 parts, 2 s on 75
+to 90, 3 to 8 s on 100 to 170 and 6 to 20 s on 200 to 240, of one core of a Mac
+mini: in proportion to the moves, and more where a big chip or a rail of hundreds
+of pads moves with them. A seed seldom needs more than one.
+
+**What more of them bring.** Less and less. Four boards of 23 to 91 parts, twelve
+seeds each, every seed routed by its board's own chain, against the default:
+
+| moves for each part | seconds of an anneal | nets open or broken, all 48 | vias | copper |
+|---|---|---|---|---|
+| 500 | an eighth | 16 | 14 % more | 13 % more |
+| 4,000 (the default) | 0.3 to 2 s | 12 | | |
+| 32,000 | eight times | 13 | 4 % fewer | 6 % less |
+
+So eight times the seconds complete no more nets and take a few percent off the
+copper. That can be worth it for the last placement of a board. For choosing among
+seeds it is not: theirs differ by 4 to 15 % in vias and 5 to 13 % in copper.
 
 ## Judging seeds by routing
 

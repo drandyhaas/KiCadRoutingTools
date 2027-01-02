@@ -321,7 +321,7 @@ class Story:
             self.note = ' (long edge parts turned half round)'
         self.T = T
         self.snapshot(f"anneal{self.note}: move {k}/{self.n} | T {T:.3g} | cost {cost:.0f} | "
-                      f"overlap {over:.2f} mm2", self._since(), a)
+                      f"overlap {over:.2f}", self._since(), a)
 
     def on_mending(self, a, T):
         """A repair is about to try an escape: every fifth is a frame."""

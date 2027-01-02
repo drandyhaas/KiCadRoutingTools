@@ -172,8 +172,8 @@ class Annealer:
 
     def go(self, k0, k1, moves, t0, late, log=None):
         """Moves `k0` to `k1` of `moves`, a stop at each tenth of the run for
-        its progress line (#1541) and at each of `marks`: (cost, overlap, the
-        best overlap-free cost seen)."""
+        its progress line (#1541) and at each of `marks`: (cost, overlap as it
+        is weighed, the best overlap-free cost seen)."""
         tenth = moves // 10
         stops = {k1} | {k for k in self.marks if k0 < k <= k1}
         if log and tenth:
@@ -191,7 +191,7 @@ class Annealer:
             if log and tenth and k % tenth == 0:
                 reach = max(0.1, self.c.span / 6.0 * (1.0 - frac) ** 2)
                 log(f"move {k:6d}: T {T:7.3f} lam {self.core.weight():7.1f} reach {reach:5.2f} "
-                    f"cost {cost:7.1f} overlap {over:6.2f} mm2 best {best:7.1f} "
+                    f"cost {cost:7.1f} overlap {over:6.2f} best {best:7.1f} "
                     f"accepted {(kept - self.told[1]) / max(1, made - self.told[0]):.2f}")
                 self.told = (made, kept)
                 if self.started is not None:
