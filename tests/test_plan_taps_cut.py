@@ -39,6 +39,9 @@ process on the parsed board. The controls plan the nets alone (KICAD_PLAN_TAPS=0
 9. THE JOINS FOLLOW ONE ANOTHER: a pour two tracks part in three, one piece behind the other. The near one is joined to
    the main body, the far one to the near one, not over it to the main body.
 10. A step whose nets ALL have a pour is planned too: its pads get their vias by the plan, two that stand together one.
+11. COPPER WITH A VIA WHERE NO POUR OF ITS NET LIES IS JOINED TO NOTHING: a part beside an antenna, no pour there. Its
+   plated pad has a way to the pour by the plan, one, and its other pads end on that pad's copper. (The plated pad passed
+   for joined, so nobody held a way for the group: it was asked after every route, and shipped open.)
 """
 import contextlib
 import io
@@ -333,6 +336,18 @@ with tempfile.TemporaryDirectory() as td:
     vias = {v for _t, vs in taps.values() for v in vs}
     check('10. every net has a pour: the pads get their vias by the plan, two that stand together one', sorted(taps) == ['R at C1.1', 'R at C2.1', 'R at C3.1']
           and len(vias) == 2 and not routes, f'{taps}; ' + '; '.join(lines))
+
+    # ---- 11. a part's ground where no pour lies
+    p11 = os.path.join(td, 'beside_an_antenna.kicad_pcb')
+    write_board(p11, [('E', 4.0, 10.0, 'R', 'th', 0.8, 0.8), ('C1', 4.0, 13.5, 'R', 'F.Cu', 0.4, 0.4), ('C2', 4.0, 6.5, 'R', 'F.Cu', 0.4, 0.4),
+                      ('D1', 16.0, 6.0, 'R', 'th', 0.8, 0.8), ('D2', 16.0, 14.0, 'R', 'th', 0.8, 0.8),
+                      ('S1', 8.0, 3.0, 'S', 'F.Cu', 0.4, 0.4), ('S2', 8.0, 17.0, 'S', 'F.Cu', 0.4, 0.4),
+                      ('T1', 9.0, 3.0, 'T', 'F.Cu', 0.4, 0.4), ('T2', 9.0, 17.0, 'T', 'F.Cu', 0.4, 0.4)],
+                [('R', 'In1.Cu', [(11.0, 0.5), (19.5, 0.5), (19.5, 19.5), (11.0, 19.5)])])
+    taps, routes, lines = plan(p11, ['S', 'T'])
+    far = {k: max([max(s[0], s[2]) for s in tr] or [0]) for k, (tr, _v) in taps.items()}
+    check('11. the plated pad has a way to the pour, the two others end on its copper', sorted(taps) == ['R at C1.1', 'R at C2.1', 'R at E.1']
+          and far['R at E.1'] > 10.9 and max(far['R at C1.1'], far['R at C2.1']) < 10.9, f'how far to the right each goes: {far}; ' + '; '.join(lines))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -1105,7 +1105,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 if not zl or not off and (at_via(seen) or any(q.drill for q in pads_)):
                     continue                # (joined to every layer)
                 z_, more = zl, ()
-                if any(_on(q.layers, layers[li]) for q in pads_ for li, _w in zl):
+                if not off and any(_on(q.layers, layers[li]) for q in pads_ for li, _w in zl):
                     # (on a layer its net pours on: left to that pour, unless named)
                     if not any((q.component_ref, q.pad_number) in tap_pads for q in pads_):
                         continue
