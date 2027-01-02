@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a cut-out of the board closes on a map (obstacle_map.edge_ring_columns), kept from one map to the next.
+"""What a cut-out of the board closes on a map (obstacle_map.edge_ring_columns).
 
 1. For rings of all kinds -- a box on the grid and off it, a turned one, a crooked one, one of two hundred corners, and sixty of
    corners by chance, on the grid and off it, that cross themselves and have corners twice -- at three reaches and two grids: the
@@ -7,7 +7,7 @@
    those near it alone. A cell just at the reach is open.
 2. No table of a large ring's cells is made: 69 million of them, on a fine grid, in less memory than a bit for each.
 3. Clipped to a window: the same cells as the rasterizer clipped to it.
-4. Kept: asked again, no ring is searched; the clipped answer leaves the kept one whole; what is kept stays under its bound.
+4. A window's columns are the whole ring's, cut at its sides: what a pad's tap asks for, at each size of track and via it is tried with.
 5. Both maps take it: the route step's (static cells) and the plane step's (counted ones) close the same cells as before. The map
    of a window of a board without an outline of its own, fenced at its bounds, holds of an opening what lies within the fence alone.
 6. The edge's columns less the cells that a pad in its band leaves open (_columns_less): the cells the two sets differ by, for
@@ -96,22 +96,15 @@ def main():
            if {*cells(OM.edge_ring_columns(ring, GridCoord(0.05), 0.275, inside=inside, clip_bounds=clip))} != by_raster(ring, GridCoord(0.05), 0.275, inside, clip)]
     check('3. clipped to a window', not bad, bad)
 
-    OM._RING_KEPT.clear()
-    first = {*cells(OM.edge_ring_columns(big, GridCoord(0.1), 0.3))}
-    OM.edge_ring_columns(big, GridCoord(0.1), 0.3, clip_bounds=(5, 5, 6, 6))
-    search, OM._ring_columns = OM._ring_columns, None       # (whoever searches now fails)
-    try:
-        again = {*cells(OM.edge_ring_columns(big, GridCoord(0.1), 0.3))}
-    finally:
-        OM._ring_columns = search
-    room, OM._RING_KEPT_BYTES = OM._RING_KEPT_BYTES, 60000
-    try:
-        for k in range(12):
-            OM.edge_ring_columns([(x + k, y) for x, y in big], GridCoord(0.1), 0.3)
-        held = sum(c.nbytes for c in OM._RING_KEPT.values())
-    finally:
-        OM._RING_KEPT_BYTES = room
-    check('4. kept, whole, and under its bound', again == first == whole and held <= 60000 and len(OM._RING_KEPT) < 12, (len(OM._RING_KEPT), held))
+    bad = []
+    for name, ring in RINGS.items():
+        every = OM.edge_ring_columns(ring, GridCoord(0.05), 0.275)
+        for x0, y0, x1, y1 in ((0.0, 0.0, 1.5, 1.5), (-1.0, 0.5, 4.0, 0.8), (2.0, -3.0, 2.0, 9.0), (50.0, 50.0, 51.0, 51.0)):
+            (i0, j0), (i1, j1) = GridCoord(0.05).to_grid(x0, y0), GridCoord(0.05).to_grid(x1, y1)
+            want = [(x, max(a, j0), min(b, j1)) for x, a, b in every.tolist() if i0 <= x <= i1 and a <= j1 and b >= j0]
+            if [tuple(c) for c in OM.edge_ring_columns(ring, GridCoord(0.05), 0.275, clip_bounds=(x0, y0, x1, y1)).tolist()] != want:
+                bad.append((name, x0, y0))
+    check("4. a window's are the whole ring's, cut at its sides", not bad, bad)
 
     # 5. the two maps
     from types import SimpleNamespace as NS

@@ -659,7 +659,6 @@ def make_local_window(pcb_data: PCBData, cx: float, cy: float,
     for _cattr in ('_foreign_pad_arr_cache', '_foreign_seg_arr_cache',
                    '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed', '_foreign_seg_arr_pin',
                    '_foreign_via_arr_cache', '_foreign_hole_cap_cache',
-                   '_edge_columns_cache',
                    '_tap_spatial_index_cache',
                    '_net_tie_lift', '_attach_pts_memo', '_tap_map_cache',
                    # the keep-outs' cells: the window's are clipped to it, so

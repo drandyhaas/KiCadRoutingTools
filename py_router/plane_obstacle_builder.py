@@ -16,7 +16,7 @@ from kicad_parser import PCBData, Pad, Segment, pad_is_aperture_only
 from area_clearance import composed_builder as _area_composed_builder
 from area_clearance import composed as _area_composed
 from routing_config import GridRouteConfig, GridCoord
-from routing_utils import iter_pad_blocked_cells, pad_blocked_cells_array, \
+from routing_utils import _kernels, iter_pad_blocked_cells, pad_blocked_cells_array, \
     segment_blocked_cells_array, segment_blocked_spans, ring_shape, step_reach, ALL_STEPS, cells_of, joined_columns
 from obstacle_map import (point_in_polygon, point_to_polygon_edge_distance,
                           add_user_keepout_obstacles, add_rule_area_keepout_obstacles,
@@ -24,8 +24,7 @@ from obstacle_map import (point_in_polygon, point_to_polygon_edge_distance,
                           block_track_cells_near_override_pad_holes,
                           _pad_has_copper,
                           _rasterize_polygon_box, _box_masked_cells, polygon_pad_track_mask, edge_ring_columns,
-                          _scanline_inside_rows,
-                          _banded_edge_distance_rows, _columns_of_mask, _stamps_spans, _EDGE_BAND_CELLS,
+                          _stamps_spans,
                           _batch_cells_one_layer, GRID_TIE_EPS)
 
 import sys
@@ -788,104 +787,20 @@ def _block_columns(obstacles, columns, layer_idx=None):
         (obstacles.add_blocked_vias_batch if layer_idx is None else obstacles.add_blocked_cells_batch)(cells_of(columns))
 
 
-# #546 memory: entry caps for the two mask caches below. Both memoize pure
-# functions of static geometry, so eviction is always safe -- an evicted key
-# recomputes in milliseconds with the scanline/banded kernels. Before the
-# cap, the clip-window-keyed cutout cache grew one entry set per distinct tap
-# window for the whole run (one board: 172+ entries and climbing).
-_EDGE_CACHE_MAX = 64           # the edge's columns (a few kilobytes each)
-
-
-def _lru_get(cache, key):
-    """dict-as-LRU: move the hit to the ordered dict's end (most recent)."""
-    hit = cache.get(key)
-    if hit is not None and next(reversed(cache)) != key:
-        del cache[key]
-        cache[key] = hit
-    return hit
-
-
-def _lru_put(cache, key, value, cap):
-    cache[key] = value
-    while len(cache) > cap:
-        del cache[next(iter(cache))]
-
-
-def _board_edge_columns_cached(pcb_data, coord: GridCoord, board_outline,
-                               gmin_x: int, gmin_y: int, gmax_x: int,
-                               gmax_y: int, grid_margin: int,
-                               edge_clearance: float):
-    """Memoized _board_edge_columns, cached on pcb_data. They are a pure
-    function of the (static) board outline, the grid, and the clearance band,
-    yet every via/routing obstacle-map build re-rasterized it from scratch --
-    171 identical ray-cast + edge-distance passes on scalenode_cm4's polygon
-    outline (~1/3 of the whole route_planes step). Consumers only READ them."""
-    cache = getattr(pcb_data, '_edge_columns_cache', None)
-    if cache is None:
-        cache = {}
-        pcb_data._edge_columns_cache = cache
-    # Outline identity in the key (same #490 lesson as _cutout_fingerprint):
-    # the cache dict rides along on make_local_window's shallow copies, and
-    # keys must never assume the caller's outline is the whole board's.
-    if not board_outline:
-        _ol_fp = None
-    elif isinstance(board_outline[0][0], (int, float)):
-        _ol_fp = _cutout_fingerprint(board_outline)  # single ring
-    else:
-        _ol_fp = tuple(_cutout_fingerprint(o)        # #304 multi-outline
-                       for o in board_outline)
-    key = (_ol_fp, round(coord.grid_step, 9), gmin_x, gmin_y, gmax_x, gmax_y,
-           grid_margin, round(edge_clearance, 9))
-    columns = _lru_get(cache, key)
-    if columns is None:
-        columns = _board_edge_columns(
-            coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
-            grid_margin, edge_clearance)
-        _lru_put(cache, key, columns, _EDGE_CACHE_MAX)
-    return columns
-
-
-def _cutout_fingerprint(cutout):
-    """Geometry identity for the cutout-mask cache key. NEVER key by list
-    index: make_local_window FILTERS board_cutouts to the window, reindexing
-    from 0, and the cache dict rides along on the shallow copy -- so window A
-    cached cutout #56's mask under index 0 and window B (near cutout #12) hit
-    that key and stamped the WRONG cutout's band, leaving its real cutout
-    unguarded (crkbd: 105 tap grazes on the 72 key-switch cutouts, #490)."""
-    n = len(cutout)
-    return (n, cutout[0], cutout[n // 2], cutout[-1])
-
-
 def _board_edge_columns(coord: GridCoord, board_outline, gmin_x: int, gmin_y: int,
                         gmax_x: int, gmax_y: int, grid_margin: int, edge_clearance: float):
     """Cells to block for a polygon board outline: those whose centre is outside the
     board, or inside but within `edge_clearance` mm of an edge, as columns (x, y from,
-    y to). Vectorized even-odd ray cast + edge-distance (the same kernels the signal
-    router uses), a band of rows at a time: with a table a number for every cell of the
-    board, a 40-million-cell one took two gigabytes here, for a rim."""
-    px_axis = np.arange(gmin_x - grid_margin, gmax_x + grid_margin + 1).astype(np.float64) * coord.grid_step
+    y to), of the window and GRID_MARGIN round it. Found column by column by the compiled
+    router (raster.rs): a pad's tap asks for a window of its own at each size of track and
+    via it is tried with, and cell by cell that was a sixth of a run on a board with a
+    curved outline."""
     # One outer ring or a LIST of them (#304): inside ANY ring is on-board,
     # edge distance is the minimum over all rings' edges.
     rings = [board_outline] if board_outline and isinstance(board_outline[0], tuple) \
         else list(board_outline)
-    of_ring = []
-    for ring in rings:
-        poly = np.array(ring, dtype=np.float64)
-        of_ring.append((poly[:, 0], poly[:, 1], np.roll(poly[:, 0], -1), np.roll(poly[:, 1], -1)))
-    x1, y1, x2, y2 = (np.concatenate(its) for its in zip(*of_ring))
-    reach, rows, out = edge_clearance + coord.grid_step, max(1, _EDGE_BAND_CELLS // px_axis.size), []
-    for low in range(gmin_y - grid_margin, gmax_y + grid_margin + 1, rows):
-        py_axis = np.arange(low, min(low + rows, gmax_y + grid_margin + 1)).astype(np.float64) * coord.grid_step
-        inside = np.zeros((py_axis.size, px_axis.size), dtype=bool)
-        for edges in of_ring:
-            inside |= _scanline_inside_rows(px_axis, py_axis, *edges)
-        near = (np.maximum(y1, y2) >= py_axis[0] - reach) & (np.minimum(y1, y2) <= py_axis[-1] + reach)
-        shut = ~inside
-        if near.any():
-            shut |= _banded_edge_distance_rows(px_axis, py_axis, x1[near], y1[near], x2[near], y2[near],
-                                               reach) < edge_clearance - GRID_TIE_EPS
-        out.append(_columns_of_mask(shut, gmin_x - grid_margin, low))
-    return joined_columns(out, 3)
+    return _kernels().ring_columns([np.array(ring, dtype=np.float64).reshape(-1, 2) for ring in rings], coord.grid_step, edge_clearance - GRID_TIE_EPS, -1,
+                                   (gmin_x - grid_margin, gmin_y - grid_margin, gmax_x + grid_margin, gmax_y + grid_margin))
 
 
 def _inner_edge_columns(board_info, coord: GridCoord, edge_clearance: float):
@@ -939,8 +854,8 @@ def _add_board_edge_via_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
         # via edge clearance. Same vectorized kernels as the signal router's
         # obstacle_map._add_polygon_edge_obstacles - the per-cell Python scan and
         # its band optimization are no longer needed (issue #81).
-        _block_columns(obstacles, _board_edge_columns_cached(
-            pcb_data, coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
+        _block_columns(obstacles, _board_edge_columns(
+            coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
             grid_margin, via_edge_clearance))
     else:
         # Rectangular board - simple bounding box band, vectorized.
@@ -997,8 +912,8 @@ def _add_board_edge_track_obstacles(obstacles: GridObstacleMap, pcb_data: PCBDat
         # Polygon board: rasterize the outline bbox + margin once and block (on this
         # one layer) every cell outside the board plus inside cells within the track
         # edge clearance. Mirrors obstacle_map._add_polygon_edge_obstacles (issue #81).
-        columns = _board_edge_columns_cached(
-            pcb_data, coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
+        columns = _board_edge_columns(
+            coord, board_outline, gmin_x, gmin_y, gmax_x, gmax_y,
             grid_margin, track_edge_clearance)
         # A make_local_window copy keeps a polygonal board's outline, which
         # blocks only what lies outside the BOARD: a window side inside the

@@ -1,9 +1,13 @@
 //! A REGION ON THE GRID: which cells' middles lie inside a closed outline, and how far those near it lie from its sides (py_router/obstacle_map.py,
 //! `_scanline_inside_rows` and `_banded_edge_distance_rows`): every keep-out, mask opening, cut-out and pour of a board, and its edge, is drawn on each map by these.
 //! The same sums in the same order as the numpy they replace, so the same cells and the same distances to the last bit.
+//!
+//! And what the board's own edge closes, its outline and its cut-outs (`ring_columns`), column by column and not cell by cell: what is nearer to one side than a reach is one
+//! piece of a column, and what lies within a closed line is between the places where it crosses the column, two by two. The opening between the halves of a split keyboard is
+//! a hundred million cells on the finest grid of a pad's taps, and eight thousand columns.
 
 use numpy::ndarray::Array2;
-use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -81,7 +85,122 @@ pub fn side_distance_rows<'py>(py: Python<'py>, px_axis: PyReadonlyArray1<f64>, 
     Ok(Array2::from_shape_vec((rows.len(), wide), out).unwrap().into_pyarray(py))
 }
 
+/// The rows of the column at `x` whose cells' middles are nearer to a side than `near` (the first, the last)
+fn rows_near(&(ax, ay, bx, by): &Side, x: f64, near: f64, step: f64) -> Option<(i64, i64)> {
+    let (dx, dy) = (bx - ax, by - ay);
+    let l2 = dx * dx + dy * dy;
+    let point = l2 < 1e-10;
+    // (the piece's two ends, by the arcs round the side's ends and the line beside it on either hand)
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (ex, ey) in [(ax, ay), (ax + dx, ay + dy)] {
+        let arc = near * near - (x - ex) * (x - ex);
+        if arc > 0.0 {
+            (low, high) = (low.min(ey - arc.sqrt()), high.max(ey + arc.sqrt()));
+        }
+    }
+    for hand in if point { [].iter() } else { [1.0, -1.0].iter() } {
+        let to = near / l2.sqrt();
+        let (lx, ly) = (ax + hand * to * dy, ay - hand * to * dx);
+        if lx.min(lx + dx) <= x && x <= lx.max(lx + dx) {
+            let y = ly + if dx == 0.0 { 0.0 } else { ((x - lx) / dx).clamp(0.0, 1.0) * dy };
+            (low, high) = (low.min(y), high.max(y));
+        }
+    }
+    if low > high {
+        return None;
+    }
+    // (whether a cell at either end is in it is asked of its own distance, as a test cell by cell has it)
+    let is_near = |row: i64| {
+        let y = row as f64 * step;
+        let t = if point { 0.0 } else { (((x - ax) * dx + (y - ay) * dy) / l2).clamp(0.0, 1.0) };
+        let (u, v) = (x - (ax + t * dx), y - (ay + t * dy));
+        (u * u + v * v).sqrt() < near
+    };
+    let (mut first, mut last) = ((low / step).ceil() as i64, (high / step).floor() as i64);
+    while is_near(first - 1) {
+        first -= 1;
+    }
+    while first <= last && !is_near(first) {
+        first += 1;
+    }
+    while is_near(last + 1) {
+        last += 1;
+    }
+    while first <= last && !is_near(last) {
+        last -= 1;
+    }
+    (first <= last).then_some((first, last))
+}
+
+/// What closed lines close of a grid of `step` mm, as columns of cells (x, y from, y to), by x and y and in as few as there are: the cells whose middle is nearer to one of
+/// them than `near`, and with `fill` 1 those within one, with -1 those within none. Of the `window` (x from, y from, x to, y to) alone; without one of all there is
+#[pyfunction]
+#[pyo3(signature = (rings, step, near, fill, window=None))]
+pub fn ring_columns<'py>(py: Python<'py>, rings: Vec<PyReadonlyArray2<f64>>, step: f64, near: f64, fill: i32, window: Option<(i64, i64, i64, i64)>) -> PyResult<Bound<'py, PyArray2<i32>>> {
+    if fill < 0 && window.is_none() {
+        return Err(PyValueError::new_err("what lies outside has no end without a window"));
+    }
+    let (x0, y0, x1, y1) = window.unwrap_or((i64::MIN / 4, i64::MIN / 4, i64::MAX / 4, i64::MAX / 4));
+    let (mut shut, mut within): (Vec<(i64, i64, i64)>, Vec<(i64, i64, i64)>) = (vec![], vec![]);
+    for ring in &rings {
+        let at: Vec<(f64, f64)> = ring.as_array().rows().into_iter().map(|p| (p[0], p[1])).collect();
+        if at.len() < 3 {
+            continue;
+        }
+        let mut crossed: Vec<(i64, f64)> = vec![];
+        for (k, &(ax, ay)) in at.iter().enumerate() {
+            let (bx, by) = at[(k + 1) % at.len()];
+            let side = (ax, ay, bx, by);
+            let over = |low: f64, high: f64| ((low / step).floor() as i64).max(x0)..=((high / step).ceil() as i64).min(x1);
+            if near > 0.0 {
+                for i in over(ax.min(bx) - near, ax.max(bx) + near) {
+                    shut.extend(rows_near(&side, i as f64 * step, near, step).map(|(a, b)| (i, a, b)));
+                }
+            }
+            if fill != 0 {
+                for i in over(ax.min(bx), ax.max(bx)) {
+                    let x = i as f64 * step;
+                    if (ax > x) != (bx > x) {
+                        crossed.push((i, (by - ay) * (x - ax) / (bx - ax) + ay));
+                    }
+                }
+            }
+        }
+        crossed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        within.extend(crossed.chunks_exact(2).map(|p| (p[0].0, (p[0].1 / step).ceil() as i64, (p[1].1 / step).floor() as i64)));
+    }
+    if fill > 0 {
+        shut.append(&mut within);
+    } else if fill < 0 {
+        within.retain(|p| p.1 <= p.2);
+        within.sort_unstable();
+        let mut its = within.into_iter().peekable();
+        for i in x0..=x1 {
+            let mut from = y0;
+            while let Some(&(_, a, b)) = its.peek().filter(|p| p.0 == i) {
+                shut.push((i, from, a - 1));
+                from = from.max(b + 1);
+                its.next();
+            }
+            shut.push((i, from, y1));
+        }
+    }
+    shut.iter_mut().for_each(|p| *p = (p.0, p.1.max(y0), p.2.min(y1)));
+    shut.retain(|p| p.1 <= p.2);
+    shut.sort_unstable();
+    let mut out: Vec<(i64, i64, i64)> = Vec::with_capacity(shut.len());
+    for p in shut {
+        match out.last_mut() {
+            Some(last) if last.0 == p.0 && p.1 <= last.2 + 1 => last.2 = last.2.max(p.2),
+            _ => out.push(p),
+        }
+    }
+    let flat: Vec<i32> = out.iter().flat_map(|p| [p.0 as i32, p.1 as i32, p.2 as i32]).collect();
+    Ok(Array2::from_shape_vec((out.len(), 3), flat).unwrap().into_pyarray(py))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(ring_columns, m)?)?;
     m.add_function(wrap_pyfunction!(inside_rows, m)?)?;
     m.add_function(wrap_pyfunction!(side_distance_rows, m)?)?;
     Ok(())

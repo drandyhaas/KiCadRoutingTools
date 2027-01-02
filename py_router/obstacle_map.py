@@ -22,7 +22,7 @@ import rules_said
 from mask_openings import keep as mask_keep
 from routing_utils import _kernels, build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
-    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of, joined_columns
+    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of
 from net_queries import expand_pad_layers
 from progress_stages import tick
 
@@ -2652,102 +2652,11 @@ def _edge_band_pad_layer_exemption(pcb_data, coord: GridCoord, edge_clearance: f
 _EDGE_BAND_CELLS = 2_000_000
 
 
-def _ring_columns(ring, step: float, reach: float, inside: bool) -> np.ndarray:
-    """The columns of cells (edge_ring_columns) that a closed RING closes on a grid of STEP mm: those whose centre is nearer to it than REACH, and with INSIDE
-    those within it.
-
-    Found column by column, not cell by cell: what is nearer to an EDGE than the reach is one piece of a column -- between the arcs round the edge's ends and the
-    line beside it -- and what is within the ring lies between the places where it crosses the column, two by two. The opening between the halves of a split
-    keyboard is a hundred million cells on the finest grid of the pad taps, and eight thousand columns. Whether a piece's last cell is in it, and the next one not, is asked
-    of the cell's own distance, as a test cell by cell has it (_banded_edge_distance_rows)."""
-    at = np.array(ring, dtype=np.float64).reshape(-1, 2)
-    if len(at) < 3:
-        return np.empty((0, 3), dtype=np.int32)
-    x1, y1 = at.T
-    x2, y2 = np.roll(at, -1, axis=0).T
-    near = reach - GRID_TIE_EPS
-
-    def columns(low, high):
-        """of each edge its columns from LOW mm to HIGH, one to spare at either end: (which edge, the column, its x)"""
-        first = np.floor(low / step).astype(np.int64)
-        n = np.ceil(high / step).astype(np.int64) - first + 1
-        of = np.repeat(np.arange(len(at)), n)
-        column = np.arange(len(of)) - np.repeat(np.cumsum(n) - n - first, n)
-        return of, column, column.astype(np.float64) * step
-
-    left, right, parts = np.minimum(x1, x2), np.maximum(x1, x2), []
-    if near > 0:
-        of, column, x = columns(left - near, right + near)
-        ax, ay, dx, dy = x1[of], y1[of], (x2 - x1)[of], (y2 - y1)[of]
-        long2 = dx * dx + dy * dy
-        point = long2 < 1e-10
-
-        def off(k, row):
-            """how far the cell of ROW in the columns K is off their edges"""
-            y = row.astype(np.float64) * step
-            with np.errstate(invalid='ignore', divide='ignore'):
-                t = np.where(point[k], 0.0, np.clip(((x[k] - ax[k]) * dx[k] + (y - ay[k]) * dy[k]) / long2[k], 0.0, 1.0))
-            return np.sqrt((x[k] - (ax[k] + t * dx[k])) ** 2 + (y - (ay[k] + t * dy[k])) ** 2)
-
-        # (the piece's two ends, by the arcs round the edge's ends and the line beside it)
-        low, high = np.full(len(x), np.inf), np.full(len(x), -np.inf)
-        for ex, ey in ((ax, ay), (ax + dx, ay + dy)):
-            arc = near * near - (x - ex) ** 2
-            arc = np.sqrt(np.where(arc > 0, arc, np.nan))
-            low, high = np.fmin(low, ey - arc), np.fmax(high, ey + arc)
-        to = near / np.sqrt(np.where(point, 1.0, long2))
-        for side in (1.0, -1.0):
-            bx, by = ax + side * to * dy, ay - side * to * dx
-            on = ~point & (np.minimum(bx, bx + dx) <= x) & (x <= np.maximum(bx, bx + dx))
-            y = by + np.where(on & (dx != 0), np.clip((x - bx) / np.where(dx == 0, 1.0, dx), 0.0, 1.0), 0.0) * dy
-            low, high = np.fmin(low, np.where(on, y, np.nan)), np.fmax(high, np.where(on, y, np.nan))
-        k = np.flatnonzero(low <= high)
-        low, high = np.ceil(low[k] / step).astype(np.int64), np.floor(high[k] / step).astype(np.int64)
-        for end, out in ((low, -1), (high, 1)):
-            more = np.flatnonzero(off(k, end + out) < near)
-            while len(more):
-                end[more] += out
-                more = more[off(k[more], end[more] + out) < near]
-            less = np.flatnonzero((low <= high) & (off(k, end) >= near))
-            while len(less):
-                end[less] -= out
-                less = less[(low[less] <= high[less]) & (off(k[less], end[less]) >= near)]
-        parts.append(np.column_stack([column[k], low, high])[low <= high])
-    if inside:
-        of, column, x = columns(left, right)
-        over = (x1[of] > x) != (x2[of] > x)
-        of, column, x = of[over], column[over], x[over]
-        y = (y2 - y1)[of] * (x - x1[of]) / (x2 - x1)[of] + y1[of]
-        order = np.lexsort((y, column))
-        column, y = column[order], y[order]
-        low, high = np.ceil(y[::2] / step).astype(np.int64), np.floor(y[1::2] / step).astype(np.int64)
-        parts.append(np.column_stack([column[::2], low, high])[low <= high])
-    return joined_columns([p.astype(np.int32) for p in parts], 3)
-
-
-_RING_KEPT: "OrderedDict" = OrderedDict()       # (edge_ring_columns) {the ring's points, the grid, the reach, whether its inside counts: the columns}
-_RING_KEPT_BYTES = 16_000_000
-
-
 def edge_ring_columns(ring, coord: GridCoord, reach: float, inside: bool = True, clip_bounds=None) -> np.ndarray:
     """The cells that a closed RING of the board's edge closes, as columns (x, y from, y to): those whose centre is nearer to it than REACH mm (one just
-    at it is open), and with INSIDE those within it; of CLIP_BOUNDS (min x, min y, max x, max y in mm) alone where given.
-
-    KEPT, by the ring's own points: every map of a run asks the same of the same cut-outs."""
-    key = (np.asarray(ring, dtype=np.float64).tobytes(), coord.grid_step, reach, inside)
-    columns = _RING_KEPT.pop(key, None)
-    if columns is None:
-        columns = _ring_columns(ring, coord.grid_step, reach, inside)
-        columns.setflags(write=False)
-        room = _RING_KEPT_BYTES - columns.nbytes - sum(c.nbytes for c in _RING_KEPT.values())
-        while room < 0 and _RING_KEPT:
-            room += _RING_KEPT.popitem(last=False)[1].nbytes
-    _RING_KEPT[key] = columns
-    if clip_bounds is not None and len(columns):
-        (x0, y0), (x1, y1) = coord.to_grid(*clip_bounds[:2]), coord.to_grid(*clip_bounds[2:])
-        columns = columns[(columns[:, 0] >= x0) & (columns[:, 0] <= x1) & (columns[:, 2] >= y0) & (columns[:, 1] <= y1)]
-        columns[:, 1], columns[:, 2] = np.maximum(columns[:, 1], y0), np.minimum(columns[:, 2], y1)
-    return columns
+    at it is open), and with INSIDE those within it; of CLIP_BOUNDS (min x, min y, max x, max y in mm) alone where given. Found column by column by the compiled router (raster.rs)."""
+    window = None if clip_bounds is None else (*coord.to_grid(*clip_bounds[:2]), *coord.to_grid(*clip_bounds[2:]))
+    return _kernels().ring_columns([np.array(ring, dtype=np.float64).reshape(-1, 2)], coord.grid_step, reach - GRID_TIE_EPS, int(inside), window)
 
 
 def _add_cutout_obstacles(obstacles: GridObstacleMap, cutout: List[Tuple[float, float]],

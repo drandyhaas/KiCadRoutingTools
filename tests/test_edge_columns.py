@@ -5,7 +5,7 @@ What an outline closes to vias and tracks is a rim: worked out as a number for e
 cells. Against that number for each cell, on random outlines and boxes:
 
 1. an outline of one ring and of two, at any clearance: the cells outside it and those nearer to it than that, each once;
-2. ...worked out in bands of a few rows;
+2. ...of a window of it alone;
 3. the band inside a rectangle, any of its sides open, one so near its other that nothing is left between;
 4. a window of a board whose outline is no rectangle is closed at the sides that are not the board's, each cell once.
 
@@ -70,17 +70,14 @@ def outlines():
         pts = [p for r in rings for p in r]
         c = GridCoord(step)
         lo, hi = c.to_grid(min(p[0] for p in pts), min(p[1] for p in pts)), c.to_grid(max(p[0] for p in pts), max(p[1] for p in pts))
-        want = sorted((i, j) for i in range(lo[0] - m, hi[0] + m + 1) for j in range(lo[1] - m, hi[1] + m + 1)
-                      if not any(inside(i * step, j * step, r) for r in rings) or min(away(i * step, j * step, r) for r in rings) < clr - GRID_TIE_EPS)
-        for band in (PB._EDGE_BAND_CELLS, 200):
-            real, PB._EDGE_BAND_CELLS = PB._EDGE_BAND_CELLS, band
-            try:
-                got = PB._board_edge_columns(c, rings if len(rings) > 1 else rings[0], *lo, *hi, m, clr)
-            finally:
-                PB._EDGE_BAND_CELLS = real
+        some = [lo[0] + (hi[0] - lo[0]) // 4, lo[1] + (hi[1] - lo[1]) // 3, lo[0] + (hi[0] - lo[0]) // 2, lo[1] + 2 * (hi[1] - lo[1]) // 3]
+        for window in ([*lo, *hi], some):
+            want = sorted((i, j) for i in range(window[0] - m, window[2] + m + 1) for j in range(window[1] - m, window[3] + m + 1)
+                          if not any(inside(i * step, j * step, r) for r in rings) or min(away(i * step, j * step, r) for r in rings) < clr - GRID_TIE_EPS)
+            got = PB._board_edge_columns(c, rings if len(rings) > 1 else rings[0], *window, m, clr)
             if cells(got) != want or len(got) > 6 * len({i for i, _j in want}):
-                wrong.append((k, band, len(cells(got)), len(want), len(got)))
-    check('1., 2. forty outlines, whole and in bands of a few rows', not wrong, wrong[:4])
+                wrong.append((k, window, len(cells(got)), len(want), len(got)))
+    check('1., 2. forty outlines, whole and a window of each', not wrong, wrong[:4])
 
 
 def bands():
