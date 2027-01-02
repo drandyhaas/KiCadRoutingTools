@@ -167,9 +167,9 @@ impl BoardCheck {
         times.push(("check", t0.elapsed().as_secs_f64()));
         let b = &self.b;
         let d = PyDict::new(py);
-        let list = |v: &[Found]| -> PyResult<Bound<'py, PyList>> {
+        let list = |v: &[Found], ours: bool| -> PyResult<Bound<'py, PyList>> {
             let out = PyList::empty(py);
-            for f in v {
+            for f in v.iter().filter(|f| f.ours.is_some() == ours) {
                 let severity = f.severity.clone().unwrap_or_else(|| r.severity(f.kind).to_string());
                 if severity == "ignore" {
                     continue;
@@ -177,7 +177,13 @@ impl BoardCheck {
                 let e = PyDict::new(py);
                 e.set_item("type", f.kind)?;
                 e.set_item("severity", severity)?;
-                e.set_item("description", &f.words)?;
+                match f.ours {
+                    None => e.set_item("description", &f.words)?,
+                    Some(why) => {
+                        e.set_item("description", format!("{}; {why}", f.words))?;
+                        e.set_item("ours", true)?;
+                    }
+                }
                 let items = PyList::empty(py);
                 for w in &f.who {
                     let i = PyDict::new(py);
@@ -197,8 +203,10 @@ impl BoardCheck {
             }
             Ok(out)
         };
-        d.set_item("violations", list(&found)?)?;
-        d.set_item("unconnected_items", list(&open)?)?;
+        d.set_item("violations", list(&found, false)?)?;
+        d.set_item("unconnected_items", list(&open, false)?)?;
+        // (what KiCad does not say, and is so all the same)
+        d.set_item("ours", list(&found, true)?)?;
         d.set_item("taken", taken.iter().map(|&(k, was, is)| (b.uuid(b.items[k as usize].id).to_string(), b.nets[was as usize].clone(), b.nets[is as usize].clone())).collect::<Vec<_>>())?;
         d.set_item("unread_rules", r.unread.clone())?;
         d.set_item("seconds", times)?;
@@ -301,7 +309,8 @@ fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
             let z = &b.zones[k as usize];
             let name = if z.name.is_empty() { String::new() } else { format!(" '{}'", z.name) };
             let pos = z.rings.first().map_or(geom::P::default(), |r| r[0]);
-            (b.uuid(z.id).to_string(), format!("Zone{name} [{}] on {}, priority {}", net(z.net), b.copper[l as usize], z.priority), pos)
+            let words = if z.teardrop { format!("Teardrop [{}] on {}", net(z.net), b.copper[l as usize]) } else { format!("Zone{name} [{}] on {}, priority {}", net(z.net), b.copper[l as usize], z.priority) };
+            (b.uuid(z.id).to_string(), words, pos)
         }
         Who::Line(k) => {
             let l = &b.lines[k as usize];

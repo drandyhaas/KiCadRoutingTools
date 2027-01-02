@@ -26,7 +26,14 @@ pub struct Found {
     pub at: P,
     pub layer: u8,
     pub severity: Option<String>,
+    /// why KiCad does not say so: this check alone does
+    pub ours: Option<&'static str>,
 }
+
+/// where a short is ours alone
+const NO_CLEARANCE: &str = "KiCad names no short where the clearance asked for is 0";
+/// where a gap between two pours is
+const NOT_SEEN: &str = "KiCad compares the borders of two pieces of pours alone, and only where their boxes meet";
 
 pub struct Checks<'a> {
     pub b: &'a Board,
@@ -203,7 +210,7 @@ impl<'a> Checks<'a> {
 
     pub fn say(&mut self, kind: &'static str, words: String, who: Vec<Who>, at: P, layer: u8, from: From) {
         let severity = if let From::Rule(k) = from { self.r.rules[k as usize].severity.clone() } else { None };
-        self.out.push(Found { kind, words, who, at, layer, severity });
+        self.out.push(Found { kind, words, who, at, layer, severity, ours: None });
     }
 
     fn hole_origin(&self, l: &Limit) -> String {
@@ -320,7 +327,7 @@ impl<'a> Checks<'a> {
             if g == 0.0 && lim.min <= 0.0 && !self.really(x, y, l) {
                 continue;
             }
-            if g == 0.0 && !(y.kind == Kind::Drawn && y.fp != NONE) {
+            if g == 0.0 && !(y.kind == Kind::Drawn && y.fp != NONE) && self.really(x, y, l) {
                 self.across.push((i, j));
             }
             if tied && self.tie_allows(x, y, l) {
@@ -328,6 +335,7 @@ impl<'a> Checks<'a> {
             }
             found |= 1 << l;
             let track = |k: Kind| matches!(k, Kind::Track | Kind::Arc);
+            let before = self.out.len();
             let who = vec![Who::Item(i), Who::Item(j)];
             let at = self.place(x, y, l);
             if track(x.kind) && track(y.kind) && crossing(b.shape_on(x, l), b.shape_on(y, l)) {
@@ -341,8 +349,16 @@ impl<'a> Checks<'a> {
                 let words = format!("Clearance violation ({} clearance {a}; actual {c})", self.origin(&lim));
                 self.say("clearance", words, who, at, l, lim.from);
             }
+            self.ours_if(lim.min <= 0.0, NO_CLEARANCE, before);
         }
         found
+    }
+
+    /// What was said since there were BEFORE findings is said by this check alone, and WHY
+    fn ours_if(&mut self, is: bool, why: &'static str, before: usize) {
+        if is {
+            self.out[before..].iter_mut().for_each(|f| f.ours = Some(why));
+        }
     }
 
     /// is NET that of one of a part's tied pads
@@ -450,16 +466,17 @@ impl<'a> Checks<'a> {
             for l in layers(hole.cu & if y.cu == 0 { b.all_cu() } else { y.cu }) {
                 let Some(g) = gaps(&b.pool, Self::plain(b, y, l, hole), &[hole.prim()], most).map(|g| g.round()) else { continue };
                 let lim = self.r.hole_clearance(b, &ty, &tx, l);
-                if g < lim.min - PLAY || lim.min <= 0.0 && g == 0.0 && self.in_hole(x, y, l) {
+                if g < lim.min - PLAY || lim.min <= 0.0 && touch(&b.pool, Self::plain(b, y, l, hole), &[hole.prim()]) {
                     self.hole_words(lim, g, i, j, l);
                 }
             }
         }
     }
 
-    /// does a track or via lie in a hole: where no distance is asked for that alone is said
+    /// does a track or via lie in a hole: where no distance is asked for that alone is said (and of a via and a pad with copper only
+    /// that the pad lies in the via's)
     fn in_hole(&self, c: &Item, h: &Item, l: u8) -> bool {
-        matches!(c.kind, Kind::Track | Kind::Arc | Kind::Via) && h.hole.is_some_and(|h| touch(&self.b.pool, self.b.shape_on(c, l), &[h.prim()]))
+        (matches!(c.kind, Kind::Track | Kind::Arc) || c.kind == Kind::Via && !(h.kind == Kind::Pad && h.cu >> l & 1 == 1)) && h.hole.is_some_and(|h| touch(&self.b.pool, self.b.shape_on(c, l), &[h.prim()]))
     }
 
     /// A pad's shape as a round hole sees it: without the arcs and rings drawn in it (so KiCad)
@@ -908,7 +925,9 @@ impl<'a> Checks<'a> {
                         if g < lim.min - PLAY || g == 0.0 {
                             let (a, c) = told(lim.min, g);
                             let words = format!("Clearance violation ({} clearance {a}; actual {c})", self.origin(&lim));
+                            let before = self.out.len();
                             self.say("clearance", words, who.clone(), it.pos, l, lim.from);
+                            self.ours_if(lim.min <= 0.0, NO_CLEARANCE, before);
                         }
                     }
                 }
@@ -931,7 +950,9 @@ impl<'a> Checks<'a> {
     pub fn pours_met(&mut self) {
         let b = self.b;
         let n = b.items.len() as u32;
-        let mut near: Vec<(u32, u32, u8, f64)> = Vec::new();
+        // (two pours and a layer: the least gap of two pieces of theirs, and the least of two borders of such whose boxes meet, which are
+        // all KiCad looks at)
+        let mut near: Vec<(u32, u32, u8, f64, f64)> = Vec::new();
         for l in 0..self.fills_on.len() {
             let on = &self.fills_on[l];
             for (k, &f) in on.iter().enumerate() {
@@ -949,7 +970,8 @@ impl<'a> Checks<'a> {
                     }
                     let (s, t, small, large) = if x.ring.len() < y.ring.len() { (x, y, f, g) } else { (y, x, g, f) };
                     let ring = &self.rings[large as usize];
-                    let mut least = if ring.holds(&t.ring, s.ring[0]) || self.rings[small as usize].holds(&s.ring, t.ring[0]) { 0.0 } else { f64::MAX };
+                    let within = ring.holds(&t.ring, s.ring[0]) || self.rings[small as usize].holds(&s.ring, t.ring[0]);
+                    let mut least = f64::MAX;
                     // (a run of sides at a time: most of a border is far from the other's)
                     let m = s.ring.len();
                     for a in (0..m).step_by(RUN) {
@@ -968,25 +990,32 @@ impl<'a> Checks<'a> {
                             }
                         }
                     }
-                    if same && least < 0.75 {
+                    if same && (within || least < 0.75) {
                         self.met.push((n + f, n + g));
-                    } else if !same && least < f64::MAX {
+                    } else if !same && (within || least < f64::MAX) {
                         let (p, q) = (x.zone.min(y.zone), x.zone.max(y.zone));
+                        // (a teardrop it takes for a track)
+                        let drop = b.zones[x.zone as usize].teardrop || z.teardrop;
+                        let seen = if drop || x.bx.meets(&y.bx) { least } else { f64::MAX };
+                        let least = if within { 0.0 } else { least };
                         match near.iter_mut().find(|w| w.0 == p && w.1 == q && w.2 == l as u8) {
-                            Some(w) => w.3 = w.3.min(least),
-                            None => near.push((p, q, l as u8, least)),
+                            Some(w) => (w.3, w.4) = (w.3.min(least), w.4.min(seen)),
+                            None => near.push((p, q, l as u8, least, seen)),
                         }
                     }
                 }
             }
         }
-        for (p, q, l, g) in near {
+        for (p, q, l, least, seen) in near {
             let lim = self.r.clearance(b, &Thing::Zone(p, &b.zones[p as usize]), &Thing::Zone(q, &b.zones[q as usize]), l);
-            let g = g.round();
+            let named = lim.min > 0.0 && seen.round() < lim.min - PLAY;
+            let g = if named { seen } else { least }.round();
             if g < lim.min - PLAY || g == 0.0 {
                 let (a, c) = told(lim.min, g);
                 let words = format!("Clearance violation ({} clearance {a}; actual {c})", self.origin(&lim));
+                let before = self.out.len();
                 self.say("clearance", words, vec![Who::Zone(p, l), Who::Zone(q, l)], b.zones[p as usize].rings.first().map_or(P::default(), |r| r[0]), l, lim.from);
+                self.ours_if(!named, if lim.min <= 0.0 { NO_CLEARANCE } else { NOT_SEEN }, before);
             }
         }
         // two pours of one net whose outlines run into one another with no order between them, filled or not

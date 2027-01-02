@@ -122,7 +122,7 @@ impl Joined {
 
 impl Checks<'_> {
     pub fn note(&mut self, kind: &'static str, words: &str, who: Vec<Who>, at: P, layer: u8) {
-        self.out.push(Found { kind, words: words.into(), who, at, layer, severity: None });
+        self.out.push(Found { kind, words: words.into(), who, at, layer, severity: None, ours: None });
     }
 
     /// Tracks that end in a via beside its middle, on a layer where no track ends in the middle itself
@@ -286,7 +286,7 @@ impl Checks<'_> {
             for (a, c, d) in tree(&pts, number.len()) {
                 let _ = d;
                 let (x, y) = (pts[a as usize], pts[c as usize]);
-                out.push(Found { kind: "unconnected_items", words: "Missing connection between items".into(), who: vec![x.2, y.2], at: x.0, layer: 0, severity: None });
+                out.push(Found { kind: "unconnected_items", words: "Missing connection between items".into(), who: vec![x.2, y.2], at: x.0, layer: 0, severity: None, ours: None });
             }
         }
         out
