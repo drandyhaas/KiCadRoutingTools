@@ -38,28 +38,47 @@ pub fn may_change(b: &Board, i: &Item) -> bool {
     }
 }
 
-/// KiCad, when it opens a board, gives copper that lies on the pads and pours of one net alone that net, whatever its file says.
-/// (thing, the net it takes) for each that changes.
+/// KiCad, when it opens a board, gives tracks, vias and what is drawn on the board the net of the pads they hang together with,
+/// whatever their file says, where those pads are of one net alone; where there is no pad, the net of the first of them that has
+/// one. A via by itself takes the net of the pour it lies in. (thing, the net it takes) for each that changes.
 pub fn taken(b: &Board, met: &[(u32, u32)], across: &[(u32, u32)]) -> Vec<(u32, u32)> {
-    let n = b.items.len();
-    let mut s = Sets::new(n + b.fills.len());
+    let n = b.items.len() as u32;
+    let mut s = Sets::new(b.items.len());
+    let mut lone = vec![true; b.items.len()];
+    let mut pour: FxHashMap<u32, u32> = FxHashMap::default();
     for &(i, j) in met.iter().chain(across) {
-        s.join(i, j);
+        if j < n {
+            s.join(i, j);
+            lone[i as usize] = false;
+            lone[j as usize] = false;
+        } else if i < n && b.items[i as usize].kind == Kind::Via {
+            let of = b.zones[b.fills[(j - n) as usize].zone as usize].net;
+            let e = pour.entry(i).or_insert(of);
+            if of == b.items[i as usize].net {
+                *e = of;
+            }
+        }
     }
-    // the one net of the pads and pours of each set; NONE: more than one
     let mut net: FxHashMap<u32, u32> = FxHashMap::default();
-    let pads = b.items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Pad && i.net != 0 && i.cu != 0).map(|(k, i)| (k as u32, i.net));
-    let pours = b.fills.iter().enumerate().map(|(k, f)| ((n + k) as u32, b.zones[f.zone as usize].net)).filter(|x| x.1 != 0);
-    let all: Vec<(u32, u32)> = pads.chain(pours).collect();
-    for (k, of) in all {
-        let r = s.find(k);
-        net.entry(r).and_modify(|v| if *v != of { *v = NONE }).or_insert(of);
+    for (k, i) in b.items.iter().enumerate() {
+        if i.kind == Kind::Pad && i.net != 0 && i.cu != 0 {
+            net.entry(s.find(k as u32)).and_modify(|v| if *v != i.net { *v = NONE }).or_insert(i.net);
+        }
+    }
+    for (k, i) in b.items.iter().enumerate() {
+        if lone[k] && i.kind == Kind::Via {
+            if let Some(&of) = pour.get(&(k as u32)) {
+                net.insert(k as u32, of);
+            }
+        } else if i.net != 0 && i.cu != 0 {
+            net.entry(s.find(k as u32)).or_insert(i.net);
+        }
     }
     let mut out = Vec::new();
     for (k, i) in b.items.iter().enumerate() {
         if may_change(b, i) {
             if let Some(&v) = net.get(&s.find(k as u32)) {
-                if v != NONE && v != i.net {
+                if v != NONE && v != 0 && v != i.net {
                     out.push((k as u32, v));
                 }
             }
@@ -102,7 +121,7 @@ impl Joined {
 }
 
 impl Checks<'_> {
-    fn note(&mut self, kind: &'static str, words: &str, who: Vec<Who>, at: P, layer: u8) {
+    pub fn note(&mut self, kind: &'static str, words: &str, who: Vec<Who>, at: P, layer: u8) {
         self.out.push(Found { kind, words: words.into(), who, at, layer, severity: None });
     }
 
@@ -149,7 +168,7 @@ impl Checks<'_> {
                         } else {
                             // (what goes through the board counts for its first layer)
                             let q = &b.items[o as usize];
-                            q.cu & q.cu.wrapping_neg()
+                            (q.cu & !q.bare) & (q.cu & !q.bare).wrapping_neg()
                         };
                     }
                     if on.count_ones() < 2 {
@@ -172,15 +191,21 @@ impl Checks<'_> {
                 of.entry(i.net).or_default().push(k as u32);
             }
         }
+        let mut padded: rustc_hash::FxHashSet<u32> = Default::default();
+        for (k, i) in b.items.iter().enumerate() {
+            if i.kind == Kind::Pad && i.cu != 0 && i.net != 0 {
+                padded.insert(j.sets.find(k as u32));
+            }
+        }
         for (k, f) in b.fills.iter().enumerate() {
             let z = &b.zones[f.zone as usize];
             let me = n + k as u32;
-            if z.net == 0 {
-                continue;
-            }
-            if j.with(me).is_empty() {
+            if !padded.contains(&j.sets.find(me)) {
+                // a piece of a pour that hangs on no pad
                 self.note("isolated_copper", "Isolated copper fill", vec![Who::Zone(f.zone, f.layer)], f.ring[0], f.layer);
-                continue;
+                if z.net == 0 || j.with(me).is_empty() {
+                    continue;
+                }
             }
             of.entry(z.net).or_default().push(me);
         }

@@ -1,7 +1,7 @@
 //! What a board asks for: Board Setup, its net classes and its own rules, answered for one thing or for two on a layer.
 //!
 //! The order is KiCad's: a clearance a pad or its part asks for itself stands before all else; else the least of Board Setup, then the
-//! classes, then the board's rules in the order of their file, each value the last of those that fit; a pour's own clearance on top.
+//! classes and a pour's own clearance, then the board's rules in the order of their file, each value the last of those that fit.
 
 use super::board::*;
 use super::expr::{self, Cond, Term};
@@ -195,6 +195,7 @@ pub struct Rules {
     /// the other net of a net's pair, 0 where it has none
     pub partner: Vec<u32>,
     pair_base: Vec<String>,
+    positive: Vec<bool>,
     pairs_differ: bool,
     pub widest: f64,
     /// by class: the most any partner of it may have to keep off
@@ -301,6 +302,7 @@ impl Rules {
             let (other, base) = partner_name(n).unwrap_or_default();
             let o = if other.is_empty() { 0 } else { by_name.get(other.as_str()).copied().unwrap_or(0) };
             self.partner.push(o);
+            self.positive.push(n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_').ends_with(['+', 'P']));
             self.pair_base.push(base);
         }
         self.class_of.resize(b.nets.len(), 0);
@@ -318,6 +320,15 @@ impl Rules {
         // (the rule files that keep high voltage far off: every thing looks so far, and the class's own distance decides the rest)
         self.reach = self.classes.iter().map(|c| w.max(c.clearance.unwrap_or(0.0))).collect();
         self.widest = self.classes.iter().fold(w, |m, c| m.max(c.clearance.unwrap_or(0.0)));
+    }
+
+    pub fn class_name(&self, net: u32) -> &str {
+        &self.classes[self.class_of[net as usize] as usize].name
+    }
+
+    /// is it the P of its pair
+    pub fn positive(&self, net: u32) -> bool {
+        self.positive[net as usize]
     }
 
     pub fn has(&self, k: K) -> bool {
@@ -405,7 +416,7 @@ impl Rules {
         }
         for t in [x, y] {
             if let Thing::Zone(_, z) = t {
-                if z.clr as f64 > l.min {
+                if z.clr as f64 > l.min && !matches!(l.from, From::Rule(_)) {
                     l = Limit { min: z.clr as f64, from: From::Zone };
                 }
             }

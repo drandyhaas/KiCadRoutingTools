@@ -6,8 +6,10 @@ mod expr;
 mod geom;
 mod index;
 mod links;
+mod pairs;
 mod rules;
 mod sexpr;
+mod spokes;
 
 use board::*;
 use checks::*;
@@ -137,9 +139,11 @@ impl BoardCheck {
                 }
                 let t = Instant::now();
                 c.edges();
+                c.numbers();
                 let edges = t.elapsed().as_secs_f64();
                 let t = Instant::now();
                 c.sizes();
+                c.pair_gaps();
                 c.forbidden();
                 let sizes = t.elapsed().as_secs_f64();
                 let t = Instant::now();
@@ -151,6 +155,7 @@ impl BoardCheck {
                 let any: Vec<(u32, u32)> = met.iter().chain(&c.across).copied().collect();
                 c.loose(&Joined::of(b, &any));
                 let mut j = Joined::of(b, &met);
+                c.spokes(&j);
                 let open = c.open(&mut j);
                 let links = t.elapsed().as_secs_f64();
                 times.extend([("index", index), ("pairs", pairs), ("pours", pours), ("edges", edges), ("sizes", sizes), ("mask", mask), ("links", links)]);
@@ -214,7 +219,12 @@ fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
         Who::Item(k) => {
             let i = &b.items[k as usize];
             let id = b.uuid(i.id).to_string();
-            let on = || b.copper[if i.cu != 0 { i.cu.trailing_zeros() as usize } else { 0 }].clone();
+            let on = || match i.cu {
+                0 if i.on >> F_MASK & 1 == 1 => "F.Mask".to_string(),
+                0 if i.on >> B_MASK & 1 == 1 => "B.Mask".to_string(),
+                0 => b.copper[0].clone(),
+                m => b.copper[m.trailing_zeros() as usize].clone(),
+            };
             let words = match i.kind {
                 Kind::Track | Kind::Arc => {
                     let t = &b.tracks[i.of as usize];

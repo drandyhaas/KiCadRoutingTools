@@ -221,4 +221,26 @@ impl Ring {
         let g = (best.sqrt() - s.r as f64).max(0.0);
         (g <= limit).then_some(g)
     }
+
+    /// How often the ring comes over the line that lies FAR round a shape (convex, or taken as such)
+    pub fn crossed(&self, ring: &[P], pool: &[P], shape: &[Prim], far: f64) -> usize {
+        let n = ring.len();
+        let mut bx = Bx::NONE;
+        shape.iter().for_each(|s| bx.join(&s.bx));
+        let mut sides: Vec<u32> = Vec::new();
+        self.grid.cells_of_box(&bx.grown(far.ceil() as i32), |c| sides.extend_from_slice(self.grid.at(c)));
+        sides.sort_unstable();
+        sides.dedup();
+        let off = |s: &Prim| gaps(pool, shape, std::slice::from_ref(s), far).is_some_and(|g| g < far);
+        let mut times = 0;
+        for k in sides {
+            let (a, b) = (ring[k as usize], ring[if k as usize + 1 == n { 0 } else { k as usize + 1 }]);
+            match (off(&Prim::disc(a, 0)), off(&Prim::disc(b, 0))) {
+                (true, true) => {}
+                (false, false) => times += if off(&Prim::line(a, b, 0)) { 2 } else { 0 },
+                _ => times += 1,
+            }
+        }
+        times
+    }
 }

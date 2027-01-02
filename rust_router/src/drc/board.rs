@@ -77,6 +77,8 @@ pub struct Item {
     pub bx: Bx,
     /// the clearance it asks for itself (its part's, where it says none)
     pub own_clr: Option<i32>,
+    /// the layers of `cu` it has no ring on, but its hole alone
+    pub bare: Layers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,6 +105,10 @@ pub struct Pad {
     pub property: String,
     pub cut_unused: bool,
     pub keep_ends: bool,
+    /// the layers on which a pour joins it, where its unused rings are left out
+    pub poured: Layers,
+    /// so many of its shapes are no piece of a drawn arc or circle
+    pub plain: u32,
     pub function: String,
     pub open_sides: (Option<bool>, Option<bool>),
 }
@@ -124,6 +130,7 @@ pub struct Via {
     pub ends: (u8, u8),
     pub cut_unused: bool,
     pub keep_ends: bool,
+    pub poured: Layers,
     pub free: bool,
     /// covered by the mask in front, at the back; None: as the board's setup says
     pub tented: (Option<bool>, Option<bool>),
@@ -280,6 +287,7 @@ struct PadShape {
     corners: u8,
     anchor_round: bool,
     parts: Vec<(Vec<P>, i32, bool)>,
+    round_parts: Vec<(Vec<P>, i32, bool)>,
 }
 
 pub const CIRCLE: u8 = 0;
@@ -579,7 +587,7 @@ impl Board {
         self.tracks.push(t_);
         let of = self.tracks.len() as u32 - 1;
         self.add(Item { kind: if arc { Kind::Arc } else { Kind::Track }, net, fp: NONE, id, cu, on, pos: t_.a, shape, stack: NONE, hole: None, of, bx: Bx::NONE,
-                        own_clr: None });
+                        own_clr: None, bare: 0 });
     }
 
     fn add(&mut self, mut it: Item) -> u32 {
@@ -603,7 +611,7 @@ impl Board {
     }
 
     fn read_via(&mut self, c: &mut Cur) {
-        let mut v = Via { ty: ViaType::Through, size: 0, drill: 0, sizes: Vec::new(), ends: (0, self.back()), cut_unused: false, keep_ends: false, free: false,
+        let mut v = Via { ty: ViaType::Through, size: 0, drill: 0, sizes: Vec::new(), ends: (0, self.back()), cut_unused: false, keep_ends: false, poured: 0, free: false,
                           tented: (None, None) };
         let (mut at, mut net, mut id, mut on) = (P::default(), 0, 0, 0);
         c.each(|c, t| match t {
@@ -618,6 +626,7 @@ impl Board {
                 b"net" => net = self.net_of(c),
                 b"uuid" | b"tstamp" => id = self.id_at(c),
                 b"remove_unused_layers" => v.cut_unused = c.yes(),
+                b"zone_layer_connections" => v.poured = self.layer_list(c),
                 b"keep_end_layers" => v.keep_ends = c.yes(),
                 b"free" => v.free = c.yes(),
                 b"tenting" => v.tented = sides(c),
@@ -653,7 +662,7 @@ impl Board {
         let hole = Some(Hole { a: at, b: at, r: v.drill / 2, plated: true, cu });
         self.vias.push(v);
         let of = self.vias.len() as u32 - 1;
-        self.add(Item { kind: Kind::Via, net, fp: NONE, id, cu, on: cu, pos: at, shape, stack, hole, of, bx: Bx::NONE, own_clr: None });
+        self.add(Item { kind: Kind::Via, net, fp: NONE, id, cu, on: cu, pos: at, shape, stack, hole, of, bx: Bx::NONE, own_clr: None, bare: 0 });
     }
 
     fn read_group(&mut self, c: &mut Cur) {
@@ -826,7 +835,7 @@ impl Board {
                 self.drawn.push(DrawnX { what, fp_shape: fp != NONE, text: false, mask: f.mask });
                 let of = self.drawn.len() as u32 - 1;
                 let own_clr = (fp != NONE).then(|| self.fps[fp as usize].clr).flatten();
-                self.add(Item { kind: Kind::Drawn, net: f.net, fp, id: f.id, cu, on: f.on, pos: at, shape, stack: NONE, hole: None, of, bx: Bx::NONE, own_clr });
+                self.add(Item { kind: Kind::Drawn, net: f.net, fp, id: f.id, cu, on: f.on, pos: at, shape, stack: NONE, hole: None, of, bx: Bx::NONE, own_clr, bare: 0 });
             }
         }
         if f.on & (1 << EDGE | 1 << MARGIN | 1 << F_MASK | 1 << B_MASK) != 0 {
@@ -935,7 +944,7 @@ impl Board {
         };
         let mut base = PadShape { shape: shape_of(c.value().unwrap_or(b"rect")), chamfer: 0.2, ..Default::default() };
         let mut x = Pad { number, ty, shape: base.shape, size: (0, 0), rot: 0.0, drill: (0, 0), mask_margin: None, zone_connect: None, thermal_gap: None,
-                          thermal_width: None, thermal_angle: None, property: String::new(), cut_unused: false, keep_ends: false, function: String::new(),
+                          thermal_width: None, thermal_angle: None, property: String::new(), cut_unused: false, keep_ends: false, poured: 0, plain: 0, function: String::new(),
                           open_sides: (None, None) };
         let (mut at, mut on, mut net, mut id, mut clr, mut slot) = (P::default(), 0u64, 0, 0, None, false);
         let mut layers_of: Vec<(Layers, PadShape)> = Vec::new();
@@ -970,6 +979,7 @@ impl Board {
                 b"pinfunction" => x.function = c.value().map(plain).unwrap_or_default(),
                 b"remove_unused_layers" | b"remove_unused_layer" => x.cut_unused = c.yes(),
                 b"keep_end_layers" => x.keep_ends = c.yes(),
+                b"zone_layer_connections" => x.poured = self.layer_list(c),
                 b"tenting" => x.open_sides = sides(c),
                 b"padstack" => c.each(|c, t| {
                     if let Tok::List(b"layer") = t {
@@ -989,13 +999,14 @@ impl Board {
         let f = &self.fps[fp as usize];
         let at = if f.rot == 0.0 { at.plus(f.pos) } else { turned(at, f.rot).plus(f.pos) };
         x.size = base.size;
-        let v = self.pad_prims(&base, at, x.rot);
+        let (v, plain) = self.pad_prims(&base, at, x.rot);
+        x.plain = plain;
         let shape = self.put(v);
         let mut stack = NONE;
         if !layers_of.is_empty() {
             let mut rows = Vec::new();
             for (m, s) in &layers_of {
-                let v = self.pad_prims(s, at, x.rot);
+                let (v, _) = self.pad_prims(s, at, x.rot);
                 let at = self.put(v);
                 rows.push((*m, at));
             }
@@ -1012,7 +1023,7 @@ impl Board {
         let cu = on & self.all_cu();
         self.pads.push(x);
         let of = self.pads.len() as u32 - 1;
-        self.add(Item { kind: Kind::Pad, net, fp, id, cu, on, pos: at, shape, stack, hole, of, bx: Bx::NONE, own_clr: clr });
+        self.add(Item { kind: Kind::Pad, net, fp, id, cu, on, pos: at, shape, stack, hole, of, bx: Bx::NONE, own_clr: clr, bare: 0 });
     }
 
     fn pad_shape_word(&mut self, c: &mut Cur, h: &[u8], s: &mut PadShape) {
@@ -1044,7 +1055,11 @@ impl Board {
                     if h.starts_with(b"gr_") {
                         let f = self.figure(c);
                         let v = self.chains(&h[3..], &f, |q| q);
-                        s.parts.extend(v);
+                        if h == b"gr_arc" || h == b"gr_circle" && !f.fill {
+                            s.round_parts.extend(v);
+                        } else {
+                            s.parts.extend(v);
+                        }
                     }
                 }
             }),
@@ -1052,7 +1067,7 @@ impl Board {
         }
     }
 
-    fn pad_prims(&mut self, s: &PadShape, at: P, rot: f64) -> Vec<Prim> {
+    fn pad_prims(&mut self, s: &PadShape, at: P, rot: f64) -> (Vec<Prim>, u32) {
         let (w, h) = s.size;
         let (hx, hy) = (w as f64 / 2.0, h as f64 / 2.0);
         let put = |x: f64, y: f64| {
@@ -1136,11 +1151,17 @@ impl Board {
                 out.push(Prim::poly(&mut self.pool, &v, 0));
             }
         }
-        if s.shape == CUSTOM && !s.parts.is_empty() {
-            let v = s.parts.iter().map(|(v, hw, fill)| (v.iter().map(|q| put(q.x as f64, q.y as f64)).collect(), *hw, *fill)).collect();
-            out.extend(self.prims_of(v));
+        let mut plain = out.len() as u32;
+        if s.shape == CUSTOM {
+            let placed = |l: &[(Vec<P>, i32, bool)]| -> Vec<(Vec<P>, i32, bool)> {
+                l.iter().map(|(v, hw, fill)| (v.iter().map(|q| put(q.x as f64, q.y as f64)).collect(), *hw, *fill)).collect()
+            };
+            let (flat, round) = (placed(&s.parts), placed(&s.round_parts));
+            out.extend(self.prims_of(flat));
+            plain = out.len() as u32;
+            out.extend(self.prims_of(round));
         }
-        out
+        (out, plain)
     }
 
     fn read_zone(&mut self, c: &mut Cur, fp: u32) {
@@ -1261,6 +1282,61 @@ impl Board {
                     it.cu = 0;
                 }
             }
+        }
+        self.leave_out_rings();
+    }
+
+    /// Pads and vias whose unused rings are left out: on a layer nothing joins them there is the hole alone
+    fn leave_out_rings(&mut self) {
+        let mut of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        for (k, i) in self.items.iter().enumerate() {
+            if i.net != 0 && i.cu != 0 && i.kind != Kind::Drawn {
+                of.entry(i.net).or_default().push(k as u32);
+            }
+        }
+        for k in 0..self.items.len() {
+            let i = &self.items[k];
+            let (ends, poured) = match i.kind {
+                Kind::Via if self.vias[i.of as usize].cut_unused => (self.vias[i.of as usize].keep_ends, self.vias[i.of as usize].poured),
+                Kind::Pad if self.pads[i.of as usize].cut_unused && i.hole.is_some() => (self.pads[i.of as usize].keep_ends, self.pads[i.of as usize].poured),
+                _ => continue,
+            };
+            let mut ring = poured & i.cu;
+            if ends {
+                ring |= i.cu & (i.cu & i.cu.wrapping_neg() | 1 << (63 - i.cu.leading_zeros()));
+            }
+            for &o in of.get(&i.net).map_or(&[][..], |v| v) {
+                let q = &self.items[o as usize];
+                let on = q.cu & i.cu & !ring;
+                if o as usize != k && on != 0 && q.bx.meets(&i.bx) {
+                    for l in 0..self.copper.len() as u8 {
+                        if on >> l & 1 == 1 && super::checks::touch(&self.pool, self.shape_on(i, l), self.shape_on(q, l)) {
+                            ring |= 1 << l;
+                        }
+                    }
+                }
+            }
+            if ring == i.cu {
+                continue;
+            }
+            let (cu, hole) = (i.cu, i.hole.unwrap().prim());
+            let mut rows: Vec<(Layers, (u32, u32))> = Vec::new();
+            for l in 0..self.copper.len() as u8 {
+                if cu >> l & 1 == 1 && ring >> l & 1 == 0 {
+                    continue;
+                }
+                if cu >> l & 1 == 1 && i.stack != NONE {
+                    if let Some(r) = self.stacks[i.stack as usize].iter().find(|(m, _)| m >> l & 1 == 1) {
+                        rows.push((1 << l, r.1));
+                    }
+                }
+            }
+            let at = self.put(vec![hole]);
+            rows.push((cu & !ring, at));
+            self.stacks.push(rows);
+            let n = self.stacks.len() as u32 - 1;
+            self.items[k].stack = n;
+            self.items[k].bare = cu & !ring;
         }
     }
 

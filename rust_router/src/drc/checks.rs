@@ -46,16 +46,6 @@ pub struct Checks<'a> {
     round: u32,
     hole_reach: f64,
     drill_reach: f64,
-    /// the layers a pad or a via has a ring on, where rings nothing joins are left out
-    pub ringed: Vec<Layers>,
-    masks: [Vec<Opening>; 2],
-}
-
-/// An opening of the mask: of a thing on the board, or drawn
-#[derive(Clone, Copy, Debug)]
-struct Opening {
-    who: Who,
-    margin: i32,
 }
 
 pub fn mm(v: f64) -> String {
@@ -63,7 +53,7 @@ pub fn mm(v: f64) -> String {
 }
 
 /// the two values of a finding as KiCad prints them: with more places where four would not tell them apart
-fn told(limit: f64, is: f64) -> (String, String) {
+pub fn told(limit: f64, is: f64) -> (String, String) {
     let (a, b) = (mm(limit), mm(is));
     if a == b && limit != is {
         let p = |v: f64| {
@@ -117,7 +107,7 @@ impl<'a> Checks<'a> {
         let (hole_reach, drill_reach) = (r.most(K::HoleClearance, r.mins.hole_clearance), r.most(K::HoleToHole, r.mins.hole_to_hole));
         let n = b.items.len();
         let mut c = Checks { b, r, grid, rings, fills_on, out: Vec::new(), met: Vec::new(), across: Vec::new(), reach: Vec::new(), seen: vec![u32::MAX; n], round: 0, hole_reach,
-                             drill_reach, ringed: b.items.iter().map(|i| i.cu).collect(), masks: [Vec::new(), Vec::new()] };
+                             drill_reach };
         c.reach = b.items.iter().map(|i| r.reach_of(i.net).max(hole_reach).max(if i.hole.is_some() { drill_reach } else { 0.0 }).ceil() as i32).collect();
         c
     }
@@ -171,12 +161,30 @@ impl<'a> Checks<'a> {
         }
     }
 
-    fn say(&mut self, kind: &'static str, words: String, who: Vec<Who>, at: P, layer: u8, from: From) {
+    /// every item that comes into a box, each once
+    pub fn in_box(&mut self, bx: &Bx) -> Vec<u32> {
+        self.round += 1;
+        let (round, b, grid, seen) = (self.round, self.b, &self.grid, &mut self.seen);
+        let mut got = Vec::new();
+        grid.cells_of_box(bx, |c| {
+            for &j in grid.at(c) {
+                if seen[j as usize] != round {
+                    seen[j as usize] = round;
+                    if b.items[j as usize].bx.meets(bx) {
+                        got.push(j);
+                    }
+                }
+            }
+        });
+        got
+    }
+
+    pub fn say(&mut self, kind: &'static str, words: String, who: Vec<Who>, at: P, layer: u8, from: From) {
         let severity = if let From::Rule(k) = from { self.r.rules[k as usize].severity.clone() } else { None };
         self.out.push(Found { kind, words, who, at, layer, severity });
     }
 
-    fn origin(&self, l: &Limit) -> String {
+    pub fn origin(&self, l: &Limit) -> String {
         match l.from {
             From::Nothing => String::new(),
             From::Board => "board setup constraints".into(),
@@ -203,6 +211,7 @@ impl<'a> Checks<'a> {
         }
         let on = x.cu & y.cu;
         if x.net == y.net && x.net != 0 {
+            let on = on & !x.bare & !y.bare;
             if on != 0 && self.joined(x, y, on) {
                 self.met.push((i, j));
             }
@@ -215,12 +224,11 @@ impl<'a> Checks<'a> {
             }
             return;
         }
-        let mut same_number = false;
         if x.fp != NONE && x.fp == y.fp {
             if pads {
                 let (p, q) = (&b.pads[x.of as usize], &b.pads[y.of as usize]);
-                same_number = p.number == q.number && !p.number.is_empty();
-                if same_number && (x.net == 0 || y.net == 0) {
+                // (two pads of one number: `numbers`)
+                if p.number == q.number && !p.number.is_empty() {
                     return;
                 }
                 let f = &b.fps[x.fp as usize];
@@ -230,10 +238,9 @@ impl<'a> Checks<'a> {
             }
         }
         let tied = self.of_part(x).is_some_and(|f| !f.ties.is_empty()) || self.of_part(y).is_some_and(|f| !f.ties.is_empty());
-        if on != 0 {
-            self.copper(i, j, on, same_number, tied);
-        }
-        self.holes_of(i, j);
+        let told = if on != 0 { self.copper(i, j, on, tied) } else { 0 };
+        // (two pads too near one another are not asked about their holes as well)
+        self.holes_of(i, j, if pads { told } else { 0 });
     }
 
     fn joined(&self, x: &Item, y: &Item, on: Layers) -> bool {
@@ -243,7 +250,9 @@ impl<'a> Checks<'a> {
         layers(on).any(|l| touch(&self.b.pool, self.b.shape_on(x, l), self.b.shape_on(y, l)))
     }
 
-    fn copper(&mut self, i: u32, j: u32, on: Layers, same_number: bool, tied: bool) {
+    /// The copper of two things: the layers something was found on
+    fn copper(&mut self, i: u32, j: u32, on: Layers, tied: bool) -> Layers {
+        let mut found = 0;
         let b = self.b;
         let (x, y) = (&b.items[i as usize], &b.items[j as usize]);
         let (tx, ty) = (Thing::Item(i, x), Thing::Item(j, y));
@@ -271,18 +280,19 @@ impl<'a> Checks<'a> {
             if g == 0.0 && lim.min <= 0.0 && !self.really(x, y, l) {
                 continue;
             }
-            if g == 0.0 {
+            if g == 0.0 && !(y.kind == Kind::Drawn && y.fp != NONE) {
                 self.across.push((i, j));
             }
             if tied && self.tie_allows(x, y, l, lim.min) {
                 continue;
             }
+            found |= 1 << l;
             let track = |k: Kind| matches!(k, Kind::Track | Kind::Arc);
             let who = vec![Who::Item(i), Who::Item(j)];
             let at = self.place(x, y, l);
             if track(x.kind) && track(y.kind) && crossing(b.shape_on(x, l), b.shape_on(y, l)) {
                 self.say("tracks_crossing", "Tracks crossing".into(), who, at, l, lim.from);
-            } else if (g == 0.0 || same_number) && (x.net != 0 || y.net != 0) {
+            } else if g == 0.0 && (x.net != 0 || y.net != 0) && !self.netless(x) && !self.netless(y) {
                 let n = |k: &Item| if k.net == 0 && k.kind == Kind::Drawn && k.fp != NONE { "<no net>" } else { &b.nets[k.net as usize] };
                 let words = format!("Items shorting two nets (nets {} and {})", n(x), n(y));
                 self.say("shorting_items", words, who, at, l, lim.from);
@@ -291,6 +301,23 @@ impl<'a> Checks<'a> {
                 let words = format!("Clearance violation ({} clearance {a}; actual {c})", self.origin(&lim));
                 self.say("clearance", words, who, at, l, lim.from);
             }
+        }
+        found
+    }
+
+    /// is NET that of one of a part's tied pads
+    fn tied_net(&self, fp: u32, net: u32) -> bool {
+        let b = self.b;
+        let f = &b.fps[fp as usize];
+        !f.ties.is_empty() && b.items.iter().any(|q| q.kind == Kind::Pad && q.fp == fp && q.net == net && f.ties.iter().any(|g| g.contains(&b.pads[q.of as usize].number)))
+    }
+
+    /// copper that cannot have a net: the ring of a bare hole, what is drawn in a part whose pads are tied
+    fn netless(&self, i: &Item) -> bool {
+        i.net == 0 && match i.kind {
+            Kind::Pad => self.b.pads[i.of as usize].ty == PadType::Npth,
+            Kind::Drawn => self.of_part(i).is_some_and(|f| !f.ties.is_empty()),
+            _ => false,
         }
     }
 
@@ -304,23 +331,26 @@ impl<'a> Checks<'a> {
         let b = self.b;
         let groups = |t: &Item| self.of_part(t).map_or(&[][..], |f| &f.ties[..]);
         let in_groups = |t: &Item| t.kind == Kind::Pad && groups(t).iter().any(|g| g.contains(&b.pads[t.of as usize].number));
+        // (what is drawn between tied pads is of every net of theirs)
+        if self.tied(x, y) {
+            return true;
+        }
         for (t, o) in [(x, y), (y, x)] {
             if groups(t).is_empty() || !(in_groups(t) || t.kind == Kind::Drawn) {
                 continue;
             }
-            if t.kind == Kind::Drawn && o.fp == t.fp && in_groups(o) {
-                return true;
+            if t.kind == Kind::Drawn {
+                continue;
             }
             if o.net == 0 || o.fp == t.fp {
                 continue;
             }
-            // where the two come together is on a tied pad of the other one's own net
-            let at = self.place(o, t, l);
-            let spot = [Prim::disc(at, 0)];
+            // where the two come together is on a tied pad of the other one's own net (of several places as near, any)
+            let spots: Vec<Prim> = nearest_all(&b.pool, b.shape_on(o, l), b.shape_on(t, l)).into_iter().map(|q| Prim::disc(q, 0)).collect();
             let mine = if t.kind == Kind::Pad { Some(&b.pads[t.of as usize].number) } else { None };
             let tied = b.items.iter().filter(|q| q.kind == Kind::Pad && q.fp == t.fp && q.net == o.net && q.cu >> l & 1 == 1).any(|q| {
                 let n = &b.pads[q.of as usize].number;
-                groups(t).iter().any(|g| g.contains(n) && mine.is_none_or(|m| g.contains(m))) && gaps(&b.pool, b.shape_on(q, l), &spot, PLAY).is_some()
+                groups(t).iter().any(|g| g.contains(n) && mine.is_none_or(|m| g.contains(m))) && gaps(&b.pool, b.shape_on(q, l), &spots, PLAY).is_some()
             });
             if tied {
                 return true;
@@ -336,22 +366,27 @@ impl<'a> Checks<'a> {
     }
 
     /// The holes of each against the copper of the other
-    fn holes_of(&mut self, i: u32, j: u32) {
+    fn holes_of(&mut self, i: u32, j: u32, told: Layers) {
         let b = self.b;
         let (x, y) = (&b.items[i as usize], &b.items[j as usize]);
         if x.hole.is_none() && y.hole.is_none() || self.hole_reach <= 0.0 && x.own_clr.is_none() && y.own_clr.is_none() {
+            return;
+        }
+        if self.tied(x, y) {
             return;
         }
         let (tx, ty) = (Thing::Item(i, x), Thing::Item(j, y));
         let most = self.hole_reach.max(x.own_clr.unwrap_or(0) as f64).max(y.own_clr.unwrap_or(0) as f64);
         let to_hole = |c: &Item, on: Layers, h: &Item, l: u8| -> Option<f64> {
             let hole = h.hole.as_ref()?;
-            if on >> l & 1 == 0 || hole.cu >> l & 1 == 0 {
+            // (a pad asks of another pad's hole only on the layers that one says it is on)
+            let through = if c.kind == Kind::Pad && h.kind == Kind::Pad { hole.cu & h.on } else { hole.cu };
+            if on >> l & 1 == 0 || through >> l & 1 == 0 {
                 return None;
             }
-            gaps(&b.pool, b.shape_on(c, l), &[hole.prim()], most).map(|g| g.round())
+            gaps(&b.pool, Self::plain(b, c, l, hole), &[hole.prim()], most).map(|g| g.round())
         };
-        let on = (x.cu | y.cu) & (x.cu | x.hole.map_or(0, |h| h.cu)) & (y.cu | y.hole.map_or(0, |h| h.cu));
+        let on = (x.cu | y.cu) & (x.cu | x.hole.map_or(0, |h| h.cu)) & (y.cu | y.hole.map_or(0, |h| h.cu)) & !told;
         for l in layers(on) {
             let one = to_hole(x, x.cu, y, l);
             let two = to_hole(y, y.cu, x, l);
@@ -367,16 +402,25 @@ impl<'a> Checks<'a> {
             self.hole_words(lim, g, i, j, l);
         }
         // KiCad comes to a pad beside a via twice: the second time the pad's shape against the via's hole, with copper or without
-        if x.kind == Kind::Via && y.kind == Kind::Pad {
+        if x.kind == Kind::Via && y.kind == Kind::Pad && y.on & b.all_cu() != 0 {
             let hole = x.hole.as_ref().unwrap();
             for l in layers(hole.cu & if y.cu == 0 { b.all_cu() } else { y.cu }) {
-                let Some(g) = gaps(&b.pool, b.shape_on(y, l), &[hole.prim()], most).map(|g| g.round()) else { continue };
+                let Some(g) = gaps(&b.pool, Self::plain(b, y, l, hole), &[hole.prim()], most).map(|g| g.round()) else { continue };
                 let lim = self.r.hole_clearance(b, &ty, &tx, l);
                 if lim.min > 0.0 && g < lim.min - PLAY {
                     self.hole_words(lim, g, i, j, l);
                 }
             }
         }
+    }
+
+    /// A pad's shape as a round hole sees it: without the arcs and rings drawn in it (so KiCad)
+    fn plain(b: &'a Board, i: &Item, l: u8, hole: &Hole) -> &'a [Prim] {
+        let all = b.shape_on(i, l);
+        if i.kind == Kind::Pad && i.stack == NONE && hole.round() {
+            return &all[..(b.pads[i.of as usize].plain as usize).min(all.len())];
+        }
+        all
     }
 
     fn hole_words(&mut self, lim: Limit, g: f64, i: u32, j: u32, l: u8) {
@@ -413,6 +457,33 @@ impl<'a> Checks<'a> {
             let words = format!("Drilled hole too close to other hole ({} min {a}; actual {c})", self.origin(&lim));
             for _ in 0..times {
                 self.say("hole_to_hole", words.clone(), who.clone(), h.a, 0, lim.from);
+            }
+        }
+    }
+
+    /// Pads of one part and one number that stand on two nets: one to KiCad whether they touch or not
+    pub fn numbers(&mut self) {
+        let b = self.b;
+        let mut of: rustc_hash::FxHashMap<(u32, &str), Vec<u32>> = Default::default();
+        for (k, i) in b.items.iter().enumerate() {
+            if i.kind == Kind::Pad && i.net != 0 && i.cu != 0 && !b.pads[i.of as usize].number.is_empty() && !b.nets[i.net as usize].starts_with("unconnected-(") {
+                of.entry((i.fp, &b.pads[i.of as usize].number)).or_default().push(k as u32);
+            }
+        }
+        let mut two: Vec<(u32, u32)> = Vec::new();
+        for v in of.values() {
+            for (k, &i) in v.iter().enumerate() {
+                two.extend(v[k + 1..].iter().filter(|&&j| b.items[i as usize].net != b.items[j as usize].net).map(|&j| (i, j)));
+            }
+        }
+        two.sort();
+        for (i, j) in two {
+            let (x, y) = (&b.items[i as usize], &b.items[j as usize]);
+            for l in layers(x.cu & y.cu) {
+                if gaps(&b.pool, b.shape_on(x, l), b.shape_on(y, l), 1e6).is_some() {
+                    let words = format!("Items shorting two nets (nets {} and {})", b.nets[x.net as usize], b.nets[y.net as usize]);
+                    self.say("shorting_items", words, vec![Who::Item(i), Who::Item(j)], y.pos, l, From::Board);
+                }
             }
         }
     }
@@ -458,7 +529,8 @@ impl<'a> Checks<'a> {
                 let one = [i.cu.trailing_zeros() as u8];
                 let on: Vec<u8> = if i.stack == NONE { one.to_vec() } else { layers(i.cu).collect() };
                 for l in on {
-                    if let Some(g) = gaps(&b.pool, b.shape_on(i, l), &shape, far) {
+                    let inside = (e.what == "circle" && !matches!(i.kind, Kind::Track | Kind::Arc)).then(|| within(&b.pool, b.shape_on(i, l), &shape)).flatten();
+                    if let Some(g) = inside.map_or_else(|| gaps(&b.pool, b.shape_on(i, l), &shape, far), |g| (g <= far).then_some(g)) {
                         least = Some(least.map_or(g, |x: f64| x.min(g)));
                     }
                 }
@@ -599,18 +671,7 @@ impl<'a> Checks<'a> {
                 for &c in r {
                     bx.add(c);
                 }
-                let mut got = Vec::new();
-                self.round += 1;
-                let round = self.round;
-                let (grid, seen) = (&self.grid, &mut self.seen);
-                grid.cells_of_box(&bx, |c| {
-                    for &j in grid.at(c) {
-                        if seen[j as usize] != round {
-                            seen[j as usize] = round;
-                            got.push(j);
-                        }
-                    }
-                });
+                let got = self.in_box(&bx);
                 let ring = Ring::of(r, bx);
                 for j in got {
                     let i = &b.items[j as usize];
@@ -681,9 +742,12 @@ impl<'a> Checks<'a> {
                     let ring = &self.rings[f as usize];
                     let shape = b.shape_on(it, l);
                     if z.net == it.net && it.net != 0 {
-                        if it.cu >> l & 1 == 1 && shape.iter().any(|s| ring.gap(&fill.ring, &b.pool, s, 0.0).is_some()) {
+                        if (it.cu & !it.bare) >> l & 1 == 1 && shape.iter().any(|s| ring.gap(&fill.ring, &b.pool, s, 0.0).is_some()) {
                             self.met.push((i, b.items.len() as u32 + f));
                         }
+                        continue;
+                    }
+                    if it.kind == Kind::Drawn && it.fp != NONE && z.net != 0 && self.tied_net(it.fp, z.net) {
                         continue;
                     }
                     let (ti, tz) = (Thing::Item(i, it), Thing::Zone(fill.zone, z));
@@ -800,13 +864,10 @@ impl<'a> Checks<'a> {
         let cover = self.r.mins.mask_to_copper;
         for side in 0..2 {
             let (cu, bit) = if side == 0 { (0u8, F_MASK) } else { (b.back(), B_MASK) };
-            let margin_of = |i: &Item| -> Option<i32> {
-                match i.kind {
-                    Kind::Pad => {
-                        let p = &b.pads[i.of as usize];
-                        // (a hole without a ring has no copper to bridge)
-                        (i.on >> bit & 1 == 1 && !(p.ty == PadType::Npth && i.cu == 0)).then(|| p.mask_margin.unwrap_or(s.mask_margin))
-                    }
+            // the margin of a thing's opening on this side; None: the mask covers it, or its part allows bridges
+            let opening = |i: &Item| -> Option<i32> {
+                let margin = match i.kind {
+                    Kind::Pad => (i.on >> bit & 1 == 1 && i.on >> cu & 1 == 1).then(|| b.pads[i.of as usize].mask_margin.unwrap_or(s.mask_margin)),
                     Kind::Via => {
                         let v = &b.vias[i.of as usize];
                         let (own, all) = if side == 0 { (v.tented.0, s.tented.0) } else { (v.tented.1, s.tented.1) };
@@ -814,42 +875,50 @@ impl<'a> Checks<'a> {
                     }
                     Kind::Track | Kind::Arc => (i.on >> bit & 1 == 1).then_some(s.mask_margin),
                     Kind::Drawn => (i.on >> bit & 1 == 1).then(|| b.drawn[i.of as usize].mask.unwrap_or(s.mask_margin)),
-                }
+                };
+                margin.filter(|_| i.fp == NONE || !b.fps[i.fp as usize].may_bridge)
             };
-            let margins: Vec<Option<i32>> = b.items.iter().map(margin_of).collect();
-            // a pad's margin counts beside an opening even where the mask covers the pad itself
-            let reach_of = |i: &Item, open: Option<i32>| open.or_else(|| (i.kind == Kind::Pad && i.cu != 0).then(|| b.pads[i.of as usize].mask_margin.unwrap_or(s.mask_margin)));
+            let open: Vec<Option<i32>> = b.items.iter().map(opening).collect();
+            // the margin of a pad and of drawn copper counts beside an opening even where the mask covers them
+            let margin = |i: &Item| match i.kind {
+                Kind::Pad => b.pads[i.of as usize].mask_margin.unwrap_or(s.mask_margin),
+                Kind::Drawn => b.drawn[i.of as usize].mask.unwrap_or(s.mask_margin),
+                _ => 0,
+            };
             // how far round an opening other copper is looked for
-            let widest = b.items.iter().zip(&margins).filter_map(|(i, m)| reach_of(i, *m)).max().unwrap_or(0).max(s.mask_margin).max(0);
+            let widest = b.items.iter().zip(&open).filter_map(|(i, m)| m.or_else(|| (i.kind == Kind::Pad && i.cu != 0).then(|| margin(i)))).max().unwrap_or(0).max(s.mask_margin).max(0);
             let looks = ((2 * widest + s.mask_web) as f64).max(cover).max(self.r.mins.silk);
+            // (a bare hole is an opening, and no copper)
+            let bare = |i: &Item| i.kind == Kind::Pad && i.cu == 0;
             for i in 0..b.items.len() as u32 {
-                let Some(m) = margins[i as usize] else { continue };
+                let Some(m) = open[i as usize] else { continue };
                 let x = &b.items[i as usize];
                 let shape = b.shape_on(x, cu);
                 let mut hits: Vec<(u32, P)> = Vec::new();
-                self.near(i, looks.ceil() as i32, |_, j| {
+                self.near(i, looks.ceil() as i32, |me, j| {
                     let y = &b.items[j as usize];
-                    let other = margins[j as usize];
+                    let other = open[j as usize];
                     // (two openings: once)
-                    if other.is_some() && j < i || other.is_none() && y.cu >> cu & 1 == 0 || x.net == y.net && x.net != 0 {
+                    if other.is_some() && (j < i || bare(x) && bare(y)) || other.is_none() && (y.cu >> cu & 1 == 0 || bare(x)) || x.net == y.net && x.net != 0 {
                         return;
                     }
+                    let pads = x.kind == Kind::Pad && y.kind == Kind::Pad;
                     if x.fp != NONE && x.fp == y.fp {
-                        let f = &b.fps[x.fp as usize];
-                        if f.may_bridge || s.parts_may_bridge {
+                        if s.parts_may_bridge {
                             return;
                         }
-                        if x.kind == Kind::Pad && y.kind == Kind::Pad {
+                        let f = &b.fps[x.fp as usize];
+                        if pads {
                             let (p, q) = (&b.pads[x.of as usize].number, &b.pads[y.of as usize].number);
                             if f.ties.iter().any(|g| g.contains(p) && g.contains(q)) || p == q && !p.is_empty() {
                                 return;
                             }
                         }
                     }
-                    if x.net == 0 && y.net == 0 {
+                    if x.net == 0 && y.net == 0 && !pads || me.tied(x, y) {
                         return;
                     }
-                    let least = (m + reach_of(y, other).unwrap_or(0)) as f64 + if other.is_some() { s.mask_web as f64 } else { cover };
+                    let least = (m + other.unwrap_or(margin(y))) as f64 + if other.is_some() { s.mask_web as f64 } else { cover };
                     if bares(&b.pool, shape, b.shape_on(y, cu), least, looks) {
                         hits.push((j, y.pos));
                     }
@@ -857,7 +926,7 @@ impl<'a> Checks<'a> {
                 for (j, at) in hits {
                     self.bridge(side, Who::Item(i), Who::Item(j), at, cu);
                 }
-                if m > 0 {
+                if m + cover as i32 > 0 && !bare(x) {
                     let mut told_of: Vec<u32> = Vec::new();
                     for k in 0..self.fills_on[cu as usize].len() {
                         let f = self.fills_on[cu as usize][k];
@@ -874,48 +943,69 @@ impl<'a> Checks<'a> {
                     }
                 }
             }
-            // what is drawn on the mask lays bare whatever lies in it: two nets are one too many
-            for (k, e) in b.lines.iter().enumerate() {
-                if e.on >> bit & 1 == 0 || e.what == "text" {
-                    continue;
-                }
-                let shape = b.line_shape(e);
-                let mut got = Vec::new();
-                self.round += 1;
-                let round = self.round;
-                let (grid, seen) = (&self.grid, &mut self.seen);
-                grid.cells_of_box(&e.bx, |c| {
-                    for &j in grid.at(c) {
-                        if seen[j as usize] != round {
-                            seen[j as usize] = round;
-                            got.push(j);
-                        }
-                    }
-                });
+            // an opening with no copper of its own -- drawn, or a pad on the mask alone -- lays bare whatever lies in it: two nets are
+            // one too many
+            let lone = b.lines.iter().enumerate().filter(|(_, e)| e.on >> bit & 1 == 1 && e.what != "text").map(|(k, e)| (Who::Line(k as u32), e.fp, b.line_shape(e), 0, e.bx));
+            let pads = b.items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Pad && i.on >> bit & 1 == 1 && i.on >> cu & 1 == 0);
+            let pads = pads.map(|(k, i)| (Who::Item(k as u32), i.fp, b.shape_on(i, cu), margin(i), i.bx));
+            let all: Vec<_> = lone.chain(pads).filter(|l| l.1 == NONE || !b.fps[l.1 as usize].may_bridge).collect();
+            for (who, fp, shape, m, bx) in all {
                 let mut first: Option<u32> = None;
-                for j in got {
+                for j in self.in_box(&bx.grown(m.max(0))) {
                     let y = &b.items[j as usize];
-                    if y.cu >> cu & 1 == 0 || e.fp != NONE && e.fp == y.fp && (b.fps[e.fp as usize].may_bridge || s.parts_may_bridge) {
-                        continue;
-                    }
-                    if !touch(&b.pool, shape, b.shape_on(y, cu)) {
+                    if y.cu >> cu & 1 == 0 || s.parts_may_bridge && fp != NONE && fp == y.fp || gaps(&b.pool, shape, b.shape_on(y, cu), m.max(0) as f64).is_none() {
                         continue;
                     }
                     match first {
                         None => first = Some(y.net),
-                        Some(n) if n != y.net => self.bridge(side, Who::Line(k as u32), Who::Item(j), y.pos, cu),
+                        Some(n) if n != y.net => self.bridge(side, who, Who::Item(j), y.pos, cu),
                         _ => {}
                     }
                 }
             }
         }
-        let _ = &self.masks;
+    }
+
+    /// Is one of the two drawn copper of a part whose tied pads have the other's net, or a tied pad of that part
+    fn tied(&self, x: &Item, y: &Item) -> bool {
+        [(x, y), (y, x)].into_iter().any(|(t, o)| {
+            t.kind == Kind::Drawn && t.fp != NONE && {
+                let f = &self.b.fps[t.fp as usize];
+                let in_it = o.kind == Kind::Pad && o.fp == t.fp && f.ties.iter().any(|g| g.contains(&self.b.pads[o.of as usize].number));
+                !f.ties.is_empty() && (in_it || o.net != 0 && self.tied_net(t.fp, o.net))
+            }
+        })
     }
 
     fn bridge(&mut self, side: usize, x: Who, y: Who, at: P, l: u8) {
         let words = format!("{} solder mask aperture bridges items with different nets", ["Front", "Rear"][side]);
         self.say("solder_mask_bridge", words, vec![x, y], at, l, From::Board);
     }
+}
+
+/// How far a closed line that lies wholly inside a pad stays from the pad's border; None where it does not, or the pad's corners
+/// are round (KiCad measures a round cut-out in a pad so)
+fn within(pool: &[P], pad: &[Prim], line: &[Prim]) -> Option<f64> {
+    let [s] = pad else { return None };
+    let mut least = f64::MAX;
+    for q in line {
+        let d = match s.core {
+            Core::Poly if s.r == 0 => {
+                let ring = s.ring(pool);
+                if !in_ring(q.a, ring) {
+                    return None;
+                }
+                (0..ring.len()).map(|k| lines_off2(q.a, q.b, ring[k], ring[(k + 1) % ring.len()])).fold(f64::MAX, f64::min).sqrt()
+            }
+            Core::Poly => return None,
+            _ => s.r as f64 - off_line2(q.a, s.a, s.b).max(off_line2(q.b, s.a, s.b)).sqrt(),
+        };
+        if d <= 0.0 {
+            return None;
+        }
+        least = least.min(d);
+    }
+    Some(least)
 }
 
 /// does the polygon of S come into the ring, not only to its border
@@ -967,8 +1057,8 @@ fn crossing(s: &[Prim], t: &[Prim]) -> bool {
     s.iter().any(|a| t.iter().any(|b| a.bx.meets(&b.bx) && lines_meet(a.a, a.b, b.a, b.b)))
 }
 
-/// the point of T nearest to S (its middle where they overlap)
-fn nearest(pool: &[P], s: &[Prim], t: &[Prim]) -> P {
+/// the points of T nearest to S, every corner and foot of one that is as near as the nearest
+fn nearest_all(pool: &[P], s: &[Prim], t: &[Prim]) -> Vec<P> {
     let sides = |q: &Prim| -> Vec<(P, P)> {
         match q.core {
             Core::Poly => {
@@ -978,22 +1068,31 @@ fn nearest(pool: &[P], s: &[Prim], t: &[Prim]) -> P {
             _ => vec![(q.a, q.b)],
         }
     };
-    let mut best = (f64::MAX, t[0].a);
+    let (mut best, mut out) = (f64::MAX, vec![t[0].a]);
     for a in s {
         for c in t {
             for &(p0, p1) in &sides(a) {
                 for &(q0, q1) in &sides(c) {
                     for (q, f) in [(p0, foot(p0, q0, q1)), (p1, foot(p1, q0, q1)), (foot(q0, p0, p1), q0), (foot(q1, p0, p1), q1)] {
-                        let d = q.to2(f);
-                        if d < best.0 {
-                            best = (d, f);
+                        let d = q.to(f);
+                        if d < best - 2.0 {
+                            out.clear();
+                        }
+                        if d < best + 2.0 {
+                            best = best.min(d);
+                            out.push(f);
                         }
                     }
                 }
             }
         }
     }
-    best.1
+    out
+}
+
+/// the point of T nearest to S
+fn nearest(pool: &[P], s: &[Prim], t: &[Prim]) -> P {
+    nearest_all(pool, s, t)[0]
 }
 
 /// the numbers of the layers in the mask
