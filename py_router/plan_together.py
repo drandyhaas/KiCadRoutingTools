@@ -1059,6 +1059,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             more |= {(pt, l_) for pc in pcs for pt, l_ in pc[1] if l_ in routable}
         return out
 
+    def off_the_pours(nid, pads_, seen, zl):
+        """Has that piece of copper a via or a plated pad, and none of them where a pour of its net (`zl`) lies? Such a via joins
+        the piece to nothing: the ground of a part beside an antenna, where no pour may lie, is joined by tracks alone, and the
+        vias of its exposed pad made it pass for joined. (No, where a pour's fill is not known)"""
+        at = [(v.x, v.y, v.size) for v in vias[nid] if any(pt == K(v.x, v.y) for pt, _li in seen)]
+        at += [(q.global_x, q.global_y, min(q.size_x, q.size_y)) for q in pads_ if q.drill]
+        return bool(at) and all(getattr(w, 'main', 0) for _li, w in zl) and not any(w.piece_at(*v) for v in at for _li, w in zl)
+
     def rest_of(nid, pads_, off=()):
         """the points of the net's other copper: its other pieces' pads, track ends and vias, on the layers routed
         -- but for the pieces holding a pad of `off`"""
@@ -1093,7 +1101,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             at_via = lambda seen: any(pt in via_at for pt, _li in seen)                    # noqa: E731
             tap_pieces[nid] = (zl, pieces, via_at)
             for pads_, seen in pieces:
-                if not zl or at_via(seen) or any(q.drill for q in pads_):
+                off = off_the_pours(nid, pads_, seen, zl)
+                if not zl or not off and (at_via(seen) or any(q.drill for q in pads_)):
                     continue                # (joined to every layer)
                 z_, more = zl, ()
                 if any(_on(q.layers, layers[li]) for q in pads_ for li, _w in zl):
@@ -1109,6 +1118,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     rep['taps']['named'].append(f'{net.name} at {pads_[0].component_ref}.{pads_[0].pad_number}')
                 starts.append(tap_start(nid, pads_, seen, z_, more))
                 starts[-1]['large'] = large_pads(nid, pads_, joined=z_ is not zl)
+                starts[-1]['off'] = off
                 tap_of[nid, id(pads_[0])] = starts[-1]
             # ...AND THE POUR'S PIECES THAT ARE NOT ITS MAIN BODY (piece_joins): each one's join a start of the plan
             for st in piece_joins(nid, zl, pieces):
@@ -2424,7 +2434,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         s['finger'] = None
         zl, pts, own_v, more = s['tap']
         joined = {(pt, li) for pads_, seen in tap_pieces[s['nid']][1]
-                  if any(q.drill for q in pads_) or any(pt in tap_pieces[s['nid']][2] for pt, _l in seen)
+                  if (any(q.drill for q in pads_) or any(pt in tap_pieces[s['nid']][2] for pt, _l in seen))
+                  and not (s.get('off') and off_the_pours(s['nid'], pads_, seen, tap_pieces[s['nid']][0]))
                   for pt, li in seen if li in routable}
         s['reach'] = WIN_MM
         s['tap'] = (zl, pts, own_v, sorted(set(more) | joined))
