@@ -128,6 +128,8 @@ pub struct Mins {
 pub enum From {
     Nothing,
     Board,
+    /// what a class or a thing of its own asks is less than the board's least
+    Least,
     Class(u16),
     Rule(u16),
     /// the class's rule for the two nets of a pair
@@ -423,7 +425,7 @@ impl Rules {
         if let Some(v) = own(x).into_iter().chain(own(y)).max() {
             let v = v as f64;
             if v < self.mins.clearance {
-                return Limit { min: self.mins.clearance, from: From::Board };
+                return Limit { min: self.mins.clearance, from: From::Least };
             }
             return Limit { min: v, from: From::Own };
         }
@@ -461,7 +463,7 @@ impl Rules {
             }
         }
         if self.mins.clearance > l.min && !matches!(l.from, From::Rule(_)) {
-            l = Limit { min: self.mins.clearance, from: From::Board };
+            l = Limit { min: self.mins.clearance, from: From::Least };
         }
         l
     }
@@ -484,7 +486,7 @@ impl Rules {
         let (x_own, y_own) = (of(x), of(y));
         if let Some(v) = if x_own.0 && y_own.0 { y_own.1 } else { x_own.1.max(y_own.1) } {
             if (v as f64) < self.mins.hole_clearance {
-                return Limit { min: self.mins.hole_clearance, from: From::Board };
+                return Limit { min: self.mins.hole_clearance, from: From::Least };
             }
             return Limit { min: v as f64, from: From::Own };
         }

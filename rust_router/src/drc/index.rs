@@ -207,6 +207,17 @@ impl Ring {
         self.border_off2(ring, pool, s, limit)
     }
 
+    /// the sides of the ring in the cells of a box, each once
+    pub fn sides_in(&self, bx: &Bx) -> Vec<u32> {
+        let mut sides: Vec<u32> = Vec::new();
+        if self.bx.meets(bx) {
+            self.grid.cells_of_box(bx, |c| sides.extend_from_slice(self.grid.at(c)));
+        }
+        sides.sort_unstable();
+        sides.dedup();
+        sides
+    }
+
     /// is a side of the ring in one of the cells of a box
     pub fn any_near(&self, bx: &Bx) -> bool {
         let mut is = false;
@@ -263,15 +274,48 @@ impl Ring {
         (best < f64::MAX).then_some(best)
     }
 
+    /// In how many points the ring meets another closed line: a point where it only touches counts, and where a side of the one
+    /// lies on a side of the other an end of that other's side counts too (as KiCad finds them)
+    pub fn met_by(&self, ring: &[P], line: &[P]) -> usize {
+        let (n, m) = (ring.len(), line.len());
+        let mut at: Vec<(i32, i32)> = Vec::new();
+        for k in 0..m {
+            let (c, d) = (line[k], line[(k + 1) % m]);
+            self.grid.cells_of_line(c, d, 0, |cell| {
+                for &i in self.grid.at(cell) {
+                    let (a, b) = (ring[i as usize], ring[if i as usize + 1 == n { 0 } else { i as usize + 1 }]);
+                    if !lines_meet(a, b, c, d) {
+                        continue;
+                    }
+                    let (da, db) = (cross(c, d, a), cross(c, d, b));
+                    let (dc, dd) = (cross(a, b, c), cross(a, b, d));
+                    let q = if da == 0 && db == 0 || dc == 0 {
+                        c
+                    } else if dd == 0 {
+                        d
+                    } else if da == 0 {
+                        a
+                    } else if db == 0 {
+                        b
+                    } else {
+                        let t = da as f64 / (da as f64 - db as f64);
+                        p((a.x as f64 + t * (b.x as f64 - a.x as f64)).round() as i32, (a.y as f64 + t * (b.y as f64 - a.y as f64)).round() as i32)
+                    };
+                    at.push((q.x, q.y));
+                }
+            });
+        }
+        at.sort_unstable();
+        at.dedup();
+        at.len()
+    }
+
     /// How often the ring comes over the line that lies FAR round a shape (convex, or taken as such)
     pub fn crossed(&self, ring: &[P], pool: &[P], shape: &[Prim], far: f64) -> usize {
         let n = ring.len();
         let mut bx = Bx::NONE;
         shape.iter().for_each(|s| bx.join(&s.bx));
-        let mut sides: Vec<u32> = Vec::new();
-        self.grid.cells_of_box(&bx.grown(far.ceil() as i32), |c| sides.extend_from_slice(self.grid.at(c)));
-        sides.sort_unstable();
-        sides.dedup();
+        let sides = self.sides_in(&bx.grown(far.ceil() as i32));
         let off = |s: &Prim| gaps(pool, shape, std::slice::from_ref(s), far).is_some_and(|g| g < far);
         let mut times = 0;
         for k in sides {
@@ -283,5 +327,92 @@ impl Ring {
             }
         }
         times
+    }
+}
+
+/// An area, a ring and the holes in it, by place; what comes into it by less than BY is not in it
+pub struct Area<'a> {
+    rings: &'a [Vec<P>],
+    at: Vec<Ring>,
+    by: f64,
+    /// its corners moved inwards by BY, those that are then at least so far from its border (to the nanometre)
+    corners: Vec<P>,
+}
+
+impl Area<'_> {
+    pub fn of(rings: &[Vec<P>], by: f64) -> Area<'_> {
+        let at = rings.iter().map(|r| {
+            let mut bx = Bx::NONE;
+            r.iter().for_each(|&q| bx.add(q));
+            Ring::of(r, bx)
+        }).collect();
+        let mut area = Area { rings, at, by, corners: Vec::new() };
+        area.corners = area.inner();
+        area
+    }
+
+    /// is Q in it, and at least BY from its border
+    fn deep(&self, q: P, by: f64) -> bool {
+        let all = || self.rings.iter().zip(&self.at);
+        all().filter(|(r, a)| a.holds(r, q)).count() % 2 == 1 && !all().any(|(r, a)| a.off_border(r, &[], &Prim::disc(q, 0), by).is_some_and(|d| d < by))
+    }
+
+    /// does a pour's ring come into it
+    pub fn entered(&self, pour: &Ring, ring: &[P]) -> bool {
+        // a corner of the area that lies in the pour, a corner of the pour that lies in the area, or a side of it that runs across
+        self.corners.iter().any(|&c| pour.holds(ring, c)) || pour.sides_in(&self.at[0].bx).into_iter().any(|k| {
+            let (a, b) = (ring[k as usize], ring[(k as usize + 1) % ring.len()]);
+            self.deep(a, self.by) || self.middles(a, b).into_iter().any(|m| self.deep(m, self.by))
+        })
+    }
+
+    fn inner(&self) -> Vec<P> {
+        let by = self.by;
+        let mut out = Vec::new();
+        for (k, r) in self.rings.iter().enumerate() {
+            let n = r.len();
+            let to = if (area2(r) > 0.0) == (k == 0) { by } else { -by };
+            let left = |a: P, b: P| {
+                let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
+                let l = (dx * dx + dy * dy).sqrt().max(1.0);
+                (-dy / l, dx / l)
+            };
+            for i in 0..n {
+                let (u, v) = (left(r[(i + n - 1) % n], r[i]), left(r[i], r[(i + 1) % n]));
+                let t = to / (1.0 + u.0 * v.0 + u.1 * v.1).max(0.05);
+                let q = p((r[i].x as f64 + t * (u.0 + v.0)).round() as i32, (r[i].y as f64 + t * (u.1 + v.1)).round() as i32);
+                if self.deep(q, by - 2.0) {
+                    out.push(q);
+                }
+            }
+        }
+        out
+    }
+
+    /// the middles of the pieces into which its border cuts the line AB; none where it does not
+    fn middles(&self, a: P, b: P) -> Vec<P> {
+        let mut at: Vec<f64> = Vec::new();
+        for (r, ring) in self.rings.iter().zip(&self.at) {
+            ring.grid.cells_of_line(a, b, 0, |cell| {
+                for &k in ring.grid.at(cell) {
+                    let (c, d) = (r[k as usize], r[(k as usize + 1) % r.len()]);
+                    if lines_meet(a, b, c, d) {
+                        let (x, y) = (cross(c, d, a) as f64, cross(c, d, b) as f64);
+                        if x != y {
+                            at.push((x / (x - y)).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+            });
+        }
+        if at.is_empty() {
+            return Vec::new();
+        }
+        at.extend([0.0, 1.0]);
+        at.sort_by(f64::total_cmp);
+        at.windows(2).filter(|w| w[1] > w[0]).map(|w| {
+            let t = (w[0] + w[1]) / 2.0;
+            p((a.x as f64 + t * (b.x as f64 - a.x as f64)).round() as i32, (a.y as f64 + t * (b.y as f64 - a.y as f64)).round() as i32)
+        }).collect()
     }
 }

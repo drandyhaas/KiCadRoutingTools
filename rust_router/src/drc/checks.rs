@@ -195,14 +195,21 @@ impl<'a> Checks<'a> {
         self.out.push(Found { kind, words, who, at, layer, severity });
     }
 
+    fn hole_origin(&self, l: &Limit) -> String {
+        format!("{}{}", self.origin(l), if let From::Board | From::Least = l.from { " hole " } else { " " })
+    }
+
     pub fn origin(&self, l: &Limit) -> String {
         match l.from {
             From::Nothing => String::new(),
             From::Board => "board setup constraints".into(),
+            From::Least => "board minimum".into(),
+            // (KiCad leaves the class out where there is but one)
+            From::Class(_) if self.r.classes.len() == 1 => String::new(),
             From::Class(c) => format!("netclass '{}'", self.r.classes[c as usize].name),
             From::Pair(c) => format!("netclass '{}' (diff pair)", self.r.classes[c as usize].name),
             From::Rule(k) => format!("rule '{}'", self.r.rules[k as usize].name),
-            From::Own => "local override".into(),
+            From::Own => "pad".into(),
             From::Zone => "zone".into(),
         }
     }
@@ -442,7 +449,7 @@ impl<'a> Checks<'a> {
 
     fn hole_words(&mut self, lim: Limit, g: f64, i: u32, j: u32, l: u8) {
         let (a, c) = told(lim.min, g);
-        let words = format!("Hole clearance violation ({} hole clearance {a}; actual {c})", self.origin(&lim));
+        let words = format!("Hole clearance violation ({}clearance {a}; actual {c})", self.hole_origin(&lim));
         let at = self.b.items[if self.b.items[j as usize].hole.is_some() { j } else { i } as usize].pos;
         self.say("hole_clearance", words, vec![Who::Item(i), Who::Item(j)], at, l, lim.from);
     }
@@ -593,7 +600,8 @@ impl<'a> Checks<'a> {
 
     fn too_near_the_edge(&mut self, lim: &Limit, g: f64, line: Who, what: Who, at: P, l: u8) {
         let (a, c) = told(lim.min, g);
-        let words = format!("Board edge clearance violation ({} edge clearance {a}; actual {c})", self.origin(lim));
+        let kind = if let From::Rule(_) = lim.from { "clearance" } else { "edge clearance" };
+        let words = format!("Board edge clearance violation ({} {kind} {a}; actual {c})", self.origin(lim));
         self.say("copper_edge_clearance", words, vec![line, what], at, l, lim.from);
     }
 
@@ -716,15 +724,34 @@ impl<'a> Checks<'a> {
     /// Places where a thing may not be: the board's rule areas and its own rules
     pub fn forbidden(&mut self) {
         let b = self.b;
+        let mut poured = vec![false; b.zones.len()];
         for z in b.zones.iter() {
             let Some(q) = &z.keepout else { continue };
-            if !(q.tracks || q.vias || q.pads) {
-                continue;
-            }
             let Some((r, holes)) = z.rings.split_first() else { continue };
             let mut bx = Bx::NONE;
             for &c in r {
                 bx.add(c);
+            }
+            let area = match (z.name.is_empty(), z.fp) {
+                (false, _) => format!("Items not allowed (keepout area '{}')", z.name),
+                (_, NONE) => "Items not allowed (keepout area)".into(),
+                (_, f) => format!("Items not allowed (keepout area of {})", b.fps[f as usize].reference),
+            };
+            if q.pour {
+                // (a pour may come into it by the play, and is named once)
+                let place = Area::of(&z.rings, PLAY);
+                for (f, fill) in b.fills.iter().enumerate() {
+                    if z.on >> fill.layer & 1 == 0 || !fill.bx.meets(&bx) || poured[fill.zone as usize] || b.zones[fill.zone as usize].teardrop {
+                        continue;
+                    }
+                    if place.entered(&self.rings[f], &fill.ring) {
+                        poured[fill.zone as usize] = true;
+                        self.say("items_not_allowed", area.clone(), vec![Who::Zone(fill.zone, fill.layer)], fill.ring[0], fill.layer, From::Board);
+                    }
+                }
+            }
+            if !(q.tracks || q.vias || q.pads) {
+                continue;
             }
             let got = self.in_box(&bx);
             let ring = Ring::of(r, bx);
@@ -750,7 +777,7 @@ impl<'a> Checks<'a> {
                     if s.r == 0 { ring.gap(r, &b.pool, s, 0.0).is_some() && overlaps(&b.pool, s, r) } else { ring.gap(r, &b.pool, &less, 0.0).is_some() }
                 });
                 if inside && !holes.iter().any(|h| lies_in(b, b.shape_on(i, l), h)) {
-                    let words = format!("Items not allowed{}", if z.name.is_empty() { " (keepout area)".into() } else { format!(" (keepout area '{}')", z.name) });
+                    let words = if matches!(i.kind, Kind::Track | Kind::Arc) { "Items not allowed".into() } else { area.clone() };
                     self.say("items_not_allowed", words, vec![Who::Item(j)], i.pos, l, From::Board);
                 }
             }
@@ -830,7 +857,7 @@ impl<'a> Checks<'a> {
                         let lim = self.r.hole_clearance(b, &ti, &tz, l);
                         if lim.min > 0.0 && g < lim.min - PLAY {
                             let (a, c) = told(lim.min, g);
-                            let words = format!("Hole clearance violation ({} hole clearance {a}; actual {c})", self.origin(&lim));
+                            let words = format!("Hole clearance violation ({}clearance {a}; actual {c})", self.hole_origin(&lim));
                             self.say("hole_clearance", words, who, it.pos, l, lim.from);
                         }
                     }
