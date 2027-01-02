@@ -1380,10 +1380,10 @@ def rasterize_interior(poly: List[Tuple[float, float]],
     if inset > 0 and edge_samples is not None and len(pts):
         es = np.asarray([(p[0], p[1]) for p in edge_samples])
         keep = np.ones(len(pts), dtype=bool)
-        chunk = 4000
+        chunk = 200             # (at 4000 by 4000 samples of the edge a step held 0.9 GB for its tables)
         for i0 in range(0, len(pts), chunk):
-            d2 = ((pts[i0:i0 + chunk, None, :] - es[None, :, :]) ** 2
-                  ).sum(axis=2).min(axis=1)
+            at = pts[i0:i0 + chunk]
+            d2 = ((at[:, 0, None] - es[:, 0]) ** 2 + (at[:, 1, None] - es[:, 1]) ** 2).min(axis=1)
             keep[i0:i0 + chunk] = d2 >= inset * inset
         pts = pts[keep]
     return [(float(x), float(y)) for x, y in pts]
