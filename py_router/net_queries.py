@@ -2833,7 +2833,7 @@ def net_self_overlap(pcb_data: PCBData, net_id: int):
             t0 = (b.start_x - a.start_x) * ux + (b.start_y - a.start_y) * uy
             t1 = (b.end_x - a.start_x) * ux + (b.end_y - a.start_y) * uy
             lo, hi = max(0.0, min(t0, t1)), min(la, max(t0, t1))
-            if hi - lo <= w:
+            if hi - lo <= w + 1e-6:
                 continue
             # the point of `a` at t stands off0 + drift * t from `b`'s line;
             # keep the part of [lo, hi] where that is inside `reach`
@@ -2844,7 +2844,7 @@ def net_self_overlap(pcb_data: PCBData, net_id: int):
             else:
                 ta, tb = sorted(((-reach - off0) / drift, (reach - off0) / drift))
                 lo, hi = max(lo, ta), min(hi, tb)
-                if hi - lo <= w:
+                if hi - lo <= w + 1e-6:
                     continue
             e0, e1 = off0 + drift * lo, off0 + drift * hi
             gap = 0.0 if e0 * e1 < 0 else min(abs(e0), abs(e1))

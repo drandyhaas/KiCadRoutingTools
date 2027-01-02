@@ -28,14 +28,14 @@ the doubled stretch stops and joins them there. Checked:
      change. Since #1441 corrected the coupled middle's search and a hybrid
      leg's lane is priced rather than rewarded, no leg of this route runs
      along its middle any more, and the route folds nothing.)
-  4. the fold IN the route step, which 3 no longer reaches: the same command
-     with leg coupling off (KICAD_HYBRID_COUPLE=0, its declared off switch),
-     where legs route unguided and several run back along their own middle.
-     The step says it folds them, Z0_P's among them, and no Z* net ships copper
+  4. the fold IN the route step, which 3 no longer reaches: two pairs of
+     another board with leg coupling off (KICAD_HYBRID_COUPLE=0, its declared
+     off switch), a leg of one of which still runs 3 mm back along its own
+     middle. The step says it folds it, and no net of the two ships copper
      laid along itself -- with the fold's call or its result taken out of
-     route_diff, the doubled stretches ship.
+     route_diff, the doubled stretch ships.
 
-Rows 3 and 4 are two independent routes of the same board, so `run_all` runs
+Rows 3 and 4 are two independent routes, so `run_all` runs
 them as two units (`RUN_ALL_PARTS`): part 0 is rows 1-3, part 1 is row 4.
 
     python3 tests/test_1873_leg_joins_middle.py [--part I/2]
@@ -190,6 +190,8 @@ def route_z(td, name, **env):
 def says_what_ships(rec):
     """Whether a pair's record says what its copper on the shipped board does."""
     status, mm, real = rec.get('status'), rec.get('delta_mm'), rec.get('shipped')
+    if rec.get('outcome') == 'partial':           # (the next step joins it: its copper is in pieces)
+        return status == 'unmatched' and rec.get('reason') == 'not-measured'
     if rec.get('outcome') != 'coupled':
         return status == 'not-matchable'
     return (real is not None and mm is not None and abs(mm - real) < 1e-3
@@ -211,16 +213,27 @@ def the_route(td):
 
 
 def the_fold_in_the_route(td):
-    print("4. the same command with leg coupling off: the route step folds")
-    log, recs, laid = route_z(td, 'uncoupled', KICAD_HYBRID_COUPLE='0')
-    folds = [ln.strip() for ln in log.splitlines() if 'leg fold (#1873)' in ln]
-    ok(folds and any('net 114 joins its coupled middle' in f for f in folds),
-       f"the step says it folded legs that ran back along their own middle, Z0_P's among "
-       f"them: {len(folds)} fold line(s)")
-    ok('Self-overlap:' not in log and not any(x.get('self_overlap_mm') for x in recs.values()),
+    print("4. ulx3s, a USB pair and a clock with leg coupling off: the route step folds")
+    src = os.path.join(REPO, 'kicad_files', 'ulx3s.kicad_pcb')
+    board, out, summary = (os.path.join(td, x) for x in ('fold_in.kicad_pcb', 'fold_out.kicad_pcb', 'fold.json'))
+    check(PY + [os.path.join(REPO, 'py_router', 'copy_board.py'), evidence(src, 'the board'), board], accept=True)
+    r = check(PY + [os.path.join(REPO, 'py_router', 'route_diff.py'), board, out, '--nets', 'USB_FPGA_PULL_D*', 'FPDI_CLK*',
+                    '--clearance', '0.1', '--grid-step', '0.05', '--json-out', summary], accept=True, timeout=1800,
+              env={**os.environ, 'KICAD_HYBRID_COUPLE': '0'})
+    folds = [ln.strip() for ln in (r.stdout or '').splitlines() if 'leg fold (#1873)' in ln]
+    ok(any('joins its coupled middle' in f for f in folds),
+       f"the step says it folded a leg that ran back along its own middle: {folds}")
+    from kicad_parser import parse_kicad_pcb
+    from net_queries import net_self_overlap
+    pcb = parse_kicad_pcb(evidence(out, 'the routed board'))
+    laid = {n.name: net_self_overlap(pcb, n.net_id)[0] for n in pcb.nets.values()
+            if n.name.startswith(('USB_FPGA_PULL_D', 'FPDI_CLK'))}
+    with open(evidence(summary, 'the summary'), encoding='utf-8') as fh:
+        pairs = json.load(fh).get('pair_reports') or []
+    ok(len(pairs) == 2 and not any((x.get('copper') or {}).get('self_overlap_mm') for x in pairs),
        "no pair's record reads copper laid along itself")
-    ok(laid and not any(laid.values()),
-       f"and no Z* net on the shipped board reads any: {[k for k, v in laid.items() if v]}")
+    ok(len(laid) == 4 and not any(laid.values()),
+       f"and no net of them on the shipped board reads any: {laid}")
 
 
 def _part(text):
