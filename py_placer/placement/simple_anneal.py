@@ -590,7 +590,7 @@ def legalise(model, movable: List[str], *, seed: int = 0, seats=None,
         try:
             if sd._pad_copper_off_board(st, r, *at) > EPS:
                 return 'pad copper past the outline'
-            if sd.graphic_copper_past(st, r, *at) > EPS:
+            if sd.graphic_copper_past(st, r, *at, EPS) > EPS:
                 return 'drawn copper past the outline'
             rects = p.grade_rects(*at)
             if not st.intent_clear(r, rects):

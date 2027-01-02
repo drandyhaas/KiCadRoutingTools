@@ -2455,7 +2455,7 @@ class QuenchState:
         # #962: and the copper the footprint DRAWS (esp_prog U2's F.Cu tab),
         # which reaches past the courtyard the same way, and which the grade
         # place_pose re-grades with refuses past the outline.
-        if legal and self._graphic_copper_past(ref, x, y, rot) > EPS_IMPROVE:
+        if legal and self._graphic_copper_past(ref, x, y, rot, EPS_IMPROVE) > EPS_IMPROVE:
             legal = False
             if self._why is not None:
                 self._veto('graphic_copper_outline')
@@ -3042,7 +3042,7 @@ class QuenchState:
             return 0.0
         return sd._pad_copper_off_board(self, ref, x, y, rot)
 
-    def _graphic_copper_past(self, ref, x, y, rot) -> float:
+    def _graphic_copper_past(self, ref, x, y, rot, enough=None) -> float:
         """#962: `_pad_copper_past` for the copper the footprint draws: how
         far it reaches past the outline at the pose by the grade's measure,
         for a part whose drawn copper reaches past its courtyard by more than
@@ -3050,8 +3050,8 @@ class QuenchState:
         compare -- taken only where the courtyard at the pose is inside the
         margin-gated outline, so a part coming home from off the board is
         measured. Through the seeder's own `graphic_copper_past`, which every
-        seat path reads."""
-        return _seeder().graphic_copper_past(self, ref, x, y, rot)
+        seat path reads; `enough` as there."""
+        return _seeder().graphic_copper_past(self, ref, x, y, rot, enough)
 
     def _edges_near(self, ref) -> list:
         """Cached: the Edge.Cuts edges this part can touch -- every edge for

@@ -79,7 +79,7 @@ def pose_ok(state, ref: str, x: float, y: float, rot: float,
     # #962: and the copper the footprint draws (a tab, an antenna), for the
     # parts whose drawn copper reaches past the courtyard by more than the
     # margin -- the same cached compare, then the grade's own measure.
-    if graphic_copper_past(state, ref, x, y, rot) > 1e-6:
+    if graphic_copper_past(state, ref, x, y, rot, 1e-6) > 1e-6:
         return False
     # #1823: a cover's connector where its cover's own mounting hole has no
     # board under it -- `mount_report` grades that site NOT mountable, and
@@ -275,8 +275,58 @@ def _graphic_copper_overhang(state, ref: str) -> float:
     return over
 
 
+def _graphic_copper_bounds(state, ref: str, x: float, y: float, rot: float) -> list:
+    """For each of `ref`'s drawn shapes, what its box alone says of its reach
+    past the outline at the pose: 0.0 where the box meets no edge and lies on
+    the board, a lower bound where it is past the outline's own extent, None
+    where the shape has to be measured: within `near` of an edge, as the
+    measure puts a moved shape on KiCad's nanometre grid and the boxes do
+    not. The boxes, strokes included, are taken once for each turn, so a walk
+    over thousands of places measures the few shapes at an edge."""
+    near = 1e-5
+    from types import SimpleNamespace
+    import numpy as np
+    from check_drc import _graphic_outline_geometry, _graphic_samples, _point_on_board, _reposed_shape
+    edge = getattr(state, '_graphic_outline_boxes', None)
+    if edge is None:
+        rings, outer, cutouts, _milled, bounds = _graphic_outline_geometry(state.pcb_data.board_info)
+        each = np.array([(min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1]))
+                         for r in rings for p, q in zip(r, list(r[1:]) + [r[0]])]).reshape(-1, 4)
+        around = [p for r in outer or () for p in r]
+        extent = ((min(p[0] for p in around), min(p[1] for p in around),
+                   max(p[0] for p in around), max(p[1] for p in around)) if around
+                  else None if rings else bounds)
+        edge = state._graphic_outline_boxes = (each, extent, outer, cutouts)
+    each, extent, outer, cutouts = edge
+    shapes = _graphic_copper_shapes(state, ref)
+    if extent is None:
+        return [None] * len(shapes)
+    cache = getattr(state, '_graphic_copper_boxes', None)
+    if cache is None:
+        cache = state._graphic_copper_boxes = {}
+    boxes = cache.get((ref, rot))
+    if boxes is None:
+        fp = state.pcb_data.footprints[ref]
+        probe = SimpleNamespace(parsed_pose=fp.parsed_pose, x=0.0, y=0.0, rotation=rot, layer=fp.layer)
+        boxes = []
+        for shape in shapes:
+            pts = [(px - hw, py - hw, px + hw, py + hw)
+                   for px, py, hw, _sg in _graphic_samples(_reposed_shape(shape, probe) or shape)]
+            boxes.append([f(p[k] for p in pts) for k, f in enumerate((min, min, max, max))])
+        boxes = cache[ref, rot] = np.array(boxes)
+    at = boxes + (x, y, x, y)
+    past = np.max(np.array(extent) * (1, 1, -1, -1) - at * (1, 1, -1, -1), axis=1)
+    meets = (np.any((each[None, :, 0] <= at[:, None, 2] + near) & (each[None, :, 2] >= at[:, None, 0] - near)
+                    & (each[None, :, 1] <= at[:, None, 3] + near) & (each[None, :, 3] >= at[:, None, 1] - near), axis=1)
+             if len(each) else np.zeros(len(at), bool))
+    return [float(d) if d > near else
+            0.0 if d < -near and not m and (not outer or _point_on_board(
+                (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, outer, cutouts)) else None
+            for d, m, b in zip(past, meets, at)]
+
+
 def _graphic_copper_off_board(state, ref: str, x: float, y: float,
-                              rot: float) -> float:
+                              rot: float, enough: Optional[float] = None) -> float:
     """How far `ref`'s own graphic copper reaches past the board outline at
     `(x, y, rot)`, by the grade's own measure (`check_drc.
     graphic_outline_overrun` at margin 0, what `grade_pad_legality`'s
@@ -284,7 +334,9 @@ def _graphic_copper_off_board(state, ref: str, x: float, y: float,
     part's pads sit in at its seed pose exempt as the census exempts them;
     0.0 when it stays on the board. Also 0.0 where it cannot be measured --
     no parse pose, a side changed since parse, or the board-outline owner
-    the census waives -- and the grade still sees those."""
+    the census waives -- and the grade still sees those. Only the shapes
+    `_graphic_copper_bounds` cannot place are measured; with `enough`, any
+    reach past it will do as the answer."""
     from check_drc import (GRAPHIC_WAIVED_STATES, _graphic_outline_geometry,
                            _reposed_shape, graphic_outline_overrun,
                            graphic_owner_state, milled_rings_enclosing)
@@ -309,19 +361,30 @@ def _graphic_copper_off_board(state, ref: str, x: float, y: float,
                                     if pts else frozenset())
     probe = SimpleNamespace(parsed_pose=fp.parsed_pose, x=x, y=y, rotation=rot,
                             layer=fp.layer)
+    if any(_reposed_shape(shape, probe) is False for shape in shapes[:1]):
+        return 0.0
+    bounds = _graphic_copper_bounds(state, ref, x, y, rot)
+    if enough is not None:
+        least = max((d for d in bounds if d is not None), default=0.0)
+        if least > enough:
+            return least
     worst = 0.0
-    for shape in shapes:
+    for shape, least in zip(shapes, bounds):
+        if least == 0.0:
+            continue
         moved = _reposed_shape(shape, probe)
         if moved is False:
             return 0.0
         ov, sg, _pt = graphic_outline_overrun(moved or shape, bi, owned, _geom=geom)
         if sg is not None:
             worst = max(worst, ov)
+            if enough is not None and worst > enough:
+                break
     return worst
 
 
 def graphic_copper_past(state, ref: str, x: float, y: float,
-                        rot: float) -> float:
+                        rot: float, enough: Optional[float] = None) -> float:
     """How far `ref`'s graphic copper reaches past the outline at `(x, y,
     rot)` (`_graphic_copper_off_board`, the census's own measure), for every
     seat path that asks: `pose_ok`, a declared pose (`_fixed_pose_check`,
@@ -336,14 +399,16 @@ def graphic_copper_past(state, ref: str, x: float, y: float,
     proves nothing, so its copper is measured. Read without that guard, an
     edge seat put a part's F.Cu tab 1.955 mm off the board whenever its
     estimated courtyard enclosed the tab (#962, #1531). A part that draws
-    no copper answers 0.0 off one cached lookup, as before."""
+    no copper answers 0.0 off one cached lookup, as before. A caller that
+    asks only whether it reaches further than `enough` is answered by a lower
+    bound where one says so (`_graphic_copper_bounds`)."""
     if not _graphic_copper_shapes(state, ref):
         return 0.0
     if _graphic_copper_overhang(state, ref) <= state.edge_gate.margin:
         r = state.parts[ref].grade_rect(x, y, rot)
         if state.edge_gate.rect_outside_amount(r) <= 1e-9:
             return 0.0
-    return _graphic_copper_off_board(state, ref, x, y, rot)
+    return _graphic_copper_off_board(state, ref, x, y, rot, enough)
 
 
 def _materialise_rotation(part, rot: float) -> float:
