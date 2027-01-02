@@ -328,8 +328,8 @@ impl Rules {
         if self.rules.iter().any(|r| r.cond.as_ref().is_some_and(|c| c.asks("courtyard"))) {
             let mut all = Bx::NONE;
             for (k, f) in b.fps.iter().enumerate() {
-                for side in 0..2 {
-                    for r in closed(&f.yard[side]) {
+                for (side, yard) in f.yard.iter().enumerate() {
+                    for r in closed(yard) {
                         let mut bx = Bx::NONE;
                         r.iter().for_each(|&q| bx.add(q));
                         all.join(&bx);

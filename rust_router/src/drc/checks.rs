@@ -268,17 +268,15 @@ impl<'a> Checks<'a> {
             }
             return;
         }
-        if x.fp != NONE && x.fp == y.fp {
-            if pads {
-                let (p, q) = (&b.pads[x.of as usize], &b.pads[y.of as usize]);
-                // (two pads of one number: `numbers`)
-                if p.number == q.number && !p.number.is_empty() {
-                    return;
-                }
-                let f = &b.fps[x.fp as usize];
-                if f.ties.iter().any(|g| g.contains(&p.number) && g.contains(&q.number)) {
-                    return;
-                }
+        if pads && x.fp != NONE && x.fp == y.fp {
+            let (p, q) = (&b.pads[x.of as usize], &b.pads[y.of as usize]);
+            // (two pads of one number: `numbers`)
+            if p.number == q.number && !p.number.is_empty() {
+                return;
+            }
+            let f = &b.fps[x.fp as usize];
+            if f.ties.iter().any(|g| g.contains(&p.number) && g.contains(&q.number)) {
+                return;
             }
         }
         let tied = self.of_part(x).is_some_and(|f| !f.ties.is_empty()) || self.of_part(y).is_some_and(|f| !f.ties.is_empty());
