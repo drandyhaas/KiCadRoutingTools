@@ -6118,7 +6118,15 @@ def seam_reask_chain_leg(pcb_data, pair, config, leg_obstacles, layer_names,
         (n_id, 'src'): (term_a[1].global_x, term_a[1].global_y, _pad_layer_idx(term_a[1])),
         (n_id, 'tgt'): (term_b[1].global_x, term_b[1].global_y, _pad_layer_idx(term_b[1])),
     }
-    _leg_pads = {p_id: [term_a[0], term_b[0]], n_id: [term_a[1], term_b[1]]}
+    def _and_those_beyond(net, pads):
+        """the leg's two pads and every other of the net's that hangs together with them as the chain lies: another leg may
+        have set out from the copper of this one, and a way that left it was taken for good because these two pads were joined"""
+        from check_connected import check_net_connectivity
+        segs, vias = [s for s in pcb_data.segments if s.net_id == net], [v for v in pcb_data.vias if v.net_id == net]
+        return pads + [q for q in pcb_data.pads_by_net.get(net, ()) if not any(q is p for p in pads)
+                       and check_net_connectivity(net, segs, vias, [*pads, q]).get('connected')]
+
+    _leg_pads = {p_id: _and_those_beyond(p_id, [term_a[0], term_b[0]]), n_id: _and_those_beyond(n_id, [term_a[1], term_b[1]])}
     _leg_seg_ids = {id(s) for s in leg_result.get('new_segments') or []}
     _leg_via_ids = {id(v) for v in leg_result.get('new_vias') or []}
 
