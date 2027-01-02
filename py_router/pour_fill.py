@@ -62,6 +62,9 @@ def fill_board(board_file, out_file=None, project_from=None):
     for i, z in enumerate(pcb.zones):
         islands.setdefault((z.uuid, z.layer), []).extend(r / NM for r in fills.islands(i))
     text = _with_fills(read_board_text(board_file, quiet=True), fills, pcb.zones)
+    layers = pcb.board_info.copper_layers
+    joined = {p.uuid: [l for k, l in enumerate(layers) if on >> k & 1] for p, on in zip(_pads(pcb), fills.joined())}
+    text = _with_layers(text, joined)
     if out_file:
         with open(out_file, 'w', encoding='utf-8') as fh:
             fh.write(text)
@@ -97,6 +100,26 @@ def _with_fills(text, fills, zones):
         out += [text[at:start], body, '\n', *(fills.text(i, layer, tab + '\t') for i, layer in mine), tab, ')']
         at = stop
     return ''.join(out) + text[at:]
+
+
+def _with_layers(text, joined):
+    """The board's TEXT with the layers on which a pour joins each pad without its unused rings, JOINED {its uuid: [layer]}, in KiCad's
+    word for them: what it checks and shows goes by that, and no longer by the fill."""
+    out, at = [], 0
+    for m in re.finditer(r'\(remove_unused_layers yes\)(\s*\(keep_end_layers \w+\))?', text):
+        u = re.compile(r'\(uuid\s+"([^"]+)"').search(text, m.end())
+        if not u or u.group(1) not in joined:
+            continue
+        rest = re.sub(r'\s*\(zone_layer_connections[^()]*\)', '', text[m.end():u.start()], count=1)
+        gap = re.match(r'\s*', text[m.end():]).group(0)
+        out += [text[at:m.end()], gap, '(zone_layer_connections', *(f' "{l}"' for l in joined[u.group(1)]), ')', rest]
+        at = u.start()
+    return ''.join(out) + text[at:]
+
+
+def _pads(pcb_data):
+    """The pads in the order the compiled side has them."""
+    return [p for of_net in pcb_data.pads_by_net.values() for p in of_net]
 
 
 def _project(path):
@@ -362,7 +385,7 @@ def board_arrays(pcb_data, board_file=None):
             for v in pcb_data.vias]
 
     pads, forms, held = [], [], []
-    for p in (p for of_net in pcb_data.pads_by_net.values() for p in of_net):
+    for p in _pads(pcb_data):
         k, hole = len(pads), (0.0,) * 5
         on = 0 if p.pad_type == 'np_thru_hole' and _bare_hole(p) else mask(p.layers)
         # the layers on which it has its ring whatever there is: the compiled side adds those where an unused one is used
@@ -406,9 +429,11 @@ def board_arrays(pcb_data, board_file=None):
     for area in info.keepouts or ():
         if area.get('copper_pour_allowed', True) or len(area.get('polygon') or ()) < 3:
             continue
-        first = ring(area['polygon'])
-        holes = [ring(q) for q in area.get('holes') or () if len(q) >= 3]
-        bans.append((first, 1 + len(holes), mask(area['layers']) if area.get('layers') else every, 0))
+        # (a little larger than drawn: what rounding could lay into it KiCad's check would name)
+        whole = Polygon(area['polygon'], [q for q in area.get('holes') or () if len(q) >= 3]).buffer(0).buffer(2 / NM, join_style='mitre')
+        for g in getattr(whole, 'geoms', [whole]):
+            first = ring(g.exterior.coords[:-1])
+            bans.append((first, 1 + len([ring(q.coords[:-1]) for q in g.interiors]), mask(area['layers']) if area.get('layers') else every, 0))
     for shape in on_margin:
         for g in getattr(shape, 'geoms', [shape]):
             first = ring(g.exterior.coords[:-1])

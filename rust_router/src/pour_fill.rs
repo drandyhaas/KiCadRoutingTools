@@ -897,9 +897,10 @@ fn corners(c: Pt, h: Pt, u: Pt, rho: f64) -> Ring {
 
 fn ring(a: &PyReadonlyArray2<f64>) -> Ring { a.as_array().rows().into_iter().map(|r| (r[0], r[1])).collect() }
 
-/// The fills of a board's pours, whole nm; a pour by its place among them.
+/// The fills of a board's pours, whole nm; a pour by its place among them. And for each pad the layers without a ring of its own on
+/// which a pour of its net joins it.
 #[pyclass(frozen)]
-pub struct Fills { of: Vec<Fill> }
+pub struct Fills { of: Vec<Fill>, joined: Vec<u64> }
 
 fn points<'py>(py: Python<'py>, r: &Ring) -> Bound<'py, PyArray2<i64>> {
     PyArray2::from_owned_array(py, Array2::from_shape_fn((r.len(), 2), |(i, k)| if k == 0 { r[i].0 as i64 } else { r[i].1 as i64 }))
@@ -925,6 +926,9 @@ impl Fills {
 
     /// The same, each piece one ring with its holes cut open to its outline, as KiCad stores it.
     fn islands<'py>(&self, py: Python<'py>, pour: usize) -> Vec<Bound<'py, PyArray2<i64>>> { self.of[pour].islands().iter().map(|r| points(py, r)).collect() }
+
+    /// For each pad the layers (as bits) on which its unused ring is there because a pour of its net joins it.
+    fn joined(&self) -> Vec<u64> { self.joined.clone() }
 
     /// In how many places the last look at a pour's fill found other copper nearer than it may be, and cut it clear: none, if all is well.
     fn mended(&self, pour: usize) -> usize { self.of[pour].mended }
@@ -983,5 +987,7 @@ pub fn fill_pours<'py>(
     b.outlines = outlines.iter().map(ring).collect();
     b.cutouts = cutouts.iter().map(ring).collect();
     for r in edges.as_array().rows() { b.edges.push(((r[0], r[1]), (r[2], r[3]))); }
-    Ok(Fills { of: py.detach(|| b.fills()).map_err(PyRuntimeError::new_err)? })
+    let unused: Vec<u64> = b.pads.iter().map(|p| if p.plated && p.net > 0 { p.layers & !p.ring } else { 0 }).collect();
+    let of = py.detach(|| b.fills()).map_err(PyRuntimeError::new_err)?;
+    Ok(Fills { of, joined: b.pads.iter().zip(unused).map(|(p, u)| u & !p.apart).collect() })
 }
