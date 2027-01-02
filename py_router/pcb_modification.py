@@ -7530,12 +7530,11 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     keep-out than its margin counts as at it, for the grid lays many a track
     exactly there; and with it the bare openings of the mask are none to draw into.
     Foreign copper is read from ``pcb_data`` as it stands at each call."""
-    # Where nothing but tracks moves for as long as the question is asked (single_ended_routing.spliced_copper), the plated holes near a track are looked
-    # up by place; and who says so of a whole run of passes has it made once (`_clears_kept` {what it is made with: the answer}).
+    # Who says that nothing but tracks moves for a whole run of passes (single_ended_routing.spliced_copper) has it made once (`_clears_kept` {what it is made with:
+    # the answer}).
     kept, made_with = getattr(pcb_data, '_clears_kept', None), (id(pcb_data), id(config), clearance, id(net_clearances), board_edge_clearance, hair)
     if kept is not None and made_with in kept:
         return kept[made_with]
-    by_place = getattr(pcb_data, '_read_tracks', None) is not None
     from single_ended_routing import (_seg_foreign_pad_dist, _seg_foreign_seg_dist,
                                       _seg_foreign_via_dist, _seg_foreign_hole_dist)
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
@@ -7568,26 +7567,16 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     if _plated:
         import numpy as np
         from kicad_parser import pad_drill_capsule, pad_is_plated_through
-        from single_ended_routing import _seg_capsule_axis_dist
+        from routing_utils import _kernels
         _holes = [(v.net_id, v.x, v.y, v.x, v.y, v.drill / 2.0) for v in pcb_data.vias if v.drill]
         _holes += [(p.net_id, *a, *b, r) for f in pcb_data.footprints.values() for p in f.pads
                    if p.drill and pad_is_plated_through(p) for a, b, r in (pad_drill_capsule(p),)]
-        _holes = np.array(_holes, dtype=float).reshape(-1, 6)
-        _whose, _r = _holes[:, 0], _holes[:, 5]
-        _x1, _y1, _x0, _y0 = (*(np.maximum(_holes[:, k], _holes[:, k + 2]) + _r for k in (1, 2)), *(np.minimum(_holes[:, k], _holes[:, k + 2]) - _r for k in (1, 2)))
-        _hole_nets, _holes_at = _whose.tolist(), BoxIndex(0.0)
-        for box in zip(*(a.tolist() for a in (_x0, _y0, _x1, _y1))) if by_place else ():
-            _holes_at.add(*box)
+        _holes = np.array(_holes, dtype=float).reshape(-1, 6).T
+        _holes = _kernels().TrackRows(_holes[0].astype(np.int64), *_holes[1:])
 
     def plated_clears(x1, y1, x2, y2, w, net_id):
         far = _plated + w / 2.0 - 1e-4
-        k = _holes_at.along(x1, y1, x2, y2, far) if by_place else None
-        k = slice(None) if k is None else [i for i in k if _hole_nets[i] != net_id]
-        if k == []:
-            return True
-        near = _holes[k][(_x1[k] + far > min(x1, x2)) & (_x0[k] - far < max(x1, x2)) & (_y1[k] + far > min(y1, y2)) & (_y0[k] - far < max(y1, y2)) & (_whose[k] != net_id)]
-        return not len(near) or bool(np.all(
-            _seg_capsule_axis_dist(x1, y1, x2, y2, *near.T[1:5]) - near[:, 5] >= far))
+        return _holes.least(net_id, x1, y1, x2, y2, None, far, True) >= far
 
     # What only some boards have: an unplated hole on the net's own pad, which is
     # no copper of it, and a protected sense branch of the net (#1279), which its
