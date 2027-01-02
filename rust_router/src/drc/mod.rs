@@ -40,9 +40,10 @@ fn number(d: &Bound<'_, PyDict>, k: &str) -> PyResult<Option<f64>> {
 impl BoardCheck {
     /// TEXT: the bytes of a .kicad_pcb
     #[new]
-    fn new(py: Python<'_>, text: &[u8]) -> PyResult<Self> {
+    #[pyo3(signature = (text, laid=None))]
+    fn new(py: Python<'_>, text: &[u8], laid: Option<&[u8]>) -> PyResult<Self> {
         let t = Instant::now();
-        let b = py.detach(|| Board::read(text.to_vec())).map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let b = py.detach(|| Board::read(text.to_vec(), laid)).map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok(BoardCheck { b, read_s: t.elapsed().as_secs_f64() })
     }
 
@@ -82,7 +83,7 @@ impl BoardCheck {
             r.classes.push(Class::default());
             r.class_of = vec![0; b.nets.len()];
             r.settle(b);
-            settled(b, &r, |c| {
+            settled(b, &r, false, |c| {
                 let mut j = Joined::of(c.b, &std::mem::take(&mut c.met));
                 c.open(&mut j)
             })
@@ -120,8 +121,13 @@ impl BoardCheck {
 
     /// What is wrong with the board under these rules. MINS: Board Setup's least values (mm); CLASSES: the net classes as
     /// [{name, of, clearance, ..}], CLASS_OF: each net's place among them, by `nets()`; DRU: the text of the board's own rules;
-    /// SEVERITIES: {kind: severity}, what it does not name an error.
-    fn check<'py>(&mut self, py: Python<'py>, mins: &Bound<'py, PyDict>, classes: &Bound<'py, PyList>, class_of: Vec<u16>, dru: &str, severities: std::collections::HashMap<String, String>)
+    /// SEVERITIES: {kind: severity}, what it does not name an error. FLOORS: what the asker holds things to whatever those say (`Floors`, mm). AS_WRITTEN: each thing has the net the file gives it; without it copper
+    /// that lies on another net's takes that one's, as KiCad has it once it has read a board.
+    /// Beside KiCad's keys a row has `at` and `layer`, where it is of a distance or a size `asked` and `found` (mm), and `by`, (what asks for it,
+    /// its name, how grave it says itself it is), of a hole and copper `hole`, which of the two items has it; each of its items `kind` and `net`, the name as the file has it
+    #[pyo3(signature = (mins, classes, class_of, dru, severities, as_written=false, floors=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn check<'py>(&mut self, py: Python<'py>, mins: &Bound<'py, PyDict>, classes: &Bound<'py, PyList>, class_of: Vec<u16>, dru: &str, severities: std::collections::HashMap<String, String>, as_written: bool, floors: Option<std::collections::HashMap<String, f64>>)
                   -> PyResult<Bound<'py, PyDict>> {
         let mut r = Rules::default();
         let m = |k: &str| -> PyResult<f64> { Ok(number(mins, k)?.unwrap_or(0.0)) };
@@ -159,6 +165,19 @@ impl BoardCheck {
             let name = || "Default".to_string();
             r.classes.push(Class { name: name(), of: vec![name()], clearance_of: name(), pair_gap_of: name(), ..Default::default() });
         }
+        let own = |k: &str| floors.as_ref().and_then(|f| f.get(k)).map_or(0.0, |v| (v * 1e6).round());
+        r.floors = Floors {
+            track: own("track"),
+            via: own("via"),
+            through: own("through"),
+            hole: own("hole"),
+            ring: own("ring"),
+            bare: own("bare"),
+            bare_track: own("bare_track"),
+            bare_via: own("bare_via"),
+            peg: own("peg"),
+            one_net: floors.as_ref().and_then(|f| f.get("one_net")).map(|v| v * 1e6),
+        };
         r.class_of = class_of;
         r.severities = severities.into_iter().collect();
         r.read_rules(&self.b, dru);
@@ -167,7 +186,7 @@ impl BoardCheck {
         let mut times: Vec<(&'static str, f64)> = vec![("read", self.read_s)];
         let b = &mut self.b;
         let (found, open, taken, r) = py.detach(move || {
-            let ((found, open), taken) = settled(b, &r, |c| {
+            let ((found, open), taken) = settled(b, &r, as_written, |c| {
                 c.edges();
                 c.outline();
                 c.pads();
@@ -187,7 +206,7 @@ impl BoardCheck {
                 c.spokes(&j);
                 c.asked(&j);
                 let open = c.open(&mut j);
-                let open: Vec<Found> = open.into_iter().map(|[x, y]| Found { kind: "unconnected_items", words: "Missing connection between items".into(), who: vec![x.0, y.0], at: x.1, layer: 0, severity: None, ours: None }).collect();
+                let open: Vec<Found> = open.into_iter().map(|[x, y]| Found { kind: "unconnected_items", words: "Missing connection between items".into(), who: vec![x.0, y.0], at: x.1, layer: 0, severity: None, ours: None, asked: None, hole: None, from: From::Nothing }).collect();
                 (std::mem::take(&mut c.out), open)
             });
             (found, open, taken, r)
@@ -219,6 +238,14 @@ impl BoardCheck {
                 e.set_item("items", items)?;
                 e.set_item("at", (f.at.x as f64 / 1e6, f.at.y as f64 / 1e6))?;
                 e.set_item("layer", b.copper.get(f.layer as usize))?;
+                if let Some((asked, found)) = f.asked {
+                    e.set_item("asked", asked / 1e6)?;
+                    e.set_item("found", found / 1e6)?;
+                }
+                if let Some(k) = f.hole {
+                    e.set_item("hole", k)?;
+                }
+                e.set_item("by", r.asker(f.from))?;
                 out.append(e)?;
             }
             Ok(out)
@@ -243,7 +270,7 @@ type End = (f64, f64, Option<String>, &'static str);
 
 /// THEN with what touches what on the board, once copper that takes another net from what it lies on has it: (what it gives, [(thing, its
 /// net in the file, the one it took)])
-fn settled<T>(b: &mut Board, r: &Rules, then: impl FnOnce(&mut Checks) -> T) -> (T, Vec<(u32, u32, u32)>) {
+fn settled<T>(b: &mut Board, r: &Rules, as_written: bool, then: impl FnOnce(&mut Checks) -> T) -> (T, Vec<(u32, u32, u32)>) {
     let mut changed: Vec<(u32, u32, u32)> = Vec::new();
     loop {
         let mut c = Checks::new(b, r);
@@ -253,7 +280,7 @@ fn settled<T>(b: &mut Board, r: &Rules, then: impl FnOnce(&mut Checks) -> T) -> 
         // (two things whose nets are fixed are joined by nothing, however they lie)
         let items = b.items.len() as u32;
         c.across.retain(|&(i, j)| may_change(b, &b.items[i as usize]) || j < items && may_change(b, &b.items[j as usize]));
-        let new = if changed.is_empty() { taken(b, &c.met, &c.across) } else { Vec::new() };
+        let new = if changed.is_empty() && !as_written { taken(b, &c.met, &c.across) } else { Vec::new() };
         if new.is_empty() {
             return (then(&mut c), changed);
         }
@@ -269,11 +296,38 @@ fn settled<T>(b: &mut Board, r: &Rules, then: impl FnOnce(&mut Checks) -> T) -> 
 fn item<'py>(py: Python<'py>, b: &Board, w: &Who) -> PyResult<Bound<'py, PyDict>> {
     let (id, words, at) = named(b, w);
     let (i, pos) = (PyDict::new(py), PyDict::new(py));
+    // (what has none of its own in the file is known by where it lies: a track's two ends, the box round what is drawn, mm, a pad's number)
+    if let (true, Who::Item(k)) = (id.len() != 36, *w) {
+        let it = &b.items[k as usize];
+        let mm = |v: [i32; 4]| v.map(|v| v as f64 / 1e6).to_vec();
+        i.set_item("layer", b.copper.get(it.cu.trailing_zeros() as usize))?;
+        match it.kind {
+            Kind::Track | Kind::Arc => {
+                let t = &b.tracks[it.of as usize];
+                i.set_item("ends", mm([t.a.x, t.a.y, t.b.x, t.b.y]))?;
+            }
+            Kind::Drawn => i.set_item("ends", mm([it.bx.x0, it.bx.y0, it.bx.x1, it.bx.y1]))?,
+            Kind::Pad => i.set_item("number", &b.pads[it.of as usize].number)?,
+            Kind::Via => {}
+        }
+    }
     i.set_item("uuid", id)?;
     i.set_item("description", words)?;
     pos.set_item("x", at.x as f64 / 1e6)?;
     pos.set_item("y", at.y as f64 / 1e6)?;
     i.set_item("pos", pos)?;
+    let (kind, net) = match *w {
+        Who::Item(k) => {
+            let i = &b.items[k as usize];
+            (["track", "arc", "via", "pad", "drawn"][[Kind::Track, Kind::Arc, Kind::Via, Kind::Pad, Kind::Drawn].iter().position(|&q| q == i.kind).unwrap()], i.net)
+        }
+        Who::Zone(k, _) => ("zone", b.zones[k as usize].net),
+        Who::Line(k) => (if b.lines[k as usize].on >> EDGE & 1 == 1 { "line" } else { "margin" }, 0),
+        Who::Part(_) => ("part", 0),
+        Who::Board => ("board", 0),
+    };
+    i.set_item("kind", kind)?;
+    i.set_item("net", b.nets.get(net as usize))?;
     Ok(i)
 }
 

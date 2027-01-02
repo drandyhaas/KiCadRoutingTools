@@ -32,6 +32,11 @@ pub struct Found {
     pub severity: Option<String>,
     /// why KiCad does not say so: this check alone does
     pub ours: Option<&'static str>,
+    /// what is asked for and what there is (nm), where the finding is of a distance or a size
+    pub asked: Option<(f64, f64)>,
+    /// of a hole and another thing's copper: which of the two things has the hole
+    pub hole: Option<u8>,
+    pub from: From,
 }
 
 /// where a short is ours alone
@@ -219,7 +224,14 @@ impl<'a> Checks<'a> {
         // (of a rule's own severity a short takes none but that it is to be ignored)
         let severity = if let From::Rule(k) | From::BoardBy(k) = from { self.r.rules[k as usize].severity.clone() } else { None }
             .filter(|s| s == "ignore" || kind != "shorting_items");
-        self.out.push(Found { kind, words, who, at, layer, severity, ours: None });
+        self.out.push(Found { kind, words, who, at, layer, severity, ours: None, asked: None, hole: None, from });
+    }
+
+    /// The finding just said is of so much ASKED for and so much FOUND
+    fn of(&mut self, asked: f64, found: f64) {
+        if let Some(f) = self.out.last_mut() {
+            f.asked = Some((asked, found));
+        }
     }
 
     fn hole_origin(&self, l: &Limit) -> String {
@@ -229,6 +241,7 @@ impl<'a> Checks<'a> {
     pub fn origin(&self, l: &Limit) -> String {
         match l.from {
             From::Nothing => String::new(),
+            From::Floor => "own floor".into(),
             From::Board | From::BoardBy(_) => "board setup constraints".into(),
             From::Least => "board minimum".into(),
             From::Class(_) if !self.r.class_said => String::new(),
@@ -255,6 +268,9 @@ impl<'a> Checks<'a> {
             self.holes(i, j);
         }
         let on = x.cu & y.cu;
+        if let Some(apart) = self.r.floors.one_net.filter(|_| x.net == y.net && on != 0) {
+            self.of_one_net(i, j, on.trailing_zeros() as u8, apart);
+        }
         if x.net == y.net && x.net != 0 {
             // (where a ring is left out its hole joins)
             if on != 0 && self.joined(x, y, on) {
@@ -286,6 +302,26 @@ impl<'a> Checks<'a> {
         let told = if on != 0 { self.copper(i, j, on, tied) } else { 0 };
         // (two pads too near one another are not asked about their holes as well)
         self.holes_of(i, j, if pads { told } else { 0 });
+    }
+
+    /// Two things of one net, of which KiCad says nothing: tracks that cross where neither ends, vias nearer together than APART
+    fn of_one_net(&mut self, i: u32, j: u32, l: u8, apart: f64) {
+        let b = self.b;
+        let (x, y) = (&b.items[i as usize], &b.items[j as usize]);
+        let before = self.out.len();
+        let who = vec![Who::Item(i), Who::Item(j)];
+        let track = |k: Kind| matches!(k, Kind::Track | Kind::Arc | Kind::Drawn);
+        if track(x.kind) && track(y.kind) {
+            if b.shape_on(x, l).iter().any(|s| b.shape_on(y, l).iter().any(|t| s.bx.meets(&t.bx) && cross_between(s, t))) {
+                self.say("tracks_crossing", "Tracks crossing".into(), who, x.pos, l, From::Floor);
+            }
+        } else if x.kind == Kind::Via && y.kind == Kind::Via {
+            if let Some(g) = gaps(&b.pool, b.shape_on(x, l), b.shape_on(y, l), apart).filter(|&g| g < apart) {
+                self.say("clearance", String::new(), who, y.pos, l, From::Floor);
+                self.of(apart, g);
+            }
+        }
+        self.ours_if(true, "of one net", before);
     }
 
     fn joined(&self, x: &Item, y: &Item, on: Layers) -> bool {
@@ -356,6 +392,7 @@ impl<'a> Checks<'a> {
                 let words = format!("Clearance violation ({} clearance {a}; actual {c})", self.origin(&lim));
                 self.say("clearance", words, who, at, l, lim.from);
             }
+            self.of(lim.min, g);
             self.ours_if(lim.min <= 0.0, NO_CLEARANCE, before);
         }
         found
@@ -462,11 +499,11 @@ impl<'a> Checks<'a> {
             // (one finding, the nearer, where each has a hole)
             let found = [(x, y, &tx, &ty), (y, x, &ty, &tx)].into_iter().filter_map(|(c, h, tc, th)| {
                 let g = to_hole(c, c.cu, h, l)?;
-                let lim = self.r.hole_clearance(b, tc, th, l);
-                (g < lim.min - PLAY || lim.min <= 0.0 && self.in_hole(c, h, l)).then_some((g, lim))
+                let lim = self.off_bare(self.r.hole_clearance(b, tc, th, l), c, h);
+                (g < lim.min - PLAY || lim.min <= 0.0 && self.in_hole(c, h, l)).then_some((g, lim, std::ptr::eq(h, y)))
             });
-            let Some((g, lim)) = found.min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
-            self.hole_words(lim, g, i, j, l);
+            let Some((g, lim, second)) = found.min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+            self.hole_words(lim, g, i, j, l, second as u8);
         }
         // KiCad comes to a pad beside a via twice: the second time the pad's shape against the via's hole, with copper or without
         if x.kind == Kind::Via && y.kind == Kind::Pad && y.on & b.all_cu() != 0 {
@@ -475,10 +512,29 @@ impl<'a> Checks<'a> {
                 let Some(g) = gaps(&b.pool, Self::plain(b, y, l, hole), &[hole.prim()], most).map(|g| g.round()) else { continue };
                 let lim = self.r.hole_clearance(b, &ty, &tx, l);
                 if g < lim.min - PLAY || lim.min <= 0.0 && touch(&b.pool, Self::plain(b, y, l, hole), &[hole.prim()]) {
-                    self.hole_words(lim, g, i, j, l);
+                    self.hole_words(lim, g, i, j, l, 0);
                 }
             }
         }
+    }
+
+    /// LIM for copper C beside the hole of H, or what the asker has it keep from a hole with no copper round it (a part's own drawing and pads
+    /// without a net, which no route lays, stand as KiCad has them)
+    fn off_bare(&self, lim: Limit, c: &Item, h: &Item) -> Limit {
+        if h.kind != Kind::Pad || c.net == 0 && h.net == 0 {
+            return lim;
+        }
+        let (f, p) = (&self.r.floors, &self.b.pads[h.of as usize]);
+        let (wide, hole) = (p.size.0.max(p.size.1), p.drill.0.max(p.drill.1));
+        let unless_ruled = |v: f64| if let From::Rule(_) = lim.from { 0.0 } else { v };
+        let pad = c.kind == Kind::Pad;
+        lim.at_least(if p.ty == PadType::Npth || h.cu == 0 || wide < hole {
+            unless_ruled(f.bare).max(if pad { 0.0 } else if c.kind == Kind::Via { f.bare_via } else { f.bare_track })
+        } else if wide == hole && h.net == 0 && !pad {
+            unless_ruled(f.peg)
+        } else {
+            0.0
+        })
     }
 
     /// does a track or via lie in a hole: where no distance is asked for that alone is said (and of a via and a pad with copper only
@@ -496,11 +552,15 @@ impl<'a> Checks<'a> {
         all
     }
 
-    fn hole_words(&mut self, lim: Limit, g: f64, i: u32, j: u32, l: u8) {
+    fn hole_words(&mut self, lim: Limit, g: f64, i: u32, j: u32, l: u8, hole: u8) {
         let (a, c) = if lim.min > 0.0 { told(lim.min, g) } else { ("0 mm".into(), "< 0".into()) };
         let words = format!("Hole clearance violation ({}clearance {a}; actual {c})", self.hole_origin(&lim));
         let at = self.b.items[if self.b.items[j as usize].hole.is_some() { j } else { i } as usize].pos;
         self.say("hole_clearance", words, vec![Who::Item(i), Who::Item(j)], at, l, lim.from);
+        self.of(lim.min, g);
+        if let Some(f) = self.out.last_mut() {
+            f.hole = Some(hole);
+        }
     }
 
     /// Two drilled holes
@@ -530,6 +590,7 @@ impl<'a> Checks<'a> {
             let words = format!("Drilled hole too close to other hole ({} min {a}; actual {c})", self.origin(&lim));
             for _ in 0..times {
                 self.say("hole_to_hole", words.clone(), who.clone(), h.a, 0, lim.from);
+                self.of(lim.min, g);
             }
         }
     }
@@ -786,6 +847,7 @@ impl<'a> Checks<'a> {
         let kind = if let From::Rule(_) = lim.from { "clearance" } else { "edge clearance" };
         let words = if lim.min > 0.0 { format!("Board edge clearance violation ({} {kind} {a}; actual {c})", self.origin(lim)) } else { "Board edge clearance violation".into() };
         self.say("copper_edge_clearance", words, vec![line, what], at, l, lim.from);
+        self.of(lim.min, g);
     }
 
     /// The sizes of tracks, vias and holes
@@ -798,19 +860,21 @@ impl<'a> Checks<'a> {
                 Kind::Track | Kind::Arc => {
                     let tr = &b.tracks[i.of as usize];
                     let (lo, hi) = self.r.size(b, K::TrackWidth, &t, Some(tr.layer));
-                    self.sized("track_width", "Track width", "width", tr.w as f64, lo, hi, who, i.pos, tr.layer);
+                    self.sized("track_width", "Track width", "width", tr.w as f64, lo.at_least(self.r.floors.track), hi, who, i.pos, tr.layer);
                 }
                 Kind::Via => {
-                    let v = &b.vias[i.of as usize];
+                    let (v, f) = (&b.vias[i.of as usize], &self.r.floors);
+                    let by_laser = v.ty == ViaType::Micro && i.cu.count_ones() == 2 && b.copper.len() > 2;
+                    let [size, hole] = [f.via, if v.ty == ViaType::Through { f.through } else { f.hole }].map(|v| if by_laser { 0.0 } else { v });
                     let (lo, hi) = self.r.size(b, K::ViaSize, &t, Some(0));
                     let least = v.sizes.iter().map(|s| s.1).chain([v.size]).min().unwrap_or(v.size);
-                    self.sized("via_diameter", "Via diameter", "diameter", least as f64, lo, hi, who.clone(), i.pos, 0);
+                    self.sized("via_diameter", "Via diameter", "diameter", least as f64, lo.at_least(size), hi, who.clone(), i.pos, 0);
                     let (lo, hi) = self.r.size(b, K::HoleSize, &t, None);
                     let kind = if v.ty == ViaType::Micro { "microvia_drill_out_of_range" } else { "drill_out_of_range" };
-                    self.sized(kind, "Hole size out of range", "hole", v.drill as f64, lo, hi, who.clone(), i.pos, 0);
+                    self.sized(kind, "Hole size out of range", "hole", v.drill as f64, lo.at_least(hole), hi, who.clone(), i.pos, 0);
                     let (lo, hi) = self.r.size(b, K::Ring, &t, Some(0));
                     let ring = (least as f64 - v.drill as f64) / 2.0;
-                    self.sized("annular_width", "Annular width", "annular width", ring, lo, hi, who, i.pos, 0);
+                    self.sized("annular_width", "Annular width", "annular width", ring, lo.at_least(f.ring), hi, who, i.pos, 0);
                 }
                 Kind::Pad => {
                     let p = &b.pads[i.of as usize];
@@ -838,10 +902,12 @@ impl<'a> Checks<'a> {
             let by = Some(self.origin(&lo)).filter(|o| !o.starts_with(OF_PROFILE)).unwrap_or_else(|| "board setup constraints".into());
             let words = format!("{what} ({by} min {word} {a}; actual {c})");
             self.say(kind, words, who, at, layer, lo.from);
+            self.of(lo.min, is);
         } else if is > hi.min {
             let (a, c) = told(hi.min, is);
             let words = format!("{what} ({} max {word} {a}; actual {c})", self.origin(&hi));
             self.say(kind, words, who, at, layer, hi.from);
+            self.of(hi.min, is);
         }
     }
 
@@ -1393,6 +1459,15 @@ fn bares(pool: &[P], s: &[Prim], t: &[Prim], least: f64, looks: f64) -> bool {
             d == 0.0 || d < ra + rc || g < looks && g < least
         })
     })
+}
+
+/// do two lines cross somewhere between their ends
+fn cross_between(s: &Prim, t: &Prim) -> bool {
+    let d = |a: P, b: P| ((b.x as f64 - a.x as f64), (b.y as f64 - a.y as f64));
+    let (u, v, w) = (d(s.a, s.b), d(t.a, t.b), d(s.a, t.a));
+    let by = u.0 * v.1 - u.1 * v.0;
+    let between = |k: f64| k > 0.001 && k < 0.999;
+    by != 0.0 && between((w.0 * v.1 - w.1 * v.0) / by) && between((w.0 * u.1 - w.1 * u.0) / by)
 }
 
 fn crossing(s: &[Prim], t: &[Prim]) -> bool {

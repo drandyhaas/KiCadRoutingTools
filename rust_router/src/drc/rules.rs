@@ -124,6 +124,8 @@ pub struct Mins {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum From {
     Nothing,
+    /// what the asker holds a thing to by himself (`Floors`)
+    Floor,
     Board,
     /// what a class or a thing of its own asks is less than the board's least
     Least,
@@ -141,6 +143,30 @@ pub enum From {
 pub struct Limit {
     pub min: f64,
     pub from: From,
+}
+
+impl Limit {
+    pub fn at_least(self, floor: f64) -> Limit {
+        if floor > self.min { Limit { min: floor, from: From::Floor } } else { self }
+    }
+}
+
+/// What the asker holds things to whatever the board's rules say, nm (0: to nothing): the least sizes, of a via's hole one for each that goes through
+/// the whole board and one for the others, none for one drilled by laser; and what copper keeps from a hole with no copper round it
+#[derive(Default)]
+pub struct Floors {
+    pub track: f64,
+    pub via: f64,
+    pub through: f64,
+    pub hole: f64,
+    pub ring: f64,
+    /// from any such hole, where no rule of the board's says how much; tracks and vias from it whatever a rule says; from a peg, whose copper is just its hole
+    pub bare: f64,
+    pub bare_track: f64,
+    pub bare_via: f64,
+    pub peg: f64,
+    /// how far apart two vias of one net are to stand, and tracks of one net do not cross: below 0 nothing is said of two things of one net
+    pub one_net: Option<f64>,
 }
 
 /// What a rule is asked about
@@ -195,6 +221,7 @@ enum Val {
 #[derive(Default)]
 pub struct Rules {
     pub mins: Mins,
+    pub floors: Floors,
     pub classes: Vec<Class>,
     pub class_of: Vec<u16>,
     pub rules: Vec<Rule>,
@@ -344,7 +371,7 @@ impl Rules {
         self.pairs_differ = self.classes.iter().any(|c| matches!((c.pair_gap, c.clearance), (Some(g), Some(k)) if g > 0.0 && g < k));
         self.class_said = self.pairs_differ || self.has(K::Clearance);
         self.reach = self.far(b, K::Clearance, |r, n| r.mins.clearance.max(r.class_clr(n).0));
-        self.hole_reach = self.far(b, K::HoleClearance, |r, _| r.mins.hole_clearance);
+        self.hole_reach = self.far(b, K::HoleClearance, |r, _| [r.mins.hole_clearance, r.floors.bare, r.floors.bare_track, r.floors.bare_via, r.floors.peg].into_iter().fold(0.0, f64::max));
     }
 
     /// By net: the most the rules of a kind may ask of a thing of it, LEAST where none fits
@@ -357,6 +384,21 @@ impl Rules {
             let w = least(self, n);
             v.iter().take_while(|q| q.0 > w).find(|q| may(n, q.1)).map_or(w, |q| q.0)
         }).collect()
+    }
+
+    /// who asks for what a finding falls short of: (what it is, its name, how grave a rule itself says it is)
+    pub fn asker(&self, from: From) -> (&'static str, &str, Option<&str>) {
+        let (what, name) = match from {
+            From::Nothing => ("", ""),
+            From::Floor => ("floor", ""),
+            From::Board | From::Least => ("board", ""),
+            From::Rule(k) | From::BoardBy(k) => return ("rule", &self.rules[k as usize].name, self.rules[k as usize].severity.as_deref()),
+            From::Class(c) => ("class", self.classes[c as usize].clearance_of.as_str()),
+            From::Pair(c) => ("pair", self.classes[c as usize].pair_gap_of.as_str()),
+            From::Own => ("pad", ""),
+            From::Zone => ("zone", ""),
+        };
+        (what, name, None)
     }
 
     /// the class that says how far apart the two lines of a pair that NET is one of run

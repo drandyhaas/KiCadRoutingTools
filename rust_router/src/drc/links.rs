@@ -122,7 +122,7 @@ impl Joined {
 
 impl Checks<'_> {
     pub fn note(&mut self, kind: &'static str, words: &str, who: Vec<Who>, at: P, layer: u8) {
-        self.out.push(Found { kind, words: words.into(), who, at, layer, severity: None, ours: None });
+        self.out.push(Found { kind, words: words.into(), who, at, layer, severity: None, ours: None, asked: None, hole: None, from: super::rules::From::Nothing });
     }
 
     /// Tracks that end in a via beside its middle, on a layer where no track ends in the middle itself

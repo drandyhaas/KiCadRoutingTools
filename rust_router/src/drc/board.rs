@@ -373,7 +373,12 @@ fn points(c: &mut Cur, out: &mut Vec<P>) {
 }
 
 impl Board {
-    pub fn read(text: Vec<u8>) -> Result<Board, String> {
+    /// The board of a file's TEXT; LAID: tracks and vias, as a file writes them, in place of its own. A via of the file that is among them is
+    /// kept as the file has it, with what it says of its rings
+    pub fn read(mut text: Vec<u8>, laid: Option<&[u8]>) -> Result<Board, String> {
+        if let Some(l) = laid {
+            text = [&text, &b"\n(laid\n"[..], l, b"\n)"].concat();
+        }
         let mut b = Board { ..Default::default() };
         b.nets.push(String::new());
         b.net_ix.insert(Vec::new(), 0);
@@ -390,6 +395,12 @@ impl Board {
             let mut dims: Vec<Layers> = Vec::new();
             c.each(|c, t| {
                 let Tok::List(h) = t else { return };
+                // (a board that lists no layers has those that its things name)
+                if b.copper.is_empty() && (h.starts_with(b"gr_") || matches!(h, b"footprint" | b"module" | b"segment" | b"arc" | b"via" | b"zone")) {
+                    let named = (1..MAX_CU).map(|k| format!("In{k}.Cu")).filter(|n| find(&text, n.as_bytes()));
+                    let names = ["F.Cu".to_string()].into_iter().chain(named).chain(["B.Cu".to_string()]).map(String::into_bytes).collect();
+                    b.take_layers(names, Vec::new());
+                }
                 match h {
                     b"version" => b.version = c.num().unwrap_or(0.0) as i64,
                     b"general" => c.each(|c, t| {
@@ -401,7 +412,7 @@ impl Board {
                     b"setup" => b.read_setup(c),
                     b"net" => b.read_net(c),
                     b"footprint" | b"module" => b.read_part(c),
-                    b"segment" | b"arc" => b.read_track(c, h == b"arc"),
+                    b"segment" | b"arc" if laid.is_none() => b.read_track(c, h == b"arc"),
                     b"via" => b.read_via(c),
                     b"zone" => b.read_zone(c, NONE),
                     b"group" => b.read_group(c),
@@ -410,6 +421,26 @@ impl Board {
                 }
                 let _ = &mut dims;
             });
+            if let (Some(_), Some(Tok::List(b"laid"))) = (laid, c.next()) {
+                let place = |b: &Board, i: &Item| (i.pos.x, i.pos.y, i.net, b.vias[i.of as usize].size);
+                let own = b.items.len();
+                let mut kept: FxHashMap<(i32, i32, u32, i32), bool> = b.items.iter().filter(|i| i.kind == Kind::Via).map(|i| (place(&b, i), false)).collect();
+                c.each(|c, t| match t {
+                    Tok::List(b"segment") => b.read_track(c, false),
+                    Tok::List(b"via") => {
+                        let n = b.items.len();
+                        b.read_via(c);
+                        if let Some(was) = b.items.get(n).map(|i| place(&b, i)).and_then(|at| kept.get_mut(&at)) {
+                            *was = true;
+                            b.items.truncate(n);
+                        }
+                    }
+                    _ => {}
+                });
+                let gone: Vec<bool> = b.items.iter().enumerate().map(|(k, i)| k < own && i.kind == Kind::Via && !kept[&place(&b, i)]).collect();
+                let mut gone = gone.into_iter();
+                b.items.retain(|_| !gone.next().unwrap());
+            }
         }
         b.text = text;
         b.settle();
@@ -430,6 +461,11 @@ impl Board {
                 }
             }
         });
+        self.take_layers(names, called);
+    }
+
+    /// The board's layers are those of NAMES, and of them CALLED [(the name, the user's own)]
+    fn take_layers(&mut self, names: Vec<Vec<u8>>, called: Vec<(Vec<u8>, String)>) {
         let inner = |n: &[u8]| -> Option<u32> { std::str::from_utf8(n).ok()?.strip_prefix("In")?.strip_suffix(".Cu")?.parse().ok() };
         let mut cu: Vec<(u32, Vec<u8>)> = names
             .iter()
@@ -540,18 +576,18 @@ impl Board {
         }
     }
 
-    /// the net an item says: a name, a number, or both
+    /// the net an item says: a name, a number, or both (then the number, where the board has a table of them)
     fn net_of(&mut self, c: &mut Cur) -> u32 {
         if c.is_text() {
             let raw = c.value().unwrap_or(b"");
             return self.net_named(raw);
         }
-        let n = c.num();
-        if c.is_text() {
+        let n = c.num().and_then(|n| self.by_number.get(&(n as i64)).copied());
+        if let (None, true) = (n, c.is_text()) {
             let raw = c.value().unwrap_or(b"");
             return self.net_named(raw);
         }
-        n.and_then(|n| self.by_number.get(&(n as i64)).copied()).unwrap_or(0)
+        n.unwrap_or(0)
     }
 
     fn id_at(&self, c: &mut Cur) -> Id {
@@ -1464,4 +1500,9 @@ fn sides(c: &mut Cur) -> (Option<bool>, Option<bool>) {
         _ => {}
     });
     s
+}
+
+/// does a TEXT hold such a NAME
+fn find(text: &[u8], name: &[u8]) -> bool {
+    text.windows(name.len()).any(|w| w == name)
 }
