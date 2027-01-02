@@ -20,6 +20,7 @@ pub struct Work {
     pad: Vec<u32>,
     to: Vec<u16>,
     low: Vec<u16>,
+    gone: Vec<u16>,
     joined: Vec<u32>,
     // `Trunk::moved`: each point's piece, its new place in the order; the points
     // of the joined pieces, each after the one it hangs on
@@ -38,73 +39,75 @@ pub struct Work {
 pub const MANY: usize = 8;
 
 /// The tree of a net of many pads (a rail has hundreds on a large board): its
-/// length and box, its edges added to `ep`. Prim, sixteen points at a time, the
-/// points swapped out of the way as they join; what is nearer is decided on a
-/// grid of some 65,000 steps across the net, the length is its edges' own.
+/// length and box, its edges added to `ep`, each from a pad already in the tree
+/// to one that joins. Prim, the points swapped out of the way as they join; what
+/// is nearer is decided on a grid of some 65,000 steps across the net, the length
+/// is its edges' own.
 pub fn big_tree(pads: &[u32], x: &[f64], y: &[f64], s: &mut Work, ep: &mut Vec<[u32; 2]>) -> (f64, R4) {
-    const L: usize = 16;
     let mut bx = NOWHERE;
     for &g in pads {
         let (u, v) = (x[g as usize], y[g as usize]);
         bx = [bx[0].min(u), bx[1].min(v), bx[2].max(u), bx[3].max(v)];
     }
     let step = 65000.0 / (bx[2] - bx[0] + bx[3] - bx[1]).max(1e-3);
-    let n = pads.len();
-    let mut k = n - 1;
+    let mut k = pads.len() - 1;
     for (v, of, o) in [(&mut s.xs, x, bx[0]), (&mut s.ys, y, bx[1])] {
         v.clear();
         v.extend(pads.iter().map(|&g| ((of[g as usize] - o) * step) as u16));
-        v.resize(n.next_multiple_of(L), 0);
+    }
+    // eight at a time: a place no point outside is in (`gone`) stays at `FAR`
+    const L: usize = 8;
+    const FAR: u16 = u16::MAX;
+    let all = pads.len().next_multiple_of(L);
+    for v in [&mut s.xs, &mut s.ys] {
+        v.resize(all, 0);
     }
     s.pad.clear();
     s.pad.extend_from_slice(pads);
     s.low.clear();
-    s.low.resize(n.next_multiple_of(L), u16::MAX);
+    s.low.resize(all, FAR);
     s.to.clear();
-    s.to.resize(n.next_multiple_of(L), 0);
+    s.to.resize(all, 0);
+    s.gone.clear();
+    s.gone.resize(k, 0);
+    s.gone.resize(all, FAR);
     // the tree's points, in the order they join
     s.joined.clear();
-    s.joined.push(s.pad[k]);
+    s.joined.resize(pads.len(), 0);
+    s.joined[0] = s.pad[k];
+    ep.reserve(k);
     let (mut tx, mut ty) = (s.xs[k], s.ys[k]);
     let mut total = 0.0;
-    while k > 0 {
-        let t = s.joined.len() as u16 - 1;
-        let (mut best, mut at) = ([u16::MAX; L], [0u16; L]);
-        let mut row = |c: usize, most: usize| {
-            let (low, to) = (&mut s.low[c..c + L], &mut s.to[c..c + L]);
-            let (x, y) = (&s.xs[c..c + L], &s.ys[c..c + L]);
-            for l in 0..L {
-                let v = x[l].abs_diff(tx) + y[l].abs_diff(ty);
-                let nearer = v < low[l];
-                low[l] = if nearer { v } else { low[l] };
-                to[l] = if nearer { t } else { to[l] };
-                let least = low[l] < best[l] && (l as u16) < most as u16;
-                best[l] = if least { low[l] } else { best[l] };
-                at[l] = if least { (c + l) as u16 } else { at[l] };
+    for t in 0..pads.len() - 1 {
+        let up = k.next_multiple_of(L);
+        let (low, to, xs, ys) = (&mut s.low[..up], &mut s.to[..up], &mut s.xs[..up], &mut s.ys[..up]);
+        let gone = &mut s.gone[..up];
+        for ((((low, to), x), y), gone) in low.iter_mut().zip(to.iter_mut()).zip(xs.iter()).zip(ys.iter()).zip(gone.iter()) {
+            let v = (x.abs_diff(tx) + y.abs_diff(ty)) | gone;
+            // by a mask, not a choice: a store that may not happen keeps the
+            // compiler from taking many at a time
+            let nearer = ((v < *low) as u16).wrapping_neg();
+            *low = v.min(*low);
+            *to = (*to & !nearer) | (t as u16 & nearer);
+        }
+        let d = low.iter().fold(FAR, |d, &v| d.min(v));
+        let mut j = 0;
+        for c in low.chunks_exact(L) {
+            if c.iter().fold(false, |hit, &v| hit | (v == d)) {
+                j += c.iter().position(|&v| v == d).unwrap_or(0);
+                break;
             }
-        };
-        for c in 0..k / L {
-            row(c * L, L);
+            j += L;
         }
-        if k % L != 0 {
-            row(k - k % L, k % L);
-        }
-        let mut l = 0;
-        for i in 1..L {
-            if best[i] < best[l] {
-                l = i;
-            }
-        }
-        let j = at[l] as usize;
-        let (f, g) = (s.joined[s.to[j] as usize], s.pad[j]);
-        total += (x[g as usize] - x[f as usize]).abs() + (y[g as usize] - y[f as usize]).abs();
+        let (f, g) = (s.joined[to[j] as usize], s.pad[j]);
+        let (p, q) = ((x[f as usize], y[f as usize]), (x[g as usize], y[g as usize]));
+        total += (q.0 - p.0).abs() + (q.1 - p.1).abs();
         ep.push([f, g]);
-        s.joined.push(g);
-        (tx, ty) = (s.xs[j], s.ys[j]);
+        s.joined[t + 1] = g;
+        (tx, ty) = (xs[j], ys[j]);
         k -= 1;
-        for v in [&mut s.xs, &mut s.ys, &mut s.low, &mut s.to] {
-            v[j] = v[k];
-        }
+        (xs[j], ys[j], low[j], to[j]) = (xs[k], ys[k], low[k], to[k]);
+        (low[k], gone[k]) = (FAR, FAR);
         s.pad[j] = s.pad[k];
     }
     (total, bx)

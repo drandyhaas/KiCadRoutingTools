@@ -7,16 +7,21 @@
 //! cells a move touches, one wholly inside a share changes by one and the same
 //! number in all its cells, and is reckoned from five numbers kept for it. Only
 //! the blocks at a share's rim, under a moved pad or with a cell that crosses the
-//! line are gone through cell by cell.
+//! line are gone through cell by cell. The cells lie block by block, so that the
+//! compiler takes a block's many at a time.
 
 type R4 = [f64; 4];
 
-/// Cells a side of a block.
+/// Cells a side of a block, and in it.
 const BL: usize = 8;
+const N: usize = BL * BL;
+/// A number for each cell of a block, row by row.
+type Cells = [i32; N];
 /// The whole numbers' unit.
 const FP: f64 = 1048576.0;
-/// Far below the line: a cell past the board's edge.
-const FAR: i32 = i32::MIN / 2;
+/// What a cell past the board's edge can carry; and how far that is below the line.
+const OUT: i32 = i32::MAX / 2;
+const FAR: i32 = -OUT / 2;
 
 /// A box on the grid: the cells it touches (rows, columns) and its density.
 #[derive(Clone, Copy, Default)]
@@ -54,7 +59,6 @@ fn holds(q: &Span, r: usize, c: usize) -> bool {
 /// its blocks, and where its rows' and columns' parts begin.
 #[derive(Clone)]
 struct Share {
-    c: Cover,
     sign: i32,
     on: u32,
     q: Span,
@@ -75,7 +79,7 @@ struct Change {
     gain: Vec<i64>,
     stamp: Vec<u32>,
     tick: u32,
-    used: Vec<i32>,
+    used: Vec<Cells>,
 }
 
 #[derive(Clone)]
@@ -88,12 +92,13 @@ pub struct Grid {
     pitch: f64,
     nl: usize,
     bw: usize,
-    /// the track asked for in a cell: its own number and its block's; the pads'
-    /// copper on each layer; the track it can carry beside that
-    d: Vec<i32>,
+    /// by blocks, the track asked for in a cell: its own number and its block's;
+    /// the pads' copper on each layer, one layer's blocks after the other's; the
+    /// track a cell can carry beside that
+    d: Vec<Cells>,
     even: Vec<i32>,
-    u: Vec<i32>,
-    k: Vec<i32>,
+    u: Vec<Cells>,
+    k: Vec<Cells>,
     /// per block, of the cells past what they can carry: how many, by how much
     /// together, by how much at least; of the others, how near the nearest is
     /// (0 or below); and the overflow squared
@@ -120,17 +125,22 @@ impl Grid {
             pitch,
             nl,
             bw,
-            d: vec![0; nx * ny],
+            d: vec![[0; N]; b],
             even: vec![0; b],
-            u: vec![0; nx * ny * nl],
-            k: vec![0; nx * ny],
+            u: vec![[0; N]; b * nl],
+            k: (0..b)
+                .map(|k| {
+                    let (i, j) = (k / bw * BL, k % bw * BL);
+                    std::array::from_fn(|n| if i + n / BL < ny && j + n % BL < nx { 0 } else { OUT })
+                })
+                .collect(),
             n: vec![0.0; b],
             s: vec![0.0; b],
             lo: vec![i32::MAX; b],
             hi: vec![FAR; b],
             sq: vec![0; b],
             sum: 0,
-            w: Change { du: vec![0; b], gain: vec![0; b], stamp: vec![0; b], used: vec![0; nl * BL * BL], ..Default::default() },
+            w: Change { du: vec![0; b], gain: vec![0; b], stamp: vec![0; b], used: vec![[0; N]; nl], ..Default::default() },
         }
     }
 
@@ -164,18 +174,23 @@ impl Grid {
         }
     }
 
-    /// Each row's part of `c`'s box times its density, then each column's, added
-    /// to `f`; those between the first and the last are whole.
-    fn spread(&self, c: &Cover, f: &mut Vec<f32>) {
-        let part = |k: u32, first: u32, last: u32, o: f64, lo: f64, hi: f64| {
+    /// Each row's part of `c`'s box times its density, then each column's, added to
+    /// `f`: of all the rows and columns of its blocks, 0 for those the box does not
+    /// touch; those between its first and its last are whole.
+    fn spread(&self, c: &Cover, q: &Span, f: &mut Vec<f32>) {
+        let part = |k: usize, first: usize, last: usize, o: f64, lo: f64, hi: f64| {
             if first < k && k < last {
                 return self.cell;
+            }
+            if k < first || k > last {
+                return 0.0;
             }
             let a = o + self.cell * k as f64;
             ((a + self.cell).min(hi) - a.max(lo)).max(0.0)
         };
-        f.extend((c.i0..c.i1).map(|i| (part(i, c.i0, c.i1 - 1, self.y0, c.b[1], c.b[3]) * c.s * FP) as f32));
-        f.extend((c.j0..c.j1).map(|j| part(j, c.j0, c.j1 - 1, self.x0, c.b[0], c.b[2]) as f32));
+        let (i0, i1, j0, j1) = (c.i0 as usize, c.i1 as usize - 1, c.j0 as usize, c.j1 as usize - 1);
+        f.extend((q[0] * BL..q[1] * BL).map(|i| (part(i, i0, i1, self.y0, c.b[1], c.b[3]) * c.s * FP) as f32));
+        f.extend((q[2] * BL..q[3] * BL).map(|j| part(j, j0, j1, self.x0, c.b[0], c.b[2]) as f32));
     }
 
     /// What `c` puts in a cell wholly inside it.
@@ -190,41 +205,47 @@ impl Grid {
         (w * h * c.s * FP) as i64 + 2
     }
 
-    /// The track a cell can carry with its pads' copper `used` on each layer.
+    /// The track the cells of block `b` can carry with the pads' copper on them and,
+    /// on each layer, `more` of it.
     #[inline]
-    fn room(&self, used: impl Iterator<Item = i32>) -> i32 {
-        let cell = (self.cell * self.cell * FP) as i32;
-        let left: i64 = used.map(|u| (cell - u).max(0) as i64).sum();
-        (left as f64 / self.pitch) as i32
+    fn room(&self, b: usize, more: Option<&[Cells]>) -> Cells {
+        let whole = (self.cell * self.cell * FP) as i32;
+        let blocks = self.sq.len();
+        let mut left = [0i32; N];
+        for l in 0..self.nl {
+            let u = &self.u[l * blocks + b];
+            match more {
+                Some(m) => left.iter_mut().zip(u).zip(&m[l]).for_each(|((v, u), m)| *v += (whole - u - m).max(0)),
+                None => left.iter_mut().zip(u).for_each(|(v, u)| *v += (whole - u).max(0)),
+            }
+        }
+        let mut o = [0i32; N];
+        for ((o, &v), &k) in o.iter_mut().zip(&left).zip(&self.k[b]) {
+            let room = (v as f64 / self.pitch) as i32;
+            *o = if k == OUT { OUT } else { room };
+        }
+        o
     }
 
-    /// By how much each cell of block `b` is past what it can carry, below 0
-    /// where it is not.
+    /// By how much each cell of block `b`, with `more` in all of them, is past what
+    /// it can carry, below 0 where it is not.
     #[inline]
-    fn past(&self, b: usize) -> [i32; BL * BL] {
-        let mut o = [FAR; BL * BL];
-        let (bi, j0) = (b / self.bw, (b % self.bw) * BL);
-        let (w, e) = (BL.min(self.nx - j0), self.even[b]);
-        for (i, o) in o.chunks_exact_mut(BL).enumerate().take(self.ny - bi * BL) {
-            let row = (bi * BL + i) * self.nx + j0;
-            for ((o, d), k) in o.iter_mut().zip(&self.d[row..row + w]).zip(&self.k[row..row + w]) {
-                *o = d + e - k;
-            }
+    fn past(&self, b: usize, more: i32) -> Cells {
+        let e = self.even[b] + more;
+        let mut o = [0; N];
+        for ((o, d), k) in o.iter_mut().zip(&self.d[b]).zip(&self.k[b]) {
+            *o = d + e - k;
         }
         o
     }
 
     /// Block `b`'s numbers from its cells.
     fn block(&mut self, b: usize) {
-        let o = self.past(b);
-        let (mut n, mut s, mut lo, mut hi) = (0i32, 0i64, i32::MAX, FAR);
-        for &v in &o {
-            let over = v > 0;
-            n += over as i32;
-            s += v.max(0) as i64;
-            lo = lo.min(if over { v } else { i32::MAX });
-            hi = hi.max(if over { FAR } else { v });
-        }
+        let o = self.past(b, 0);
+        let n: i32 = o.iter().map(|&v| (v > 0) as i32).sum();
+        let s: i64 = o.iter().map(|&v| v.max(0) as i64).sum();
+        let lo = o.iter().fold(i32::MAX, |m, &v| m.min(if v > 0 { v } else { i32::MAX }));
+        let hi = o.iter().fold(FAR, |m, &v| m.max(if v > 0 { FAR } else { v }));
         (self.n[b], self.s[b], self.lo[b], self.hi[b]) = (n as f64, s as f64, lo, hi);
         let sq = squared(&o);
         self.sum += sq - self.sq[b];
@@ -250,8 +271,8 @@ impl Grid {
     pub fn add(&mut self, c: &Cover, sign: i32, on: u32) {
         let mut w = std::mem::take(&mut self.w);
         let q = c.blocks();
-        w.shares.push(Share { c: *c, sign, on, q, at: w.f.len() });
-        self.spread(c, &mut w.f);
+        w.shares.push(Share { sign, on, q, at: w.f.len() });
+        self.spread(c, &q, &mut w.f);
         let mut rough = |k: usize, gain: i64| {
             if w.stamp[k] != w.tick {
                 w.stamp[k] = w.tick;
@@ -327,54 +348,32 @@ impl Grid {
 
     /// Block `k`'s overflow squared after the change, `e` in all its cells and
     /// the shares whose rim it is at, cell by cell.
-    fn by_cells(&self, shares: &[Share], f: &[f32], used: &mut [i32], k: usize, e: i32) -> i64 {
+    fn by_cells(&self, shares: &[Share], f: &[f32], used: &mut [Cells], k: usize, e: i32) -> i64 {
         let (r, c) = (k / self.bw, k % self.bw);
-        let (i0, j0) = (r * BL, c * BL);
-        let (i1, j1) = ((i0 + BL).min(self.ny), (j0 + BL).min(self.nx));
-        let mut o = self.past(k);
-        o.iter_mut().for_each(|v| *v += e);
+        let mut o = self.past(k, e);
         let mut under = false;
         for h in shares {
             if !holds(&h.q, r, c) || (h.on == 0 && holds(&inner(&h.q), r, c)) {
                 continue;
             }
-            let b = &h.c;
-            let (r0, r1) = (i0.max(b.i0 as usize), i1.min(b.i1 as usize));
-            let (c0, c1) = (j0.max(b.j0 as usize), j1.min(b.j1 as usize));
-            let cols = h.at + (b.i1 - b.i0) as usize;
-            let xs = &f[cols + c0 - b.j0 as usize..cols + c1 - b.j0 as usize];
-            let rows = &f[h.at + r0 - b.i0 as usize..h.at + r1 - b.i0 as usize];
+            let (rows, cols) = h.parts(f, r, c);
             if h.on == 0 {
-                for (i, &y) in (r0 - i0..).zip(rows) {
-                    for (v, &x) in o[i * BL + c0 - j0..].iter_mut().zip(xs) {
-                        *v += h.sign * (y * x + 0.5) as i32;
-                    }
-                }
+                put(&mut o, rows, cols, h.sign);
                 continue;
             }
             if !under {
                 under = true;
-                used.fill(0);
+                used.fill([0; N]);
             }
             for l in (0..self.nl).filter(|l| h.on >> l & 1 == 1) {
-                for (i, &y) in (r0 - i0..).zip(rows) {
-                    for (v, &x) in used[l * BL * BL + i * BL + c0 - j0..].iter_mut().zip(xs) {
-                        *v += h.sign * (y * x + 0.5) as i32;
-                    }
-                }
+                put(&mut used[l], rows, cols, h.sign);
             }
         }
         if under {
             // a cell with other pads on it has other room
-            let size = self.nx * self.ny;
-            for i in i0..i1 {
-                for j in j0..j1 {
-                    let (at, n) = (i * self.nx + j, (i - i0) * BL + j - j0);
-                    if (0..self.nl).any(|l| used[l * BL * BL + n] != 0) {
-                        let room = self.room((0..self.nl).map(|l| self.u[l * size + at] + used[l * BL * BL + n]));
-                        o[n] += self.k[at] - room;
-                    }
-                }
+            let room = self.room(k, Some(used));
+            for ((o, k), room) in o.iter_mut().zip(&self.k[k]).zip(&room) {
+                *o += k - room;
             }
         }
         squared(&o)
@@ -409,7 +408,9 @@ impl Grid {
         for h in &w.shares {
             self.lay(h, &w.f);
         }
-        self.room_again(w.shares.iter().filter(|h| h.on != 0).map(|h| &h.c));
+        for h in w.shares.iter().filter(|h| h.on != 0) {
+            self.room_again(&h.q);
+        }
         for &(k, _) in &w.rough {
             self.block(k as usize);
         }
@@ -419,61 +420,43 @@ impl Grid {
     /// Share `h` into the cells: a net's at its rim alone (inside, its blocks'
     /// own number holds it), a pad's into its layers.
     fn lay(&mut self, h: &Share, f: &[f32]) {
-        let c = &h.c;
-        let (rows, cols) = f[h.at..h.at + (c.i1 - c.i0 + c.j1 - c.j0) as usize].split_at((c.i1 - c.i0) as usize);
-        let (j0, j1) = (c.j0 as usize, c.j1 as usize);
-        if h.on != 0 {
-            for l in (0..self.nl).filter(|l| h.on >> l & 1 == 1) {
-                for (i, &y) in (c.i0 as usize..).zip(rows) {
-                    let row = (l * self.ny + i) * self.nx;
-                    for (d, &x) in self.u[row + j0..row + j1].iter_mut().zip(cols) {
-                        *d += h.sign * (y * x + 0.5) as i32;
+        let (t, blocks) = (inner(&h.q), self.sq.len());
+        for r in h.q[0]..h.q[1] {
+            for c in h.q[2]..h.q[3] {
+                let k = r * self.bw + c;
+                let (rows, cols) = h.parts(f, r, c);
+                if h.on == 0 {
+                    if !holds(&t, r, c) {
+                        put(&mut self.d[k], rows, cols, h.sign);
                     }
+                    continue;
                 }
-            }
-            return;
-        }
-        let t = inner(&h.q);
-        let whole = t[0] < t[1] && t[2] < t[3];
-        for (i, &y) in (c.i0 as usize..).zip(rows) {
-            let row = i * self.nx;
-            let mut put = |a: usize, z: usize| {
-                for (d, &x) in self.d[row + a..row + z].iter_mut().zip(&cols[a - j0..z - j0]) {
-                    *d += h.sign * (y * x + 0.5) as i32;
+                for l in (0..self.nl).filter(|l| h.on >> l & 1 == 1) {
+                    put(&mut self.u[l * blocks + k], rows, cols, h.sign);
                 }
-            };
-            if whole && t[0] * BL <= i && i < t[1] * BL {
-                put(j0, t[2] * BL);
-                put(t[3] * BL, j1);
-            } else {
-                put(j0, j1);
             }
         }
     }
 
-    /// What the cells of `covers` can carry, from the pads now on them.
-    fn room_again<'a>(&mut self, covers: impl Iterator<Item = &'a Cover>) {
-        let size = self.nx * self.ny;
-        for c in covers {
-            for i in c.i0 as usize..c.i1 as usize {
-                for j in c.j0 as usize..c.j1 as usize {
-                    let at = i * self.nx + j;
-                    self.k[at] = self.room((0..self.nl).map(|l| self.u[l * size + at]));
-                }
+    /// What the cells of blocks `q` can carry, from the pads now on them.
+    fn room_again(&mut self, q: &Span) {
+        for r in q[0]..q[1] {
+            for k in r * self.bw + q[2]..r * self.bw + q[3] {
+                self.k[k] = self.room(k, None);
             }
         }
     }
 
     /// The grid anew, of the nets' shares and the pads' copper on their layers.
     pub fn fill(&mut self, shares: impl Iterator<Item = Cover>, pads: impl Iterator<Item = (Cover, u32)>) {
-        for v in [&mut self.d, &mut self.u, &mut self.even] {
-            v.fill(0);
-        }
+        self.d.fill([0; N]);
+        self.u.fill([0; N]);
+        self.even.fill(0);
         let mut f = vec![];
         for (c, on) in shares.map(|c| (c, 0)).chain(pads) {
+            let h = Share { sign: 1, on, q: c.blocks(), at: 0 };
             f.clear();
-            self.spread(&c, &mut f);
-            let h = Share { c, sign: 1, on, q: c.blocks(), at: 0 };
+            self.spread(&c, &h.q, &mut f);
             self.lay(&h, &f);
             let t = inner(&h.q);
             if on == 0 && t[0] < t[1] && t[2] < t[3] {
@@ -483,14 +466,34 @@ impl Grid {
                 }
             }
         }
-        let all = Cover { i0: 0, i1: self.ny as u32, j0: 0, j1: self.nx as u32, ..Default::default() };
-        self.room_again(std::iter::once(&all));
+        self.room_again(&[0, self.sq.len() / self.bw, 0, self.bw]);
         (0..self.sq.len()).for_each(|k| self.block(k));
+    }
+}
+
+impl Share {
+    /// Its rows' and its columns' parts in the block of row `r`, column `c`.
+    #[inline]
+    fn parts<'a>(&self, f: &'a [f32], r: usize, c: usize) -> (&'a [f32; BL], &'a [f32; BL]) {
+        let row = self.at + (r - self.q[0]) * BL;
+        let col = self.at + (self.q[1] - self.q[0] + c - self.q[2]) * BL;
+        let of = |a: usize| <&[f32; BL]>::try_from(&f[a..a + BL]).expect("eight of them");
+        (of(row), of(col))
+    }
+}
+
+/// What a share puts in each cell of a block, by its rows' and columns' parts.
+#[inline]
+fn put(o: &mut Cells, rows: &[f32; BL], cols: &[f32; BL], sign: i32) {
+    for (o, y) in o.chunks_exact_mut(BL).zip(rows) {
+        for (o, x) in o.iter_mut().zip(cols) {
+            *o += sign * (y * x + 0.5) as i32;
+        }
     }
 }
 
 /// The overflow squared of a block's cells, `o` past what each can carry.
 #[inline]
-fn squared(o: &[i32; BL * BL]) -> i64 {
+fn squared(o: &Cells) -> i64 {
     o.iter().map(|&v| v.max(0) as i64 * v.max(0) as i64).sum()
 }

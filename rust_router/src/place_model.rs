@@ -378,14 +378,17 @@ fn touches(s: &R4, r: &R4) -> bool {
     lo <= hi
 }
 
+/// How far a point is from a segment, squared.
 #[inline]
 fn point_seg(x: f64, y: f64, e: &R4) -> f64 {
     let (dx, dy) = (e[2] - e[0], e[3] - e[1]);
     let l = dx * dx + dy * dy;
     let t = if l > 0.0 { (((x - e[0]) * dx + (y - e[1]) * dy) / l).clamp(0.0, 1.0) } else { 0.0 };
-    (x - e[0] - t * dx).hypot(y - e[1] - t * dy)
+    let (u, v) = (x - e[0] - t * dx, y - e[1] - t * dy);
+    u * u + v * v
 }
 
+/// ... and two segments from each other.
 fn seg_seg(a: &R4, b: &R4) -> f64 {
     if crosses(a, b) {
         return 0.0;
@@ -531,7 +534,7 @@ impl Gate {
             let on = (self.outers.is_empty() || self.outers.iter().any(|o| in_ring(x, y, o)))
                 && !self.cutouts.iter().enumerate().any(|(i, o)| !mine(i as i64) && in_ring(x, y, o));
             if !on {
-                let d = self.edges.iter().fold(INF, |d, e| d.min(point_seg(x, y, e)));
+                let d = self.edges.iter().fold(INF, |d, e| d.min(point_seg(x, y, e))).sqrt();
                 amt += d.max(self.margin);
             }
         }
@@ -547,7 +550,7 @@ impl Gate {
                 *b = b.min(seg_seg(s, e));
             }
         }
-        for d in best {
+        for d in best.map(f64::sqrt) {
             if d < self.margin {
                 amt += self.margin - d;
             }
