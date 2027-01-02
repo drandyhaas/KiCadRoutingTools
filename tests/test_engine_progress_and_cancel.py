@@ -2,12 +2,12 @@
 """What a front-end hears of an engine's run, and how soon the run it cancels ends (progress_stages.a_run), on small boards.
 
 The pour, the pair step, the route step on the board they leave (the plan of all nets, the routes, the cleanup, what the
-pour reaches by KiCad's own fill where KiCad is there) and the fan-out of a ball array. Of each:
+pour reaches) and the fan-out of a ball array. Of each:
 
 1. every report is one of ONE fraction that never falls, and says something;
 2. no stretch of the run is long without one;
 3. the copper is that of a run that nobody listens to;
-4. cancelled at a tenth, a half and three quarters of its time (one of a second or two: at its first report) it ends
+4. cancelled at a tenth, a half and three quarters of its bar (one of a second or two: at its first report) it ends
    soon, whatever pass is at work: by RoutingCancelled, or -- the fan-out's own passes -- by going home early;
 5. and the next run in the same process lays the same copper as before.
 
@@ -127,23 +127,24 @@ def main():
         check(f'the longest stretch without one: {gap:.1f} s', gap <= max(5.0, 0.3 * whole), (gap, said[i - 1][3] if i else ''))
         check(f'the copper is that of a run nobody listens to: {len(laid[0][0])} tracks, {len(laid[0][1])} vias, {laid[1]} pour(s)',
               laid == alone and (any(laid[0]) or laid[1]))
-        # (a run of a second or two is cancelled at its first report: its later ones may be over before. And a run that is
-        # quicker than the first one may be over before its Cancel comes: that says nothing, it is asked again, sooner)
+        # (by what it reports, not by the clock: a run that is quicker than the first was over before the time of its Cancel came.
+        # One of a second or two at its first report: its later ones may be over before)
         for part in (0.1, 0.5, 0.75) if whole > 3 else (0.0,):
-            for _again in range(4):
-                due = time.monotonic() + part * whole
-                ended = 'to the end'
-                with contextlib.redirect_stdout(io.StringIO()):
-                    try:
-                        engine(progress_callback=lambda *_a: None, cancel_check=lambda: time.monotonic() >= due)       # noqa: B023
-                    except RoutingCancelled:
-                        ended = 'cancelled'
-                late = time.monotonic() - due
-                if ended == 'cancelled' or late > 0:
-                    break
-                part *= 0.7
-            check(f'cancelled at {part * whole:.1f} s: it ended {late:.1f} s later', late <= max(4.0, 0.25 * whole)
-                  and (ended == 'cancelled' or name == 'the ball array' and part * whole + late < 0.95 * whole), ended)
+            due = []
+
+            def hears(c, t, _label=''):
+                if not due and c >= part * t:                                                                          # noqa: B023
+                    due.append(time.monotonic())                                                                       # noqa: B023
+            t0, ended = time.monotonic(), 'to the end'
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    engine(progress_callback=hears, cancel_check=lambda: bool(due))                                    # noqa: B023
+                except RoutingCancelled:
+                    ended = 'cancelled'
+            t1 = time.monotonic()
+            late = t1 - due[0] if due else float('inf')
+            check(f'cancelled where its bar had come to {part:g}: it ended {late:.1f} s later', late <= max(4.0, 0.25 * whole)
+                  and (ended == 'cancelled' or name == 'the ball array' and t1 - t0 < 0.95 * whole), ended)
         with contextlib.redirect_stdout(io.StringIO()):
             again = engine()
         check('the next run lays the same copper', again == alone)
