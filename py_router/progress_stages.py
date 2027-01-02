@@ -18,7 +18,9 @@ lands inside the stage's share.
 Cheap: with no callback a report is one test. With one, the callback is called at once when the stage changes and at
 most every ``interval`` seconds while it stays the same, so a loop may report every turn.
 """
+import contextlib
 import functools
+import gc
 import re
 import subprocess
 import threading
@@ -222,16 +224,42 @@ def loops(callback, cancel=None):
 _NOW = threading.local()                    # (`run`: the _Loops of the engine at work on this thread)
 
 
+#: how many objects Python makes, more than it frees, before it looks for cycles among them while a run lasts, how many such looks before it looks among the older ones
+#: too, and how many of those before it looks among all
+SELDOM = 50_000, 20, 100
+_SELDOM = [threading.Lock(), 0, None]       # (the lock of the two; how many runs last now; how often it looked before)
+
+
+@contextlib.contextmanager
+def _cycles_seldom():
+    """PYTHON LOOKS FOR CYCLES OF OBJECTS SELDOM WHILE THE BLOCK RUNS (SELDOM). By itself it reads through what was made last after every 2,000 objects, though most
+    of it is about to go without that, and through all there is every so often: a board's tracks, pads and tables, none of which are garbage. That was 1 to 5 % of a
+    route step, and the memory it held at the most was no less for it. Blocks in one another, or beside, share it; after the last it is as it was."""
+    with _SELDOM[0]:
+        _SELDOM[1] += 1
+        if _SELDOM[1] == 1:
+            _SELDOM[2] = gc.get_threshold()
+            if _SELDOM[2][0]:               # (0: whoever started this has it look for none)
+                gc.set_threshold(*map(max, _SELDOM[2], SELDOM))
+    try:
+        yield
+    finally:
+        with _SELDOM[0]:
+            _SELDOM[1] -= 1
+            if not _SELDOM[1]:
+                gc.set_threshold(*_SELDOM[2])
+
+
 def a_run(engine):
     """AN ENGINE'S ENTRY (a decorator): its ``progress_callback`` hears the run as one rising fraction, whatever loops
     it is made of (loops), and each report is a place where the run its caller cancelled (``cancel_check``) ends --
     RoutingCancelled, out of the engine to the caller, who throws the run away. The engine says which part of the run
     its loops fill (upto), and a loop deep inside, which is handed no callback, says it goes on (tick). With neither
     callback nor cancel_check given -- a command line's run -- it is the engine alone. While it lasts what it frees goes back to
-    the system (freed_memory.low)."""
+    the system (freed_memory.low), and Python looks for cycles seldom (_cycles_seldom)."""
     @functools.wraps(engine)
     def run(*args, progress_callback=None, cancel_check=None, **kw):
-        with rules_said.a_run(), low():     # (one report on the board's rules for the run and every engine it calls)
+        with rules_said.a_run(), low(), _cycles_seldom():   # (one report on the board's rules for the run and every engine it calls)
             if progress_callback is None and cancel_check is None:
                 return engine(*args, **kw)
             outer = getattr(_NOW, 'run', None)

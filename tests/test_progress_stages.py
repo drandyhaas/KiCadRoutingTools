@@ -32,6 +32,7 @@ mechanism, progress_callback(current, total, label) -- and gui_utils.progress_vi
 13. A CANCELLED RUN ends at its next report, or tick: RoutingCancelled, which no `except Exception` on the way holds.
 14. A PROGRAM THE RUN WAITS FOR (run_child) is ended with a cancelled run, not waited for.
 """
+import gc
 import os
 import sys
 
@@ -353,6 +354,28 @@ def main():
         PS.subprocess.Popen = was_popen
     check("a cancelled run ends it instead of waiting", ended == 'cancelled' and real_clock() - t0 < 20
           and len(started) == 1 and started[0].poll() is not None, (ended, round(real_clock() - t0, 1)))
+
+    print("15. Python looks for cycles of objects seldom while a run lasts")
+    was, seen = gc.get_threshold(), []
+
+    @a_run
+    def inner():
+        seen.append(gc.get_threshold())
+
+    @a_run
+    def outer(fail=False):
+        inner()
+        seen.append(gc.get_threshold())
+        if fail:
+            raise ValueError
+    outer()
+    after = gc.get_threshold()
+    try:
+        outer(True)
+    except ValueError:
+        pass
+    check("in a run and in one within it, and as often as before after the last of them, one that failed too", set(seen) == {PS.SELDOM} and was == after == gc.get_threshold() != PS.SELDOM,
+          (was, seen, after, gc.get_threshold()))
 
     print()
     if FAILS:
