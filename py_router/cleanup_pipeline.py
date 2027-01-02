@@ -325,6 +325,8 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
     counts it, while removing it elsewhere just reshapes copper the later
     steps route round.
     """
+    from net_rescue import release_rescue_maps
+    release_rescue_maps(pcb_data)
     out = CleanupOutcome()
     counts = out.counts
     strip = out.input_strip_segments

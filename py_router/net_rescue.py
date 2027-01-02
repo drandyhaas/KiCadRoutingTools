@@ -761,6 +761,13 @@ def _delta_rescue_map(pcb, cfg, net_id, net_clearances, key):
 _LIFT_KEYS = ('_net_tie_lift', '_graphic_own_pad_lift', '_graphic_own_pad_via_lift')
 
 
+def release_rescue_maps(pcb):
+    """The maps kept for the rescues of PCB go (_pristine_rescue_map, _delta_rescue_map), eight of the whole board at the most: what comes after them
+    changes its copper everywhere. On a large board they were a third of what the step held while its tracks were straightened. One that is wanted
+    after all is built anew."""
+    pcb._rescue_map_cache = pcb._rescue_base_cache = None
+
+
 def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
                          scope_key):
     """Per-board LRU of PRISTINE rescue obstacle maps (2026-08-14 profiling:
