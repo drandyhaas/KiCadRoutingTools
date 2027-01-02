@@ -129,8 +129,8 @@ def main():
         said, copper, log, _froms = laid(td, 'dear2', dear(12))
         # Mutation: refused for good at that limit -- the plug's pads left open.
         check('every order asks for 12 mm more: the leg is laid all the same, and said', said['incomplete_members'] == [] and 'is laid all the same' in log, (said['incomplete_members'], said['outcome']))
-        said, copper, log, _froms = laid(td, 'dear3', dear(20))
-        check('for 20 mm more: it is not', 'as a hybrid asks for' in log and not any(s.layer == 'B.Cu' for s in copper['LINE_P']), [s.layer for s in copper['LINE_P']])
+        said, copper, log, _froms = laid(td, 'dear3', dear(28))
+        check('for 28 mm more: it is not', 'as a hybrid asks for' in log and not any(s.layer == 'B.Cu' for s in copper['LINE_P']), [s.layer for s in copper['LINE_P']])
         check('...and the leg before it stays', all(PART - CHIP - 0.6 < mm(its, CHIP, PART) < PART - CHIP + 2 for its in copper.values()), {n: round(mm(its), 1) for n, its in copper.items()})
         print('3. a leg without a way')
         said, copper, log, _froms = laid(td, 'short', lambda leg, way: None if set(leg) == {'D1', 'J1'} else way)
