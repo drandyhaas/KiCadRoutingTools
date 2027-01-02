@@ -406,7 +406,7 @@ def build(pcb, board, doc, base, args, intent=None, blocks=None, fixed=(),
                   keep_away=ka_rules)
     if model.ka:
         notes.append(f"keep_away priced: {len(model.ka)} rule(s) over "
-                     f"{len(model._ka_parts)} part(s), {KEEP_AWAY_WEIGHT:g} per mm short "
+                     f"{len(model.ka_parts)} part(s), {KEEP_AWAY_WEIGHT:g} per mm short "
                      f"of each gap")
     model.claim_arity = model_arity
     # the fold, as data: the same in every seed, reported once per run (#1467)
@@ -416,7 +416,7 @@ def build(pcb, board, doc, base, args, intent=None, blocks=None, fixed=(),
     # the unlocked parts the intent declares on an edge, seated there; an
     # edge that cannot hold all its declared parts together seats the most
     # that fit and records itself (`edge_oversubscribed`)
-    model.edge_seats, model.edge_unseated, model.edge_oversubscribed = {}, {}, []
+    model.edge_unseated, model.edge_oversubscribed = {}, []
     if intent is not None:
         from placement import edge_seat
         stood = ({r: (p.x, p.y, p.rot) for r, p in state.parts.items()}
@@ -437,7 +437,7 @@ def build(pcb, board, doc, base, args, intent=None, blocks=None, fixed=(),
                 if k in ('decap_distance', 'decap_pin_distance')}
         if spec:
             model.set_limits(TetherGateView(pcb, board, state.parts, spec), args.decap_limit_weight)
-            notes.append(f"decap limits priced: {len(model._lterms)} term(s) ("
+            notes.append(f"decap limits priced: {len(model.limit_terms)} term(s) ("
                          + ', '.join(f"{k} {v['limit']:g} mm" for k, v in sorted(spec.items())) + ")")
     return state, model, movable, notes
 
@@ -1633,7 +1633,6 @@ def main(argv=None):
         for r, pose in kp[1].items():
             st.parts[r].ensure_rotation(pose[2])
             st.apply_move(r, *pose)
-        mdl.reprice_all()
         close = [r for r in kp[0] if r not in too_big and tight_ok(r, st, mdl)]
         return ([r for r in kp[0] if r not in close],) + tuple(kp[1:])
 
@@ -1755,13 +1754,8 @@ def main(argv=None):
         for r, pose in kp[1].items():
             st.parts[r].ensure_rotation(pose[2])
             st.apply_move(r, *pose)
-        mdl.reprice_all()
-        # total() FIRST: it resyncs the breakdowns the limit counts read,
-        # which otherwise still hold the last restart's poses, not this
-        # run's (#1485)
-        cost = mdl.total()['cost']
         return (len(set(kp[0]) - too_big), len(decap_repair.residual(mdl)),
-                mdl.claims_broken(), cost)
+                mdl.claims_broken(), mdl.total()['cost'])
     if movable:
         kept = settle(state, model, kept)
     if flip_ok and movable and not a.legalise_only:
@@ -1803,7 +1797,6 @@ def main(argv=None):
     for r, pose in poses.items():
         state.parts[r].ensure_rotation(pose[2])
         state.apply_move(r, *pose)
-    model.reprice_all()
     final = model.total()
     # the intent's decap limits are a soft term, so the anneal can stop a
     # fraction of a mm past one; --repair-decaps then moves each cap to the
@@ -1939,8 +1932,9 @@ def main(argv=None):
     # their member pairs, 0 at any pose where they touch: a flat
     # weight x APART_MM that steered nothing (#1330)
     from placement.simple import APART_MM
+    gaps = model.hint_gaps()
     saturated = [h['key'] for h in model.hints
-                 if h['kind'] == 'apart' and model._hint_full(h)[0] <= 0.0]
+                 if h['kind'] == 'apart' and gaps[h['key']] <= 0.0]
     for key in saturated:
         print(f"  WARNING: {key}: the two groups touch, so the hint sits at its "
               f"saturated value (weight x {APART_MM:g} mm wherever they still "
@@ -1951,7 +1945,7 @@ def main(argv=None):
     links = []
     for h in model.hints:
         if h['kind'] == 'within':
-            gap = model._hint_full(h)[0]
+            gap = gaps[h['key']]
             past = gap > h['max_mm'] + 1e-9
             # `severity`: what check_floorplan grades the row past its limit,
             # and so whether the judge reads it (#1632)

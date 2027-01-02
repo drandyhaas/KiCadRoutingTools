@@ -83,13 +83,11 @@ def needs(model, illegal: Iterable[str]) -> Dict[str, str]:
     """`{ref: why}`: the parts the committed placement left without room --
     no legal pose, past a decap limit, past a claim's limit."""
     from placement import decap_repair
-    from placement.legality import EPS
     out = {r: 'no legal pose' for r in illegal}
     for r in decap_repair.residual(model):
         out.setdefault(r['cap'], 'past its decap limit')
-    for c in model.claims:
-        if model._clo.get(id(c), 0.0) > EPS:
-            out.setdefault(c[0], 'past its claim limit')
+    for c in model.broken_claims():
+        out.setdefault(c['ref'], 'past its claim limit')
     return out
 
 
@@ -125,7 +123,7 @@ def _nearest_room(model, ref: str, cand: List[str]) -> List[str]:
     from placement.simple import target
     st = model.state
     me = st.parts[ref]
-    tx, ty = target(model, ref, set(st.parts))
+    tx, ty = target(model, ref)
 
     def area(q):
         return (q[2] - q[0]) * (q[3] - q[1])

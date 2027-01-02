@@ -5,8 +5,8 @@ was read by the placer as its bounding box, so nothing could stand in its
 notch although check_assembly (polygon exact) grades a part there clean.
 Now `parser.extract_courtyard_boxes` gives such a courtyard as disjoint
 boxes, `quench._ShapedPart.rect` answers them as a `legality.FarSide` (its
-own value the bounding box), and the anneal's overlap
-(`Annealer._shape_correction`), the halo, the seat gate and the violation
+own value the bounding box), and the anneal's overlap and halo
+(`grid_router.Placement`), the seat gate and the violation
 measure read the boxes. A rectangle, and a single shape that is not
 axis-aligned, are the box they always were.
 
@@ -234,22 +234,30 @@ def test_gates(td):
        pose_ok(u, 'R1', 10.0, 3.0, 90.0, set()))
 
 
-def _annealer(state):
-    """An Annealer over every part, on a stand-in for `simple.Model` that
-    carries what `Annealer.overlap` reads: the parts' committed rects and
-    their index."""
-    import types
-    import numpy as np
-    from placement import simple
-    from placement.simple_anneal import Annealer
-    names = sorted(state.parts)
-    ix = simple.SpatialIndex()
-    for n in names:
-        ix.insert(n, state.parts[n].rect())
-    model = types.SimpleNamespace(
-        state=state, groups=[], _ixp=ix, _pid=names.index,
-        _CR=np.asarray([state.parts[n].rect() for n in names], dtype=float))
-    return Annealer(model, names, seed=0)
+def _model(state, **weights):
+    """`simple.Model` over `state` with every weight 0 but those given."""
+    from placement.simple import Model
+    zero = dict.fromkeys(('crossing_weight', 'claim_weight', 'decap_weight', 'group_weight'), 0.0)
+    return Model(state, state.pcb_data, rails=set(), claims=[], decaps=[], supply={}, decap_pins={},
+                 groups=[], **{**zero, **weights})
+
+
+def _shaped(state):
+    return sorted(r for r, p in state.parts.items() if getattr(p.rect(), 'boxes', None))
+
+
+def _overlap(pl, refs=None):
+    """The anneal's overlap of every pair with a part of `refs`, where the
+    state's parts stand."""
+    return pl.sync().core.overlap(None if refs is None else pl.ids(refs))
+
+
+def _off_board(st, ref):
+    """What the anneal charges `ref` for its overhang past the usable board:
+    past each side, times its size along it."""
+    c, i = st.parts[ref].rect(), st.usable
+    return ((c[3] - c[1]) * (max(0.0, i[0] - c[0]) + max(0.0, c[2] - i[2]))
+            + (c[2] - c[0]) * (max(0.0, i[1] - c[1]) + max(0.0, c[3] - i[3])))
 
 
 def test_anneal_overlap(td):
@@ -257,23 +265,19 @@ def test_anneal_overlap(td):
     against U1: 0 in the notch; 1 mm into the left arm the grown R1
     (7.395..10.605 x 2.145..3.855) and the grown arm (..8.125) share
     0.73 x 1.71 = 1.2483 mm2, where the bounding box swallows all of R1's
-    3.21 x 1.71 = 5.4891. The incremental sum (Rust, then the correction)
-    and the full-board sum agree."""
+    3.21 x 1.71 = 5.4891. R1's own sum and the full-board sum agree."""
     from placement.simple_anneal import _place
     for shaped, notch, into in ((True, 0.0, 1.2483), (False, 3.21 * 1.71, 5.4891)):
         st = _state(_u_board(os.path.join(td, f'a{int(shaped)}.kicad_pcb'), shaped,
                              r1=(10, 3)))
-        an = _annealer(st)
+        pl = _model(st).placement(list(st.parts))
         tag = 'U' if shaped else 'rectangle'
-        ok(f'{tag}: U1 is {"" if shaped else "not "}priced box by box',
-           an.shaped == (frozenset({'U1'}) if shaped else frozenset()), an.shaped)
-        got = an.overlap(['R1'])
+        ok(f'{tag}: U1 is {"" if shaped else "not "}several boxes',
+           _shaped(st) == (['U1'] if shaped else []), _shaped(st))
+        got = _overlap(pl, ['R1'])
         ok(f'{tag}: R1 in the notch overlaps {notch:.4f} mm2', abs(got - notch) < 1e-9, got)
-        hits = [b for b, _B in an._hits('R1', an._grown('R1'), {})]
-        ok(f'{tag}: the repair\'s shove {"finds nothing to push" if shaped else "pushes U1"}',
-           hits == ([] if shaped else ['U1']), hits)
         _place(st, 'R1', 9.0, 3.0, 0.0)
-        inc, full = an.overlap(['R1']), an.overlap()
+        inc, full = _overlap(pl, ['R1']), _overlap(pl)
         ok(f'{tag}: 1 mm into the arm, {into} mm2', abs(inc - into) < 1e-9, inc)
         ok(f'{tag}: ... the full-board sum the same', abs(full - inc) < 1e-9, (full, inc))
         if shaped:
@@ -281,11 +285,11 @@ def test_anneal_overlap(td):
             # grown box takes 1.73 x 1.71 of R1's grown 3.21 x 1.71, and the
             # seam band is counted once -- 5.4891, not the boxes' 5.9166
             _place(st, 'R1', 8.0, 10.0, 0.0)
-            got = an.overlap(['R1'])
+            got = _overlap(pl, ['R1'])
             ok('U: across a seam, R1\'s whole grown box once (5.4891 mm2)',
                abs(got - 5.4891) < 1e-9, got)
     st = _state(_u_board(os.path.join(td, 'a2.kicad_pcb'), True, r1=(10, 3)))
-    an = _annealer(st)
+    pl = _model(st).placement(list(st.parts))
     for rot, x, y in ((90.0, 10.0, 7.0), (180.0, 10.0, 7.0), (270.0, 10.0, 7.0)):
         # U1 turned about its origin; R1 placed in the notch where it now opens
         _place(st, 'U1', x, y, rot)
@@ -294,31 +298,31 @@ def test_anneal_overlap(td):
         st.parts['R1'].ensure_rotation(r1[2])
         _place(st, 'R1', *r1)
         boxes = sorted(st.parts['U1'].rect().boxes)
-        inc = an.overlap(['R1', 'U1']) - an._outside('U1')
+        off = _off_board(st, 'U1')
+        inc = _overlap(pl, ['R1', 'U1']) - off
         ok(f'U turned {rot:g}: R1 in the turned notch overlaps nothing',
-           abs(inc) < 1e-9 and abs(an.overlap() - an._outside('U1')) < 1e-9,
-           (inc, boxes))
+           abs(inc) < 1e-9 and abs(_overlap(pl) - off) < 1e-9, (inc, boxes))
 
 
 def test_halo(td):
-    """`Model._halo_raw` with R1 given a 0.5 mm front on every side (U1 has
-    none), worked by hand. In the notch at (10, 3) each box of U1 leaves R1
+    """The halo with R1 given a 0.5 mm front on every side (U1 has none),
+    worked by hand. In the notch at (10, 3) each box of U1 leaves R1
     clear on the axis that separates them best (0.52 mm to each arm against
     the 0.5 mm front): 0. The bounding box contains R1, so its y axis is
     short 0.5 + 3.23 mm: 3.73**2 = 13.9129. 0.2 mm from the left arm
     (x = 9.68) the arm's x axis is short 0.5 - 0.2: 0.3**2 = 0.09."""
-    import types
-    from placement import simple
     front = (0.5, -10.0, 10.0)
     for shaped, cases in ((True, ((10.0, 0.0), (9.68, 0.09))),
                           (False, ((10.0, 3.73 ** 2),))):
         st = _state(_u_board(os.path.join(td, f'h{int(shaped)}.kicad_pcb'), shaped))
-        m = types.SimpleNamespace(state=st, halo_weight=1.0)
+        m = _model(st, halo_weight=1.0)
         m.fronts = lambda r: (front,) * 4 if r == 'R1' else (None,) * 4
-        m._halo_rects = lambda *a: simple.Model._halo_rects(m, *a)
+        m._fine, m._reach = {'R1'}, {'R1': 0.5, 'U1': 0.0}
+        m._pin_sides = lambda ic, num: frozenset()
+        m.wired = lambda a, b: False        # two parts not meant to touch
         for x, want in cases:
             st.parts['R1'].x, st.parts['R1'].y = x, 3.0
-            got = simple.Model._halo_raw(m, 'R1', 'U1')
+            got = m.total()['halo']
             ok(f'{"U" if shaped else "rectangle"}: halo with R1 at x {x:g} is {want:g}',
                abs(got - want) < 1e-9, got)
 
@@ -423,8 +427,7 @@ def test_existing_board_unchanged(td):
     st = _state(path)
     kinds = {type(p).__name__ for p in st.parts.values()}
     ok('every part is a plain _Part', kinds == {quench._Part.__name__}, kinds)
-    an = _annealer(st)
-    ok('the anneal prices no part box by box', an.shaped == frozenset(), an.shaped)
+    ok('the anneal prices no part box by box', _shaped(st) == [], _shaped(st))
 
 
 def main():

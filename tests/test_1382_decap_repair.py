@@ -83,14 +83,12 @@ def _put(state, model, ref, x, y):
     pose = nearest_legal(state, ref, x, y, 0.0, frozenset())
     state.parts[ref].ensure_rotation(pose[2])
     state.apply_move(ref, *pose)
-    model.reprice_all()
-    model.total()
     return pose
 
 
 def test_residual_and_repair(td):
     state, model, movable = _model(td)
-    ok('the limit is priced as a term', len(model._lterms) == 3, len(model._lterms))
+    ok('the limit is priced as a term', len(model.limit_terms) == 3, len(model.limit_terms))
     ok('no residual where the caps are at their pins', decap_repair.residual(model) == [])
     _put(state, model, 'C2', 121.0, 63.0)       # the cap 8 mm off IC2's supply pin
     rows = decap_repair.residual(model)
@@ -129,7 +127,7 @@ def test_unreachable_is_named(td):
     # a pose that is legal but outside the limit: its distance is the 'reach'
     # (the rim of the disc the pin's lower bound allows: a pose there is
     # measured, and its gap is past the limit)
-    (cx, cy), reach = decap_repair._target(model, 0, 'C2')
+    (cx, cy), reach = decap_repair._target(model, 0, 'C2', model.limits())
     got = decap_repair.repair(
         model, movable,
         lambda r, x, y, rot: (cx + reach - 0.25 < x < cx + reach and abs(y - cy) < 0.3))

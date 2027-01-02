@@ -39,24 +39,20 @@ LOOKS = 12000
 TURN_PADS = 3
 
 
-def _rows_of(model, ls) -> List[Dict]:
-    if not ls:
-        return []
-    T = model._lim._tether_terms
+def _rows_of(model, ls, limits) -> List[Dict]:
     fps = model.pcb.footprints
     out = []
     for i in ls:
-        t = T[i]
-        v, thr = model._lval[i], model._lthr[i]
-        pairs = {m: d for m, d in model._lpair[i].items() if d is not None}
+        t, (v, pairs) = model.limit_terms[i], limits[i]
+        thr = t['most']
         near = min(pairs, key=pairs.get) if pairs else None
-        if t.kind == 'pin':
-            ic = t.data['ic']
-            pad = fps[ic].pads[t.data['pad_index']]
+        if t['kind'] == 'pin':
+            ic = t['anchor']
+            pad = fps[ic].pads[t['pad']]
             row = {'kind': 'pin', 'ic': ic, 'pin': str(pad.pad_number),
                    'rail': pad.net_name, 'cap': near}
         else:
-            cap = t.data['cap']
+            cap = t['anchor']
             from .grouping import is_ground
             rails = sorted({q.net_name for q in fps[cap].pads
                             if q.net_id and not is_ground(q.net_name)})
@@ -67,12 +63,9 @@ def _rows_of(model, ls) -> List[Dict]:
     return out
 
 
-def broken_terms(model) -> List[int]:
-    """The limit terms the live poses put past their limit (re-measured)."""
-    if getattr(model, '_lim', None) is None:
-        return []
-    model._limits_all()
-    return [i for i in model._lterms if model._lval[i] > model._lthr[i] + EPS]
+def _broken(model, limits) -> List[int]:
+    """The limit terms `limits` (`Model.limits`) has past their limit."""
+    return [i for i, (t, (v, _p)) in enumerate(zip(model.limit_terms, limits)) if v > t['most'] + EPS]
 
 
 def residual(model) -> List[Dict]:
@@ -80,7 +73,8 @@ def residual(model) -> List[Dict]:
     'over', 'term'}]` for every limit term still past its limit, worst first.
     A pin row's `cap` is the nearest cap that can serve the pin; a cap row's
     `ic` is the nearest chip on its rail."""
-    rows = _rows_of(model, broken_terms(model))
+    limits = model.limits()
+    rows = _rows_of(model, _broken(model, limits), limits)
     return sorted(rows, key=lambda r: (-r['over'], r['term']))
 
 
@@ -107,39 +101,47 @@ def stuck_text(r: Dict) -> str:
     return f"; no legal pose of the cap got closer than {r['reach']:.2f} mm"
 
 
-def _target(model, i, ref) -> Tuple[Tuple[float, float], float]:
+def _pad_reach(model, ref, net) -> float:
+    """How far a pad of `ref` on `net` reaches from its origin, at any turn;
+    SLACK when it has none there."""
+    from .legality import pad_copper_box
+    f = model.pcb.footprints[ref]
+    return max((math.hypot(cx - f.x, cy - f.y) + math.hypot(hx, hy)
+                for q in f.pads if q.net_id == net
+                for cx, cy, hx, hy in [pad_copper_box(q)]), default=SLACK)
+
+
+def _target(model, i, ref, limits) -> Tuple[Tuple[float, float], float]:
     """`((x, y), reach)`: the point term `i`'s limit is measured from, and how
     far `ref`'s centre can lie from it and still come inside the limit. A pin
-    term's reach is exact where the model keeps it (the pair's lower bound:
-    centre distance less the pin's half diagonal and the cap's pad reach), so a
-    pose outside it is never measured."""
-    t = model._lim._tether_terms[i]
-    thr = model._lthr[i]
-    if t.kind == 'pin':
-        net, pr = model._lim_pin_rect(i)
+    term's reach is exact (centre distance less the pin's half diagonal and the
+    cap's pad reach is below the gap), so a pose outside it is never measured."""
+    t = model.limit_terms[i]
+    thr = t['most']
+    if t['kind'] == 'pin':
+        pr = model.pin_rect(t['anchor'], t['pad'])
         hd = math.hypot(pr[2] - pr[0], pr[3] - pr[1]) / 2.0
-        r = model._lrad.get((ref, net))
         return (((pr[0] + pr[2]) / 2.0, (pr[1] + pr[3]) / 2.0),
-                thr + hd + (SLACK if r is None else r) + 1e-3)
-    pairs = {m: d for m, d in model._lpair[i].items() if d is not None}
-    chip = min(pairs, key=pairs.get) if pairs else next(iter(model._lmem[i]))
+                thr + hd + _pad_reach(model, ref, t['net']) + 1e-3)
+    pairs = limits[i][1]
+    chip = min(pairs, key=pairs.get) if pairs else t['members'][0]
     x0, y0, x1, y1 = model.state.parts[chip].rect()
     return (((x0 + x1) / 2.0, (y0 + y1) / 2.0),
             thr + SLACK + math.hypot(x1 - x0, y1 - y0) / 2.0)
 
 
-def _movers(model, i, movable) -> List[str]:
+def _movers(model, i, movable, limits) -> List[str]:
     """The parts whose move can clear term `i`, nearest to the term first."""
-    t = model._lim._tether_terms[i]
-    if t.kind == 'decap':
-        return [t.data['cap']] if t.data['cap'] in movable else []
-    pairs = model._lpair[i]
-    mem = sorted(model._lmem[i], key=lambda m: (pairs.get(m) is None, pairs.get(m) or 0.0, m))
+    t = model.limit_terms[i]
+    if t['kind'] == 'decap':
+        return [t['anchor']] if t['anchor'] in movable else []
+    pairs = limits[i][1]
+    mem = sorted(t['members'], key=lambda m: (pairs.get(m) is None, pairs.get(m) or 0.0, m))
     return [m for m in mem if m in movable]
 
 
-def _over(model) -> Dict[int, float]:
-    return {i: max(0.0, model._lval[i] - model._lthr[i]) for i in model._lterms}
+def _over(model, limits) -> List[float]:
+    return [max(0.0, v - t['most']) for t, (v, _p) in zip(model.limit_terms, limits)]
 
 
 def _try_mover(model, i, ref, legal_at) -> Dict:
@@ -150,9 +152,10 @@ def _try_mover(model, i, ref, legal_at) -> Dict:
     st = model.state
     p = st.parts[ref]
     was = (p.x, p.y, p.rot)
-    (tx, ty), reach = _target(model, i, ref)
-    thr = model._lthr[i]
-    base = _over(model)
+    limits = model.limits()
+    (tx, ty), reach = _target(model, i, ref, limits)
+    thr = model.limit_terms[i]['most']
+    base = _over(model, limits)
     turns = [was[2]]
     if len(model.pcb.footprints[ref].pads) <= TURN_PADS:
         turns += [(was[2] + d) % 360.0 for d in (180.0, 90.0, 270.0)]
@@ -172,11 +175,11 @@ def _try_mover(model, i, ref, legal_at) -> Dict:
             continue
         st.parts[ref].ensure_rotation(rot)
         st.apply_move(ref, x, y, rot)
-        model._limits_all()
-        v = model._lval[i]
+        limits = model.limits()
+        v = limits[i][0]
         best = v if best is None else min(best, v)
-        now = _over(model)
-        worse = [j for j in now if j != i and now[j] > base[j] + 1e-9]
+        now = _over(model, limits)
+        worse = [j for j in range(len(now)) if j != i and now[j] > base[j] + 1e-9]
         if v <= thr + EPS and not worse:
             return {'moved': (was, (round(x, 4), round(y, 4), rot)), 'best': best,
                     'blocks': None}
@@ -187,7 +190,6 @@ def _try_mover(model, i, ref, legal_at) -> Dict:
         tried += 1
         if tried >= TRIES:
             break
-    model._limits_all()
     return {'moved': None, 'best': best, 'blocks': blocks}
 
 
@@ -201,21 +203,23 @@ def repair(model, movable, legal_at: Callable[[str, float, float, float], bool],
     the nearest distance any legal pose got (None: none was legal) and
     'would_break': the other limit term a pose inside the limit would have put
     past its own (None: no such pose)]}.
-
-    The model is repriced when it ends, so its totals read the mended poses."""
+"""
     t0 = time.time()
     movable = set(movable) - set(seats)
-    before = broken_terms(model)
+    before = _broken(model, model.limits())
     moved, last_best, last_block = [], {}, {}
     for _ in range(rounds):
-        bt = broken_terms(model)
+        limits = model.limits()
+        bt = _broken(model, limits)
         if not bt:
             break
         progress = False
-        for i in sorted(bt, key=lambda j: -(model._lval[j] - model._lthr[j])):
-            if model._lval[i] <= model._lthr[i] + EPS:
+        over = _over(model, limits)
+        for i in sorted(bt, key=lambda j: -over[j]):
+            limits = model.limits()
+            if i not in _broken(model, limits):
                 continue            # an earlier move cleared it too
-            for ref in _movers(model, i, movable)[:3]:
+            for ref in _movers(model, i, movable, limits)[:3]:
                 got = _try_mover(model, i, ref, legal_at)
                 if got['best'] is not None:
                     last_best[i] = min(last_best.get(i, got['best']), got['best'])
@@ -225,22 +229,21 @@ def repair(model, movable, legal_at: Callable[[str, float, float, float], bool],
                     a, b = got['moved']
                     moved.append({'ref': ref, 'from': [round(v, 4) for v in a],
                                   'to': list(b), 'mm': round(math.hypot(b[0] - a[0], b[1] - a[1]), 3),
-                                  'rail': _rows_of(model, [i])[0]['rail']})
+                                  'rail': _rows_of(model, [i], limits)[0]['rail']})
                     progress = True
                     break
         if not progress:
             break
-    after = broken_terms(model)
+    limits = model.limits()
+    after = _broken(model, limits)
     stuck = []
-    for r in _rows_of(model, after):
+    for r in _rows_of(model, after, limits):
         r['reach'] = None if r['term'] not in last_best else round(last_best[r['term']], 3)
         j = last_block.get(r['term'])
         r['would_break'] = None
         if j is not None:
-            o = _rows_of(model, [j])[0]
+            o = _rows_of(model, [j], limits)[0]
             r['would_break'] = {k: o[k] for k in ('kind', 'ic', 'pin', 'rail', 'cap')}
         stuck.append(r)
-    model.reprice_all()
-    model.total()
     return {'moved': moved, 'before': len(before), 'after': len(after), 'stuck': stuck,
             'seconds': round(time.time() - t0, 2)}

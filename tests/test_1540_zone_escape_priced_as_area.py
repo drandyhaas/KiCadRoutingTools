@@ -7,7 +7,7 @@ get back in, so the anneal left zone members outside their zones and every
 seed ended illegal. Keep-out and exclusive-zone terms are already mm2 and
 keep their price.
 
-Rows (the anneal's intent term, read on a stub state):
+Rows (what the overlap charges a part by itself, on a placement made by hand):
   - a member 2 mm past its zone's tolerance costs 2 x (w + h);
   - a keep-out intrusion of 3 mm2 still costs 3, beside it;
   - a member inside its zone (at or under the tolerance) costs nothing;
@@ -16,70 +16,33 @@ Rows (the anneal's intent term, read on a stub state):
     python3 tests/test_1540_zone_escape_priced_as_area.py
 """
 
-import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'py_placer'))
-sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+from placement_rig import part, placement
 
-from placement.quench import _IntentTerm  # noqa: E402
-from placement.simple_anneal import Annealer  # noqa: E402
-
-W, H = 6.0, 2.0     # the member's courtyard
-
-
-class _Part:
-    x, y, rot = 10.0, 5.0, 0.0
-
-    def rect(self):
-        return (self.x - W / 2, self.y - H / 2, self.x + W / 2, self.y + H / 2)
-
-    def grade_rects(self, x, y, rot):
-        return (self.rect(), ())
-
-
-class _State:
-    def __init__(self, terms, vals):
-        self.parts = {'R1': _Part(), 'R2': _Part()}
-        self._spec = {'R1': terms}
-        self._vals = {'R1': vals}
-
-    def intent_spec_for(self, ref):
-        return self._spec.get(ref, ())
-
-    def intent_terms(self, ref, rects):
-        return self._vals[ref]
-
-
-class _A:
-    """Only what `Annealer._intent` reads."""
-    def __init__(self, st):
-        self.st = st
-
-
-def _term(rule, threshold):
-    return _IntentTerm(rule=rule, name=rule, rect=(0, 0, 1, 1), threshold=threshold,
-                       anchor=False, entry=None)
+W, H = 6.0, 2.0     # the member's courtyard, at (10, 5): x 7 to 13, y 4 to 6
+BOX = (-W / 2, -H / 2, W / 2, H / 2)
+OWN_ZONE, KEEPOUT = 3, 0
 
 
 def main():
     fails = []
 
-    def ok(label, got, want):
+    def ok(label, intent, want):
+        pl = placement([part(BOX, intent=intent)], [(10.0, 5.0, 0.0)])
+        got = pl.overlap([0])
         good = abs(got - want) < 1e-9
         print(f"  [{'ok' if good else 'FAIL'}] {label}: {got:g}"
               f"{'' if good else f' (want {want:g})'}")
         if not good:
             fails.append(label)
 
-    zone, ko = _term('zone_containment', 0.5), _term('keepout', 0.0)
-    a = _A(_State((zone, ko), (2.5, 3.0)))
-    ok('2 mm past the zone costs 2 x (w + h), a 3 mm2 keep-out costs 3',
-       Annealer._intent(a, 'R1'), 2.0 * (W + H) + 3.0)
-    a = _A(_State((zone,), (0.5,)))
-    ok('a member at its tolerance costs nothing', Annealer._intent(a, 'R1'), 0.0)
-    ok('a part with no claims costs nothing', Annealer._intent(a, 'R2'), 0.0)
+    # the zone ends at x = 10.5, 2.5 mm short of the part, 0.5 mm allowed; the
+    # keep-out takes 1.5 x 2 mm of its west end
+    zone, ko = (OWN_ZONE, (0.0, 0.0, 10.5, 20.0), 0.5, False), (KEEPOUT, (0.0, 0.0, 8.5, 20.0), 0.0, False)
+    ok('2 mm past the zone costs 2 x (w + h), a 3 mm2 keep-out costs 3', [zone, ko], 2.0 * (W + H) + 3.0)
+    ok('a member at its tolerance costs nothing', [(OWN_ZONE, (0.0, 0.0, 12.5, 20.0), 0.5, False)], 0.0)
+    ok('a part with no claims costs nothing', [], 0.0)
 
     print('ALL PASS' if not fails else f'{len(fails)} FAILED')
     return 1 if fails else 0

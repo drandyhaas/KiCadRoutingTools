@@ -59,7 +59,7 @@ def main():
     doc = {'groups': [{'name': 'core', 'refs': sorted(parts)}]}
     flippable = {'C1', 'C2', 'C3', 'C4', 'C5', 'C6'}
     saved = simple.target
-    simple.target = lambda mdl, ref, placed: (0.0, 0.0)
+    simple.target = lambda mdl, ref: (0.0, 0.0)
     try:
         need = {'U1': 'no legal pose'}
         got = faces.needed_flips(need, flippable, doc, set(), model)
@@ -72,7 +72,7 @@ def main():
         got = faces.needed_flips(need, flippable, doc, {'C1', 'C6'}, model)
         ok('a later round takes the next nearest, not ones already moved',
            set(got) == {'C2', 'C3'}, sorted(got))
-        simple.target = lambda mdl, ref, placed: (60.0, 60.0)
+        simple.target = lambda mdl, ref: (60.0, 60.0)
         ok('none in reach, none flipped',
            faces.needed_flips(need, flippable, doc, set(), model) == {})
         ok('a flippable needy part goes alone',

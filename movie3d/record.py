@@ -536,7 +536,7 @@ class Recorder(Story):
             self.anneal_from = len(self.frames)
 
     def snapshot(self, label, moved, annealer):
-        self.play(label, moved, 1 if annealer.shoving else self.tween)
+        self.play(label, moved, 1 if annealer.repairing else self.tween)
 
     def _poses(self):
         return {r: (p.x, p.y, p.rot) for r, p in self.state.parts.items() if r in self.movable}

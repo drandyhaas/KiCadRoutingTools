@@ -1,4 +1,4 @@
-"""Seat legality, wiring targets, fixed-pose checks and lock stamps.
+"""Seat legality, fixed-pose checks and lock stamps.
 
 What is left of the intent seeder once the simple path (`place_simple.py`)
 replaced its placement stages, kept because the simple path and the tools
@@ -9,9 +9,6 @@ around it use these pieces:
     and exclusive zones, and clear of every neighbour (`candidate_valid`).
     `simple.legal` and `nearest_legal` call it to hold the annealed placement
     to exact legality;
-  * `_wiring_target`: where a part adds the least wire -- each net one vote
-    at its nearest placed pad, combined by geometric median (`simple.target`,
-    the anneal's jump move);
   * `fixed_pose_pair_conflicts` and `_fixed_pose_check`: declared fixed poses
     against each other (`floorplan.plan_check`), with `_materialise_rotation`
     filling a declared angle's rotation caches;
@@ -381,96 +378,6 @@ def _zero_edge_gate(state):
         zero = BoardOutlineGate(state.pcb_data.board_info, 0.0)
         state._zero_edge_gate = zero
     return zero
-
-
-def _nearest_pad(pts: List[Tuple[float, float]], x: float, y: float) -> Tuple[float, float]:
-    """The point of `pts` nearest `(x, y)`."""
-    return min(pts, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2)
-
-
-def _wiring_target(state, ref: str, placed: Set[str],
-                      max_fanout: int = 20) -> Optional[Tuple[float, float]]:
-    """Where `ref` adds the least wire to its nets: each net is priced by
-    its MINIMUM SPANNING TREE, not by its connections one by one.
-
-    Joining a net whose other pads are placed lengthens its pad tree by the
-    distance to the nearest of them (Prim's step), so the target minimises
-    the sum of those distances over `ref`'s nets: the geometric median of
-    each net's nearest placed pad (Weiszfeld, re-choosing the nearest pad as
-    it moves), started from the least-squares point, which picks the middle
-    of a flat valley (a series part costs the same anywhere between its two
-    ends). So each NET is one vote, whatever its part count: voting once per
-    (partner, net), the earlier rule, let a net on six parts outvote a
-    two-pin net 5:1 and pulled the part into the middle of the big net, where
-    no partner is. Duplicated pins (a USB-C receptacle's A6/B6) are two pads
-    of one net and cast no extra vote.
-
-    The nearest PAD, not the nearest point of the net's airwires: the polish
-    prices a net by its pads' tree and its crossings, and a part aimed at
-    the middle of another net's airwire (a track could tee in there) was
-    seated between its partners with its own airwires across the bundle --
-    bread_dcmotor's motor driver, 130 -> 168 crossings. Nets owned by more
-    than `max_fanout` parts are excluded for the routability.py reason: they
-    reach everywhere by design. Plane nets are NOT otherwise excluded here --
-    for a decap, the rail net is exactly what tethers it to its IC."""
-    part = state.parts.get(ref)
-    if part is None:
-        return None
-    votes = []
-    for nid in sorted(part.nets):
-        owners = state.net_refs.get(nid, ())
-        if len(owners) > max_fanout:
-            continue
-        pts = [(gx, gy) for other in sorted(owners)
-               if other != ref and other in placed
-               for gx, gy, pn in state.parts[other].pad_globals() if pn == nid]
-        if pts:
-            votes.append((pts,
-                          (sum(p[0] for p in pts) / len(pts),
-                           sum(p[1] for p in pts) / len(pts))))
-    if not votes:
-        return None
-    tx = sum(c[0] for _s, c in votes) / len(votes)
-    ty = sum(c[1] for _s, c in votes) / len(votes)
-    # least squares: each net's nearest pad, averaged
-    for _ in range(20):
-        near = [_nearest_pad(s, tx, ty) for s, _c in votes]
-        nx = sum(p[0] for p in near) / len(near)
-        ny = sum(p[1] for p in near) / len(near)
-        moved = math.hypot(nx - tx, ny - ty)
-        tx, ty = nx, ny
-        if moved < 1e-3:
-            break
-    # the sum of distances (Weiszfeld), from there
-    for _ in range(50):
-        near = [_nearest_pad(s, tx, ty) for s, _c in votes]
-        wsum = sx = sy = rx = ry = 0.0
-        at = 0
-        for px, py in near:
-            d = math.hypot(px - tx, py - ty)
-            if d < 1e-6:
-                at += 1
-                continue
-            wsum += 1.0 / d
-            sx += px / d
-            sy += py / d
-            rx += (px - tx) / d
-            ry += (py - ty) / d
-        # optimal: no vote left to pull, or the votes sitting AT the point
-        # outweigh the others' pull (the test at a data point)
-        if wsum <= 0.0 or (at and math.hypot(rx, ry) <= at):
-            break
-        nx, ny = sx / wsum, sy / wsum
-        cost_now = sum(math.hypot(px - tx, py - ty) for px, py in near)
-        cost_new = sum(math.hypot(px - nx, py - ny) for px, py in
-                       (_nearest_pad(s, nx, ny) for s, _c in votes))
-        if cost_new > cost_now - 1e-9:
-            break
-        moved = math.hypot(nx - tx, ny - ty)
-        tx, ty = nx, ny
-        if moved < 1e-3:
-            break
-    return tx, ty
 
 
 def _holes_outside(state, gate, ref: str, x: float, y: float,

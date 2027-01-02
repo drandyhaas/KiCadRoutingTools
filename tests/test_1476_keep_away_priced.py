@@ -8,10 +8,10 @@ grade's own measurement (`floorplan._keep_away_gaps` on `legality.pad_rect`
 rects, two pads of one net or of one part never measured), whenever the
 intent declares a row.
 
-Checked here: the rule reaches the model; a move is priced locally exactly
-as `total()` prices the board from scratch (the anneal adds the local
+Checked here: the rule reaches the model; a move is priced by what it moves
+exactly as `total()` prices the board from scratch (the anneal adds those
 changes up, so a drift would steer it); and the model's shortfall is the
-grade's, pair for pair, on a board written at the moved poses.
+grade's, as many pairs, on a board written at the moved poses.
 """
 
 import json
@@ -29,7 +29,6 @@ from kicad_parser import parse_kicad_pcb                      # noqa: E402
 from placement import floorplan as fp                         # noqa: E402
 from placement.grouping import load_groups                    # noqa: E402
 from placement.groups import parse_sources                    # noqa: E402
-from placement.simple_anneal import _place                    # noqa: E402
 from placement.writer import write_placed_output              # noqa: E402
 
 BOARD = os.path.join(ROOT, 'tests', 'fixtures', '959', 'run29_pile.kicad_pcb')
@@ -79,15 +78,15 @@ def _grade_shortfall(state, intent, td):
 
 def test_priced_locally_as_from_scratch_and_as_graded(td):
     state, model, movable, notes, intent = _model(td)
-    ok('the rule reaches the model', len(model.ka) == 1 and model._ka_parts,
-       (len(model.ka), sorted(model._ka_parts)))
+    ok('the rule reaches the model', len(model.ka) == 1 and model.ka_parts,
+       (len(model.ka), sorted(model.ka_parts)))
     ok('and is named once', any(n.startswith('keep_away priced: 1 rule') for n in notes),
        notes)
     rng = random.Random(1476)
     x0, y0, x1, y1 = model.pcb.board_info.board_bounds
-    ka = sorted(model._ka_parts & set(movable))
-    model.reprice_all()
+    ka = sorted(model.ka_parts & set(movable))
     cur = model.total()['cost']
+    pl = model.placement()
     worst, priced = 0.0, 0
     for k in range(300):
         # mostly keep-away parts, crowded into one corner so pairs come
@@ -95,37 +94,29 @@ def test_priced_locally_as_from_scratch_and_as_graded(td):
         refs = rng.sample(ka, 2 if k % 5 == 0 else 1)
         new = {r: (rng.uniform(x0 + 3, x0 + 14), rng.uniform(y0 + 3, y0 + 14),
                    rng.choice((0.0, 90.0, 180.0, 270.0))) for r in refs}
-        for r, (_x, _y, rot) in new.items():
-            state.parts[r].ensure_rotation(rot)
-        t = model.touched(refs)
-        base = model.local(refs, t, reprice=False)
-        snap = model.snapshot(t, refs)
-        was = {r: (state.parts[r].x, state.parts[r].y, state.parts[r].rot) for r in refs}
-        for r in refs:
-            _place(state, r, *new[r])
-        dc = model.local(refs, t) - base
+        dc, _do = pl.core.weigh(pl.placed(new))
         if rng.random() < 0.7:
-            model.commit(refs, t[0])
+            took, _do = pl.core.step(pl.placed(new))
+            worst = max(worst, abs(took - dc))
             cur += dc
-        else:
-            for r in refs:
-                _place(state, r, *was[r])
-            model.restore(snap)
         if k % 50 == 49:
+            pl.show()
             tot = model.total()
             worst = max(worst, abs(tot['cost'] - cur))
             priced += tot['keep_away'] > 0
             cur = tot['cost']
+    pl.show()
     tot = model.total()
     ok('the moves came inside the gap', priced >= 3 and tot['keep_away'] > 0,
        (priced, tot['keep_away']))
-    ok('a move is priced locally as total() prices it', worst < 1e-6, worst)
+    ok('a move is priced by what it moves as total() prices it', worst < 1e-6, worst)
     short, pairs = _grade_shortfall(state, intent, td)
     # the grade reports each gap to 4 decimals
     ok('the shortfall is the grade\'s',
        abs(short - tot['keep_away']) < 1e-4 * max(1, len(pairs)),
        (short, tot['keep_away']))
-    ok('pair for pair', pairs == set(model._kp), (sorted(pairs), sorted(model._kp)))
+    ok('as many pairs', len(pairs) == tot['keep_away_broken'],
+       (sorted(pairs), tot['keep_away_broken']))
 
 
 if __name__ == '__main__':

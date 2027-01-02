@@ -297,42 +297,37 @@ class Story:
         sp = max(1.0, self.a.speedup)
         g = lambda u: (u + (sp - 1) / 2 * u * u) / ((sp + 1) / 2)  # noqa: E731
         self.marks = [max(1, math.ceil(moves * g(i / f))) for i in range(1, f + 1)]
-        self.n, self.k, self.mi, self.T = moves, 0, 0, math.inf
-        self.since, self.note = set(), ''
+        self.n, self.T = moves, math.inf
+        self.k, self.note = 0, ''
 
-    def on_seats(self, a):
+    def on_begun(self, a):
         if a.seats:
             self.shot(f"edge seats: {', '.join(sorted(a.seats))} held to their declared edges",
                       moved=a.seats, times=self.hold)
+        self.stood = self._stand()
 
-    def on_total(self, cost):
-        self.cost = cost
+    def _stand(self):
+        return {r: (p.x, p.y, p.rot) for r, p in self.state.parts.items()}
 
-    def on_overlap(self, ov):
-        self.ov = ov
+    def _since(self):
+        """The parts that moved since this was last asked."""
+        was, self.stood = self.stood, self._stand()
+        return {r for r, q in self.stood.items() if q != was.get(r)}
 
-    def on_trial(self, a, new, T, res):
-        kept, dc, do = res
+    def on_stopped(self, a, k, T, cost, over):
+        """The run stopped after move `k` of `marks`, the parts where it has
+        them."""
         if T > self.T * 1.5:          # the second start of the half-turn trial
-            self.k, self.mi, self.note = 0, 0, ' (long edge parts turned half round)'
+            self.note = ' (long edge parts turned half round)'
         self.T = T
+        self.snapshot(f"anneal{self.note}: move {k}/{self.n} | T {T:.3g} | cost {cost:.0f} | "
+                      f"overlap {over:.2f} mm2", self._since(), a)
+
+    def on_mending(self, a, T):
+        """A repair is about to try an escape: every fifth is a frame."""
         self.k += 1
-        if kept:
-            self.cost += dc
-            self.ov = max(0.0, self.ov + do)
-            self.since |= set(new)
-        if a.shoving:
-            due = self.k % 5 == 0
-        else:
-            due = self.mi < len(self.marks) and self.k >= self.marks[self.mi]
-            while self.mi < len(self.marks) and self.k >= self.marks[self.mi]:
-                self.mi += 1
-        if due:
-            what = 'repair: shoving the overlaps apart' if a.shoving else \
-                f"anneal{self.note}: move {self.k}/{self.n}"
-            self.snapshot(f"{what} | T {T:.3g} | cost {self.cost:.0f} | overlap {self.ov:.2f} mm2",
-                          self.since, a)
-            self.since = set()
+        if self.k % 5 == 0:
+            self.snapshot(f"repair: shoving the overlaps apart | T {T:.3g}", self._since(), a)
 
     def on_annealed(self, res):
         legal = res.get('reseated') or []
@@ -364,14 +359,6 @@ def install(story):
 
     def _build(pcb, board, doc, base, args, *k, **kw):
         out = build(pcb, board, doc, base, args, *k, **kw)
-        model = out[1]
-        total = model.total
-
-        def _total(*a, **kk):
-            t = total(*a, **kk)
-            story.on_total(t['cost'])
-            return t
-        model.total = _total
         story.start(pcb, board, args, out)
         return out
     place_simple.build = _build
@@ -397,20 +384,12 @@ def install(story):
         return res
     simple_anneal.anneal = _anneal
 
-    start_t, trial, overlap = Annealer.start_temperature, Annealer.trial, Annealer.overlap
+    begun = Annealer.begun
 
-    def _start_t(self, *a, **kw):
-        story.on_seats(self)
-        return start_t(self, *a, **kw)
-
-    def _trial(self, new, T):
-        res = trial(self, new, T)
-        story.on_trial(self, new, T, res)
-        return res
-
-    def _overlap(self, refs=None):
-        ov = overlap(self, refs)
-        if refs is None:
-            story.on_overlap(ov)
-        return ov
-    Annealer.start_temperature, Annealer.trial, Annealer.overlap = _start_t, _trial, _overlap
+    def _begun(self):
+        begun(self)
+        self.marks = tuple(story.marks)
+        story.on_begun(self)
+    Annealer.begun = _begun
+    Annealer.stopped = lambda self, k, T, cost, over: story.on_stopped(self, k, T, cost, over)
+    Annealer.mending = lambda self, T: story.on_mending(self, T)
