@@ -94,7 +94,7 @@ def _racy(stamp) -> bool:
 
 def _digest(path):
     try:
-        its = hashlib.blake2b(digest_size=16)
+        its = hashlib.sha256()              # (processors have it built in: less than half the time of blake2b, on a file read anew some twenty times)
         with open(path, 'rb') as f:
             for part in iter(lambda: f.read(1 << 20), b''):
                 its.update(part)
