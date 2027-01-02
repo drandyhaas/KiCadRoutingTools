@@ -39,7 +39,6 @@ pub struct Hole {
     pub a: P,
     pub b: P,
     pub r: i32,
-    pub plated: bool,
     /// the copper layers it goes through
     pub cu: Layers,
 }
@@ -149,8 +148,6 @@ pub struct Track {
 #[derive(Clone, Debug)]
 pub struct DrawnX {
     pub what: &'static str,
-    pub fp_shape: bool,
-    pub text: bool,
     pub mask: Option<i32>,
 }
 
@@ -212,7 +209,6 @@ pub struct Fill {
     pub layer: u8,
     pub ring: Vec<P>,
     pub bx: Bx,
-    pub island: bool,
 }
 
 /// Something drawn on a layer without copper: the outline, the margin, an opening of the mask
@@ -659,7 +655,7 @@ impl Board {
             self.stacks.push(rows);
             stack = self.stacks.len() as u32 - 1;
         }
-        let hole = Some(Hole { a: at, b: at, r: v.drill / 2, plated: true, cu });
+        let hole = Some(Hole { a: at, b: at, r: v.drill / 2, cu });
         self.vias.push(v);
         let of = self.vias.len() as u32 - 1;
         self.add(Item { kind: Kind::Via, net, fp: NONE, id, cu, on: cu, pos: at, shape, stack, hole, of, bx: Bx::NONE, own_clr: None, bare: 0 });
@@ -832,7 +828,7 @@ impl Board {
             let v = self.prims_of(chains.clone());
             if !v.is_empty() {
                 let shape = self.put(v);
-                self.drawn.push(DrawnX { what, fp_shape: fp != NONE, text: false, mask: f.mask });
+                self.drawn.push(DrawnX { what, mask: f.mask });
                 let of = self.drawn.len() as u32 - 1;
                 let own_clr = (fp != NONE).then(|| self.fps[fp as usize].clr).flatten();
                 self.add(Item { kind: Kind::Drawn, net: f.net, fp, id: f.id, cu, on: f.on, pos: at, shape, stack: NONE, hole: None, of, bx: Bx::NONE, own_clr, bare: 0 });
@@ -1018,7 +1014,7 @@ impl Board {
             let (r, half) = (w.min(h) / 2, (w.max(h) - w.min(h)) as f64 / 2.0);
             let (dx, dy) = if w > h { turn(half, 0.0, x.rot) } else { turn(0.0, half, x.rot) };
             let d = p(dx.round() as i32, dy.round() as i32);
-            Hole { a: p(at.x - d.x, at.y - d.y), b: p(at.x + d.x, at.y + d.y), r, plated: x.ty == PadType::Through, cu: self.all_cu() }
+            Hole { a: p(at.x - d.x, at.y - d.y), b: p(at.x + d.x, at.y + d.y), r, cu: self.all_cu() }
         });
         let cu = on & self.all_cu();
         self.pads.push(x);
@@ -1236,11 +1232,9 @@ impl Board {
                     }
                 }),
                 b"filled_polygon" => {
-                    let (mut ring, mut on, mut island) = (Vec::new(), 0, false);
+                    let (mut ring, mut on) = (Vec::new(), 0);
                     c.each(|c, t| match t {
                         Tok::List(b"layer") => on = self.layer_list(c) & all,
-                        Tok::List(b"island") => island = c.yes(),
-                        Tok::Atom(b"island") => island = true,
                         Tok::List(b"pts") => points(c, &mut ring),
                         _ => {}
                     });
@@ -1255,7 +1249,7 @@ impl Board {
                         for &q in &ring {
                             bx.add(q);
                         }
-                        self.fills.push(Fill { zone: k, layer: on.trailing_zeros() as u8, ring, bx, island });
+                        self.fills.push(Fill { zone: k, layer: on.trailing_zeros() as u8, ring, bx });
                     }
                 }
                 _ => {}

@@ -94,13 +94,8 @@ pub struct Rule {
 pub struct Class {
     pub name: String,
     pub clearance: Option<f64>,
-    pub track: Option<f64>,
-    pub via: Option<f64>,
-    pub hole: Option<f64>,
     pub micro_via: Option<f64>,
-    pub micro_hole: Option<f64>,
     pub pair_gap: Option<f64>,
-    pub pair_width: Option<f64>,
     /// the classes it is made of
     pub of: Vec<String>,
 }
@@ -115,7 +110,6 @@ pub struct Mins {
     pub hole_to_hole: f64,
     pub hole_clearance: f64,
     pub edge: f64,
-    pub neck: f64,
     pub micro_via: f64,
     pub micro_hole: f64,
     pub spokes: f64,

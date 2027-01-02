@@ -79,7 +79,6 @@ impl BoardCheck {
             hole_to_hole: m("min_hole_to_hole")?,
             hole_clearance: m("min_hole_clearance")?,
             edge: m("min_copper_edge_clearance")?,
-            neck: m("min_connection")?,
             micro_via: m("min_microvia_diameter")?,
             micro_hole: m("min_microvia_drill")?,
             spokes: m("min_resolved_spokes")? * 1e-6,
@@ -94,13 +93,8 @@ impl BoardCheck {
                 name,
                 of,
                 clearance: number(d, "clearance")?,
-                track: number(d, "track_width")?,
-                via: number(d, "via_diameter")?,
-                hole: number(d, "via_drill")?,
                 micro_via: number(d, "microvia_diameter")?,
-                micro_hole: number(d, "microvia_drill")?,
                 pair_gap: number(d, "diff_pair_gap")?,
-                pair_width: number(d, "diff_pair_width")?,
             });
         }
         if r.classes.is_empty() {
@@ -208,6 +202,10 @@ impl BoardCheck {
         d.set_item("taken", taken.iter().map(|&(k, was, is)| (b.uuid(b.items[k as usize].id).to_string(), b.nets[was as usize].clone(), b.nets[is as usize].clone())).collect::<Vec<_>>())?;
         d.set_item("unread_rules", r.unread.clone())?;
         d.set_item("seconds", times)?;
+        // (the board is again as it was read: the next check takes the same nets anew)
+        for (k, was, _) in taken {
+            self.b.items[k as usize].net = was;
+        }
         Ok(d)
     }
 }
