@@ -1,7 +1,7 @@
 //! Placement kernels: the airwire trees and crossings
-//! `py_placer/placement/quench.py` measures, with the tie rules of the Python
-//! their docstrings name. (`place_simple`'s objective and moves are
-//! place_model.rs and place_anneal.rs.)
+//! `py_placer/placement/quench.py` and `py_router/connectivity.py` measure, with
+//! the tie rules of the Python their docstrings name. (`place_simple`'s
+//! objective and moves are place_model.rs and place_anneal.rs.)
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -170,4 +170,53 @@ pub fn mst_prim(xs: PyReadonlyArray1<f64>, ys: PyReadonlyArray1<f64>) -> Vec<(i6
         }
     }
     edges
+}
+
+/// `connectivity.compute_mst_edges(points, use_manhattan=True)`: the Manhattan
+/// minimum spanning tree of (xs, ys) by Prim from point 0 -- the lowest index
+/// among equal keys, a key lowered only by a strictly shorter edge, each
+/// distance `|xi - xj| + |yi - yj|`, the total summed in the order the points
+/// join. Returns (total, [(from, to)]).
+#[pyfunction]
+pub fn mst_l1(xs: PyReadonlyArray1<f64>, ys: PyReadonlyArray1<f64>) -> (f64, Vec<(i64, i64)>) {
+    let xs = xs.as_array();
+    let ys = ys.as_array();
+    let n = xs.len();
+    let mut edges: Vec<(i64, i64)> = Vec::new();
+    if n < 2 {
+        return (0.0, edges);
+    }
+    let dist = |i: usize, j: usize| -> f64 { (xs[i] - xs[j]).abs() + (ys[i] - ys[j]).abs() };
+    let mut done = vec![false; n];
+    let mut frm = vec![0usize; n];
+    let mut best: Vec<f64> = (0..n).map(|j| dist(0, j)).collect();
+    done[0] = true;
+    best[0] = f64::INFINITY;
+    let mut total = 0.0f64;
+    for _ in 0..(n - 1) {
+        let mut k = usize::MAX;
+        let mut bk = f64::INFINITY;
+        for i in 0..n {
+            if !done[i] && best[i] < bk {
+                k = i;
+                bk = best[i];
+            }
+        }
+        if k == usize::MAX {
+            break;
+        }
+        done[k] = true;
+        total += bk;
+        edges.push((frm[k] as i64, k as i64));
+        for i in 0..n {
+            if !done[i] {
+                let d = dist(k, i);
+                if d < best[i] {
+                    best[i] = d;
+                    frm[i] = k;
+                }
+            }
+        }
+    }
+    (total, edges)
 }
