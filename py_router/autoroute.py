@@ -286,7 +286,6 @@ GRID_COARSE = 0.1            # the grid a board routes on
 GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot end on GRID_COARSE
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
 MANY_NETS = 300              # a board of more nets routes every net anew on GRID_COARSE, whatever its pins ask (first_grid), and its bus step lays no group again from another start
-CLOSE_BALLS = 0.8, 16        # ...but for one with an array of more balls than this, nearer to one another than this (mm)
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
 # a later pass's price on a solid plane, and the route step's on an inner layer whose pours are supplies' alone
@@ -1981,8 +1980,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     lattice_parts = [ref for ref, _t in fine_parts] if moves is not None else []
     n_nets = sum(1 for n in pcb.nets.values() if n.name and len(n.pads) >= 2)
     congested = n_nets > CONGESTED_NETS or any(t == 'bga' and p <= 0.8 for _, t, p in parts)
-    if not finish and n_nets > MANY_NETS and not any(
-            t == 'bga' and p < CLOSE_BALLS[0] - 1e-6 and len(pcb.footprints[ref].pads) > CLOSE_BALLS[1] for ref, t, p in parts):
+    if not finish and n_nets > MANY_NETS:
         extra['first_grid'] = GRID_COARSE
 
     # Every net the chain names by pattern, with the pattern that selects it
@@ -3117,7 +3115,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False, bus_ste
            if a.get('lattice_parts') and not finish else '')
         + (f" ({a['fine_why']})" if a.get('fine_why') and not finish else '')
         + (f", {later_grid(a):g} in the passes after the first: its tracks lie closer there" if later_grid(a) < a['grid'] - 1e-9 else '')
-        + (f", {first_grid(a):g} in the first pass: {a['n_nets']} nets are planned there in a third of the time" if not finish and first_grid(a) != a['grid'] else '')
+        + (f", {first_grid(a):g} in a pass that routes every net anew: {a['n_nets']} nets are planned there in a third of the time" if not finish and first_grid(a) != a['grid'] else '')
         + (', power nets ' + ', '.join(
             f"{n} at {rail_width(a, n):g} mm" for n in a['power_nets'][:6])
            + (' ...' if len(a['power_nets']) > 6 else '')
@@ -4593,10 +4591,9 @@ def finest_sizes(a):
 
 
 def first_grid(a):
-    """The grid of the first route pass: the coarse one on a board of many nets, whatever its pins ask. A single row of pins whose pitch is no whole number of its steps put every net of the
-    board on the fine one, where the plan of 300 to 800 nets together took five to twenty minutes of the hour; on the coarse one it takes a third, for two tracks lie as close on both at most
-    widths, and what it leaves open has the fine grid in the passes after it. Not with a ball array of fine pitch (CLOSE_BALLS): between its balls the coarse grid has no line, and with half
-    of its nets left open the passes after it took longer than the first had saved."""
+    """The grid of a route pass that routes every net anew, the first at each size: the coarse one on a board of many nets, whatever its pins ask. A single row of pins whose pitch is no whole number of its steps put every net of the
+    board on the fine one, where the plan of 300 to 800 nets together took five to twenty minutes of the hour; on the coarse one it takes a third. It leaves a few nets more out, and those have
+    the fine grid in the passes after it: 17 boards ended with as many nets joined, as many vias, in 0.6 of the time."""
     return a.get('first_grid') or a['grid']
 
 
@@ -4716,11 +4713,12 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     tags = route_tags(a)
 
     def base_for(r, alone=()):
+        """...of a pass at R's sizes that routes every net anew: it goes by the first grid"""
         b = ['{IN}', '{OUT}', '--nets', '*', '--no-bga-zones',
              *_rules_args({**a, 'classes_cut': r.get('cut') and cut_classes(a, r['clearance'], ch.work, r['cut'])}, r['clearance']),
              '--track-width', str(r['track']),
              '--via-size', str(r.get('via', a['via'])), '--via-drill', str(r.get('drill', a['drill'])),
-             '--grid-step', str(a['grid'])]
+             '--grid-step', str(first_grid(a))]
         if a.get('board_rules'):
             # the board's own rules: --track-width sizes the Default class,
             # every other class routes at its own width, and a power net of
@@ -4839,8 +4837,10 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     if reroute:
         # A net whose new route lays no copper gets its old copper back, and
         # the passes below route whatever is left open.
+        its = base_for(rungs[0])[4:]
+        its[its.index('--grid-step') + 1] = str(a['grid'])
         out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--nets', *[a['globs'][n] for n in reroute],
-                                     '--force-reroute', *base_for(rungs[0])[4:], '--layers', *L,
+                                     '--force-reroute', *its, '--layers', *L,
                                      '--layer-costs', *costs], 'reroute_pairs',
                            parent='diffpairs')
         ch.accept(out)
@@ -5224,8 +5224,6 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"first pass's {first}")
                     break
             args = later(r) if i else base_for(r) + ['--layers', *L, '--layer-costs', *rung_costs(a, r, L, costs)]
-            if not (i or k or finish):
-                args[args.index('--grid-step') + 1] = str(first_grid(a))
             fewer = min((b[0]['open'] for b in (best, rung_best) if b and b[0]), default=None)
             # (a pass that goes on from a board with nets open: with the ground round their pads cleared, where that gives one its way)
             on = rung_best if i else best if finish and not k else None

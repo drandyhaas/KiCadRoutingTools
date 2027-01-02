@@ -3573,7 +3573,7 @@ refused because a part would touch a small one beside it (its `JSON_SUMMARY` nam
 two), give that one the same shift and ask again:
 
 ```bash
-python3 -X utf8 py_router/autoroute.py board.kicad_pcb /tmp/dry.kicad_pcb --dry-run [--board-rules] [--keep-placement] [--bus-step]     # AUTOROUTE_ANALYSIS "moves": {"U3": [dx, dy, x, y, rot], ..}; "grid": the grid step of the whole chain; "later_grid", where it says one: that of every route pass but the first; "first_grid", likewise: that of the first route pass
+python3 -X utf8 py_router/autoroute.py board.kicad_pcb /tmp/dry.kicad_pcb --dry-run [--board-rules] [--keep-placement] [--bus-step]     # AUTOROUTE_ANALYSIS "moves": {"U3": [dx, dy, x, y, rot], ..}; "grid": the grid step of the whole chain; "later_grid", where it says one: that of every route pass but the first; "first_grid", likewise: that of a route pass over every net
 python3 -X utf8 py_placer/place_pose.py board.kicad_pcb board_on_grid.kicad_pcb set U3 <x+dx> <y+dy> set U7 <x+dx> <y+dy> --allow-routed
 ```
 
@@ -3583,11 +3583,10 @@ every net to route, still takes `--grid-step 0.1`, in a fraction of the time; th
 after it take `--grid-step 0.05` (`later_grid` above).
 
 **More than 300 nets on the fine grid.** One part whose pitch is no whole number of 0.1 mm
-steps puts the whole chain on `--grid-step 0.05`. On a board of more than 300 nets the first
-route pass takes `--grid-step 0.1` all the same (`first_grid` above): its plan of all the nets
-takes a third of the time there, and what it leaves open has the fine grid in the next pass.
-Not with a ball array of more than 16 balls closer than 0.8 mm: the coarse grid has no line
-between them.
+steps puts the whole chain on `--grid-step 0.05`. On a board of more than 300 nets a route
+pass that routes every net, the first at each size, takes `--grid-step 0.1` all the same
+(`first_grid` above): its plan of all the nets takes a third of the time there, and what it
+leaves open has the fine grid in the next pass.
 
 ### Power Net Width Options
 
