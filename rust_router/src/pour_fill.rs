@@ -663,7 +663,7 @@ impl Board {
     }
 
     /// The reliefs as they are cut: each less the spokes over it. A spoke is drawn where its end, half the least width past the
-    /// relief, lies in the fill, or in a spoke of another pad; those drawn are given back.
+    /// relief, lies in the fill, or where it and one of another pad end in each other; those drawn are given back.
     fn bridge(&self, z: &Zone, reliefs: &[(u32, Ring, bool)], drawn: &mut Option<Vec<bool>>, g: &mut Ground) -> Vec<Ring> {
         let mut all: Vec<Spoke> = vec![];
         for (pi, ..) in reliefs.iter().filter(|r| r.2) {
@@ -681,14 +681,13 @@ impl Board {
                 all.push(Spoke { s, u: (t.cos(), t.sin()), h: width / 2.0, l, at: p.at, pad: *pi });
             }
         }
-        let on: Vec<bool> = drawn.take().unwrap_or_else(|| all.iter().map(|k| {
-            let e = (k.at.0 + k.u.0 * k.l, k.at.1 + k.u.1 * k.l);
-            g.filled(e, KEEP | RELIEF) || all.iter().any(|o| {
-                let (x, y) = (e.0 - o.at.0, e.1 - o.at.1);
-                let (a, c) = (x * o.u.0 + y * o.u.1, x * o.u.1 - y * o.u.0);
-                o.pad != k.pad && a >= 0.0 && a <= o.l && c.abs() <= o.h
-            })
-        }).collect());
+        let end = |k: &Spoke| (k.at.0 + k.u.0 * k.l, k.at.1 + k.u.1 * k.l);
+        let holds = |o: &Spoke, e: Pt| {
+            let (x, y) = (e.0 - o.at.0, e.1 - o.at.1);
+            let (a, c) = (x * o.u.0 + y * o.u.1, x * o.u.1 - y * o.u.0);
+            a >= 0.0 && a <= o.l && c.abs() <= o.h
+        };
+        let on: Vec<bool> = drawn.take().unwrap_or_else(|| all.iter().map(|k| g.filled(end(k), KEEP | RELIEF) || all.iter().any(|o| o.pad != k.pad && holds(o, end(k)) && holds(k, end(o)))).collect());
         let there: Vec<(&Spoke, Ring, Box4)> = all.iter().zip(&on).filter(|(_, d)| **d).map(|(k, _)| { let q = k.quad(); let b = bounds(q.iter()); (k, q, b) }).collect();
         *drawn = Some(on);
         let mut id = 10_000u64;
