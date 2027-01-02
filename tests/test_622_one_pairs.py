@@ -33,7 +33,8 @@
     it says what a search says that never asked before;
 17. another net's track runs out between its two balls, past the last pads to just short of the lattice's outermost line: no two places beside each other are free
     before that line, and there is nothing past it. One leg goes along that line to the other, as far as it has to and at a leg's own price; a lane never does,
-    nor a pair that finds a place beside each other before it: that one has the ways every lane has, and its search is the one it was.
+    nor a pair that finds a place beside each other before it: that one has the ways every lane has, and its search is the one it was;
+18. of places to come out at that cost the same the first is not every pair's: each has a hair of its own on its price, less than any two prices differ by, the same for whoever asks.
 """
 import os
 import sys
@@ -501,6 +502,12 @@ A.go_apart = A.go
 check('17. (without it they have no way at all)', Q.ask('D_N') is None)
 Q, A, B = bus(pins, shutA=walled | {(0, 11 * 16 + 8)}, singles=(((5, 8), (1, 8)),))
 check('17. ...and a lane alone has none along it', Q.ask('L0') is None)
+
+# ---- 18
+Ws = [Q.lanes['D_N'].walk[0] for Q, _A, _B in (bus((((7, 7), (7, 8)), ((5, 7), (5, 8))), ni=15, nj=15), bus((((8, 4), (8, 5)), ((5, 7), (5, 8))), ni=15, nj=15))]
+hairs = np.concatenate([Ws[0].stir[h][0] for h in (1, -1)])
+check('18. no two places cost quite the same, by less than two prices differ, and alike for two pairs', len(np.unique(hairs)) == len(hairs) and 0.0 <= hairs.min() and hairs.max() < 2.0 ** -30
+      and all(np.array_equal(Ws[0].stir[h], Ws[1].stir[h]) for h in (1, -1)), (len(hairs), hairs.max()))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
