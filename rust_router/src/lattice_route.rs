@@ -2006,6 +2006,117 @@ impl LatticeState {
         Ok(got)
     }
 
+    /// the other owners that the way `pts` of lane `leg` with its via stands on, or beside where the rules forbid it (lattice_ends.moved_by), the routes at version `ver`:
+    /// what has to give way to it. `layers`: those the via passes
+    #[pyo3(signature = (ver, occ, vias, matched, leg, pts, via, layers, via_beside))]
+    #[allow(clippy::too_many_arguments)]
+    fn moved_by(
+        &mut self,
+        ver: i64,
+        occ: &Bound<'_, PyDict>,
+        vias: &Bound<'_, PyDict>,
+        matched: &Bound<'_, PyDict>,
+        leg: &str,
+        pts: Vec<(String, (i32, i32))>,
+        via: Option<(i32, i32)>,
+        layers: Vec<String>,
+        via_beside: bool,
+    ) -> PyResult<Vec<String>> {
+        self.sync(ver, occ, vias)?;
+        let m = &self.m;
+        let (g, me) = (m.g, m.ids.get(leg).copied().unwrap_or(-2));
+        let mut kept = vec![false; m.ncell];
+        for (p, _v) in matched.iter() {
+            kept[point(&p, &g)?] = true;
+        }
+        let kept_at = |i: i32, j: i32| g.at(i, j).is_some_and(|f| kept[f]);
+        let on = |k: usize, i: i32, j: i32| g.at(i, j).map_or(-1, |f| m.cells[k * m.ncell + f]);
+        let (via_at, other) = (|i: i32, j: i32| m.via_at(i, j), |o: i32| o >= 0 && o != me);
+        let mut out = vec![false; m.names.len()];
+        let mut put = |o: i32| {
+            if other(o) {
+                out[o as usize] = true;
+            }
+        };
+        let way: Vec<(usize, i32, i32)> = pts.iter().map(|(l, (i, j))| (m.row(l), *i, *j)).collect();
+        let under: Vec<usize> = layers.iter().map(|l| m.row(l)).collect();
+        // (two tracks a step apart nearer than the rules once drawn off their vias: how far each is, `search`'s)
+        let drawn_off = |k: usize, i: i32, j: i32, a: i32, c: i32, own: i32| {
+            let w = via_at(i - a, j - c);
+            if w >= 0 && w != own || kept_at(i - a, j - c) { if a != 0 { m.nb[k].1 } else { m.nb[k].2 } } else { 0.0 }
+        };
+        for &(k, i, j) in way.iter().skip(1) {
+            put(on(k, i, j));
+            put(via_at(i, j));
+            if m.tight {
+                for (a, c) in [(1, 0), (0, 1)] {
+                    let (w1, w2) = (via_at(i + a, j + c), via_at(i - a, j - c));
+                    if (kept_at(i + a, j + c) || other(w1)) && (kept_at(i - a, j - c) || other(w2)) {
+                        put(w1);
+                        put(w2);
+                    }
+                }
+            }
+            for (b, &(a, c)) in ORTH.iter().enumerate() {
+                if m.pb_at(k, i, j) >> b & 1 != 0 {
+                    put(via_at(i - a, j - c));
+                }
+                if k < m.nb.len() {
+                    let o = on(k, i + a, j + c);
+                    let h = if a != 0 { m.nbh.0 } else { m.nbh.1 };
+                    if other(o) && h - drawn_off(k, i, j, a, c, me) - drawn_off(k, i + a, j + c, -a, -c, o) < m.nb[k].0 - 1e-9 {
+                        put(o);
+                    }
+                }
+            }
+            if m.fine() {
+                let cl = m.cls(i, j);
+                m.ftt[cl].iter().for_each(|&(a, c)| put(on(k, i + a, j + c)));
+                m.ftv[m.kind(k)][cl].iter().for_each(|&(a, c)| put(via_at(i + a, j + c)));
+            }
+        }
+        if m.fine() {
+            // (beside its steps on the diagonal: diag_shadow)
+            for w in way.windows(2) {
+                let ((k, i, j), (k2, i2, j2)) = (w[0], w[1]);
+                let Some(d) = DIR8[4..].iter().position(|&d| k == k2 && d == (i2 - i, j2 - j)) else { continue };
+                for &(a, c) in &m.ftd[m.cls(i, j)][d] {
+                    if (k, i + a, j + c) != way[0] {
+                        put(on(k, i + a, j + c));
+                    }
+                }
+            }
+        }
+        if let Some((i, j)) = via {
+            m.vnear.iter().for_each(|&(a, c)| put(via_at(i + a, j + c)));
+            for &k in &under {
+                put(on(k, i, j));
+                if m.fine() && k < m.layers.len() {
+                    m.ftv[m.kind(k)][m.cls(i, j)].iter().for_each(|&(a, c)| put(on(k, i + a, j + c)));
+                }
+            }
+            for (b, &(a, c)) in ORTH.iter().enumerate() {
+                let (bi, bj, fi, fj) = (i + a, j + c, i + 2 * a, j + 2 * c);
+                // (a track beside this via alone stands, a hair off it: moved only where it would be between two)
+                let squeezed = m.tight && (!via_beside || via_at(fi, fj) >= 0 || kept_at(fi, fj));
+                for &k in &under {
+                    let o = on(k, bi, bj);
+                    if squeezed || m.pb_at(k, bi, bj) >> b & 1 != 0 {
+                        put(o);
+                    }
+                    if k < m.nb.len() && other(o) {
+                        let o2 = on(k, fi, fj);
+                        let (h, p) = if a != 0 { (m.nbh.0, m.nb[k].1) } else { (m.nbh.1, m.nb[k].2) };
+                        if other(o2) && o2 != o && h - p - drawn_off(k, fi, fj, -a, -c, o2) < m.nb[k].0 - 1e-9 {
+                            put(o);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out.iter().zip(&m.names).filter(|(&o, _n)| o).map(|(_o, n)| n.clone()).collect())
+    }
+
     /// the kept sites a lane's copper keeps a via off (lattice_ends.taken of each key of `matched`), as the dict's own
     /// keys in the dict's order
     fn taken_of<'py>(

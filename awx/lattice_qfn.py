@@ -599,7 +599,7 @@ class QfnLanes:
         self.key_of = {v: k for k, v in self.name.items()}
         self.EXIT_MEMO, self._straight, self._against = {}, {}, {}      # (make_exit's, `against`'s)
         self._routed, self._canon, self._ways = {}, {}, {}           # (route_k's answers, by the state and the asking)
-        self._held = {}                               # (held_by's, by the sites kept and the way)
+        self._held, self._opened, self._forbid = {}, {}, {}             # (held_by's, by the sites kept and the way; _open_to's; forbid_of's)
 
     def rail_stops(self, key):
         """RAIL_VIA: whether rail way `key` (laid) is not drawn -- a ground's way with no via whose end stands farther than
@@ -1759,25 +1759,19 @@ class QfnLanes:
     def _route_k(self, name, pad, net, inn, exit_cost, forbid, push=False, keep=(), k=None, open_idx=None):
         """route_k's asking, answered"""
         R = self.R
-        held_idx = None
         # (a pair laid together is moved by no other lane; a pair's second leg moves not its first, and keeps to its tube)
         if (self.together and not self.unpin) or self.tube_for:
             pin_ = (set() if self.unpin else set(self.together)) | {self.name[a_] for a_ in self.tube_for.values()}
             keep = tuple(keep) + tuple(sorted(n_ for n_ in pin_ if n_ != name and n_ in R.routes and n_ not in keep))
         tube = self.tube_mask(k) if k is not None and k in self.tube_for and self.name[self.tube_for[k]] in R.routes else None
-        if HOLD_UNLAID_SITES:
-            # (each point a track of this way would take an unlaid lane's fan site from -- a lane that will dive, not one
-            # kept on the pads' layer by order)
-            want = set()
-            for j, z_ in self.site_zone.items():
-                if j != k and j not in self.keepers and self.name[j] not in R.routes:
-                    want |= {q[0] * R.nj + q[1] for q in z_}
-            if want:
-                held_idx = np.array(sorted(want), dtype=np.int64)
+        # (each point a track of this way would take an unlaid lane's fan site from -- a lane that will dive, not one
+        # kept on the pads' layer by order)
+        unlaid = tuple(j for j, z_ in self.site_zone.items() if z_ and j != k and j not in self.keepers and self.name[j] not in R.routes) \
+            if HOLD_UNLAID_SITES else ()
         pl, lay = R.pad_layer, [R.pad_layer] + list(inn)
         # (what each exit costs, a layer at a time, where it is read off a table: then the search goes only where a way as cheap as the best can go)
         prices = (self.edge_ix, [exit_cost.table(L) for L in lay]) if hasattr(exit_cost, 'table') else None
-        if open_idx is None and held_idx is None and tube is None and self.flat_idx is None:
+        if open_idx is None and not unlaid and tube is None and self.flat_idx is None:
             return FL.route(R, name, pad, net, self.layers, R.pad_layer, inn, exit_cost, forbid, push=push, keep=keep, prices=prices)
         FL.N_ROUTE[0] += 1
         ball = R.ball[pad.pad_number]
@@ -1786,20 +1780,10 @@ class QfnLanes:
         vc = lr['via'].get(net)
         if vc is None:
             vc = lr['via'][net] = np.zeros(R.ni * R.nj, np.uint8)
-        free = dict(lr['free'])
+        free = dict(self._open_to(lr['free'], unlaid, tuple(inn)))
         if open_idx is not None and len(open_idx):
             free[pl] = free[pl].copy()
             free[pl][open_idx] = 1
-        if held_idx is not None:
-            for L in inn:
-                free[L] = free[L].copy()
-                free[L][held_idx] = 0
-        if self.flat_idx is not None:
-            # (FRONT_FLAT: the fronts of the pins served on the pads' layer, closed there to every way)
-            free[pl] = free[pl].copy()
-            free[pl][self.flat_idx] = 0
-            if open_idx is not None and len(open_idx):
-                free[pl][open_idx] = 1
         valid = R.valid
         if tube is not None:
             for L in lay:
@@ -1817,14 +1801,27 @@ class QfnLanes:
         cost, pts, via, (xl, xi, xj) = got
         return {'cost': cost, 'pts': [(lay[li], (i, j)) for li, i, j in pts], 'via': via, 'exit': (lay[xl], (xi, xj))}
 
+    def _open_to(self, free, unlaid, inn):
+        """FREE, each layer's points that a track may stand on, without the fan sites of the lanes UNLAID on the layers INN and, on the pads' layer, without the fronts of the
+        pins served there (FRONT_FLAT: closed to every way). Kept for the last few: a lane is asked of the same again while others move"""
+        if self._opened.get((unlaid, inn), (None,))[0] is not free:
+            while len(self._opened) > 8:
+                self._opened.pop(next(iter(self._opened)))
+            out, pl = dict(free), self.R.pad_layer
+            at = [q[0] * self.R.nj + q[1] for j in unlaid for q in self.site_zone[j]]
+            for L, its in [(L, at) for L in inn if at] + ([(pl, self.flat_idx)] if self.flat_idx is not None else []):
+                out[L] = out[L].copy()
+                out[L][its] = 0
+            self._opened[unlaid, inn] = free, out
+        return self._opened[unlaid, inn][1]
+
     def forbid_of(self, k):
         """the points lane k may not stand on: the other lanes' corridors and held starts and ways (forbid0), and its mate's
         front while it is laid as its pair's first leg (lay_pair)"""
-        f = set(self.forbid0[k])
         m_ = self.front_for.get(k)
-        if m_ is not None:
-            f |= self.front(m_)
-        return f
+        if (k, m_) not in self._forbid:         # (one set of them, asked again and again: its hash is taken once)
+            self._forbid[k, m_] = frozenset(self.forbid0[k] if m_ is None else self.forbid0[k] | self.front(m_))
+        return self._forbid[k, m_]
 
     def front(self, k):
         """lane k's FRONT: the lattice's points within a track and a clearance (less a step) of the way straight out of its

@@ -679,28 +679,16 @@ class Rooms:
         key = (R.ref, f, L)
         if key in self.memo:
             return self.memo[key]
-        n = NRMV[f]
+        n, k = NRMV[f], int(NRMV[f][0] == 0)           # (k: the face runs along x)
+        at = [R.xy((i, j)) for i in range(R.ni) for j in range(R.nj)
+              if (i in (0, R.ni - 1)) != (j in (0, R.nj - 1)) and R.edge((i, j)) and R.face((i, j)) == f]
+        its = np.array([b_[:4] for b_ in self.boxes if b_[4] or L is not None and L in b_[5]] + list(self.kos.get(L, ())), dtype=float).reshape(-1, 4)
         ds = []
-        for i in range(R.ni):
-            for j in range(R.nj):
-                p = (i, j)
-                if not R.edge(p) or R.face(p) != f or (i in (0, R.ni - 1) and j in (0, R.nj - 1)):
-                    continue
-                x, y = R.xy(p)
-                best = 9.0
-                for x0, y0, x1, y1, dr, ls in self.boxes + [b_ + (False, frozenset([L])) for b_ in self.kos.get(L, ())]:
-                    if not (dr or (L is not None and L in ls)):
-                        continue
-                    if n[0] == 0:
-                        if x0 <= x <= x1:
-                            d = (y0 - y) if n[1] > 0 else (y - y1)
-                            if -0.3 < d < best:
-                                best = max(d, 0.0)
-                    elif y0 <= y <= y1:
-                        d = (x0 - x) if n[0] > 0 else (x - x1)
-                        if -0.3 < d < best:
-                            best = max(d, 0.0)
-                ds.append(best)
+        for q in at:
+            # (every box that stands across this exit's way straight on, and how far off)
+            over = its[(its[:, 1 - k] <= q[1 - k]) & (q[1 - k] <= its[:, 3 - k])]
+            d = over[:, k] - q[k] if n[k] > 0 else q[k] - over[:, 2 + k]
+            ds.append(min(9.0, float(np.maximum(d[d > -0.3], 0.0).min(initial=9.0))))
         ds.sort()
         got = ds[len(ds) // 2] if ds else 9.0
         # (nothing within 9 mm of the face: no limit to the lanes it holds)
@@ -1965,111 +1953,9 @@ def route(R, leg, pad, net, layers, pl, inner, exit_cost, forbid, push=False, ke
 
 
 def moved_by(R, leg, r, layers):
-    """the other nets' escapes a bus lane's route stands on, or beside where the rules forbid it"""
-    # (every owner read is collected as it is read, None and `leg` itself taken out once at the end: the set the reads
-    # name, as each was once added alone)
-    out = set()
-    put_ = out.add
-    occ, vget = R.occ, R.vias.get
-    pts1 = r['pts'][1:]
-    for L, p in pts1:
-        put_(occ[L].get(p))
-        put_(vget(p))
-        if R.tight:
-            for d1, d2 in (((1, 0), (-1, 0)), ((0, 1), (0, -1))):
-                n1, n2 = (p[0] + d1[0], p[1] + d1[1]), (p[0] + d2[0], p[1] + d2[1])
-                if (n1 in R.resv.match or R.vias.get(n1) not in (None, leg)) and (n2 in R.resv.match or R.vias.get(n2) not in (None, leg)):
-                    put_(R.vias.get(n1))
-                    put_(R.vias.get(n2))
-    # (FINE: another lane's track beside a diagonal step of this route, nearer its track than its points stand)
-    for L, p in diag_shadow(R, r['pts']):
-        put_(occ[L].get(p))
-    if R.pb:
-        # (HALF-PITCH: a via not this lane's a step behind a track of it, that would draw the track into a pad; another
-        # lane's track a step beside its via, that the via would so draw -- R.pb)
-        for L, p in pts1:
-            bits = pb_bits(R, L, p)
-            for b_, (a_, c_) in enumerate(ORTH):
-                if bits >> b_ & 1:
-                    put_(vget((p[0] - a_, p[1] - c_)))
-        if r['via'] is not None:
-            s = r['via']
-            for L in layers:
-                for b_, (a_, c_) in enumerate(ORTH):
-                    q = (s[0] + a_, s[1] + c_)
-                    if pb_bits(R, L, q) >> b_ & 1:
-                        put_(occ[L].get(q))
-    if r['via'] is not None:
-        p = r['via']
-        for L in layers:
-            put_(occ[L].get(p))
-        for a_, c_ in R.vnear:
-            put_(vget((p[0] + a_, p[1] + c_)))
-        for a_, c_ in ORTH:
-            nb = (p[0] + a_, p[1] + c_)
-            if R.tight:
-                # (a track beside this via alone stands, a hair off it: moved only where it would be between two)
-                far = (p[0] + 2 * a_, p[1] + 2 * c_)
-                if not VIA_BESIDE or far in R.vias or far in R.resv.match:
-                    for L in layers:
-                        put_(occ[L].get(nb))
-    if R.near is not None:
-        # (FINE: another lane's track too near a track of this route, a via too near one; a track too near its via)
-        for L, p in pts1:
-            og = occ[L].get
-            x, y = p
-            out.update([og((x + a_, y + c_)) for a_, c_ in near_tt(R, p)])
-        # (...a via too near a track of the route: each via asked whether it stands at one of the steps near_tv gives
-        # off a point of the route -- the vias are few, the steps many)
-        if R.vias and pts1:
-            tv_, rad = _tv_sets(R)
-            P_, pl_ = R.near['P'], R.pad_layer
-            xs, ys = [p[0] for _L, p in pts1], [p[1] for _L, p in pts1]
-            x0, x1, y0, y1 = min(xs) - rad, max(xs) + rad, min(ys) - rad, max(ys) + rad
-            for q, own in R.vias.items():
-                if own in out or not (x0 <= q[0] <= x1 and y0 <= q[1] <= y1):
-                    continue
-                for L, p in pts1:
-                    d = (q[0] - p[0], q[1] - p[1])
-                    if -rad <= d[0] <= rad and -rad <= d[1] <= rad and d in tv_[0 if L == pl_ else 1][(p[0] % P_, p[1] % P_)]:
-                        put_(own)
-                        break
-        if r['via'] is not None:
-            p = r['via']
-            x, y = p
-            for L in layers:
-                og = occ[L].get
-                out.update([og((x + a_, y + c_)) for a_, c_ in near_tv(R, L, p)])
-    if R.nb:
-        # (two tracks a step apart nearer than the rules once drawn off their vias: the other lane's moves -- beside
-        # a track of this route, or beside its via and drawn off it into a track past)
-        for L, p in pts1:
-            if L not in R.nb:
-                continue
-            for d in ORTH:
-                o2 = occ[L].get((p[0] + d[0], p[1] + d[1]))
-                if o2 is not None and o2 != leg and too_near(R, L, p, d, leg, o2):
-                    put_(o2)
-        if r['via'] is not None:
-            p = r['via']
-            for a_, c_ in ORTH:
-                nb = (p[0] + a_, p[1] + c_)
-                for L in layers:
-                    if L not in R.nb:
-                        continue
-                    o = occ[L].get(nb)
-                    if o is None or o == leg:
-                        continue
-                    q = (nb[0] + a_, nb[1] + c_)
-                    o2 = occ[L].get(q)
-                    if o2 is None or o2 == o or o2 == leg:
-                        continue
-                    h, p_ = (R.hx, R.nb[L][1]) if a_ else (R.hy, R.nb[L][2])
-                    if h - p_ - drawn_off(R, L, q, (-a_, -c_), o2) < R.nb[L][0] - 1e-9:
-                        put_(o)
-    out.discard(None)
-    out.discard(leg)
-    return out
+    """the other nets' escapes a bus lane's route stands on, or beside where the rules forbid it (LatticeState.moved_by: on its points, between two vias or sites kept,
+    beside a diagonal step or a via that draws a track off it)"""
+    return set(R.lat.moved_by(R.ver, R.occ, R.vias, R.resv.match, leg, r['pts'], r['via'], list(layers), VIA_BESIDE))
 
 
 def _tv_sets(R):
