@@ -805,11 +805,13 @@ def _board_edge_columns(coord: GridCoord, board_outline, gmin_x: int, gmin_y: in
 
 def _inner_edge_columns(board_info, coord: GridCoord, edge_clearance: float):
     """The cells the board's cut-outs close, and those within `edge_clearance` mm of a milled inner contour (#505: a mill line, no
-    opening: it encloses pads by definition, and its inside is board), columns of each: of the map's own bounds alone, for a contour
-    is mostly as large as the board and the map a window of it"""
+    opening: it encloses pads by definition, and its inside is board), columns of each: of the map's own bounds alone, a cut-out's
+    with the outline's band round them, for either is mostly larger than the window the map is of"""
+    x0, y0, x1, y1 = board_info.board_bounds
+    past = edge_clearance + 5 * coord.grid_step
     for ring in board_info.board_cutouts:
         if len(ring) >= 3:
-            yield edge_ring_columns(ring, coord, edge_clearance)
+            yield edge_ring_columns(ring, coord, edge_clearance, clip_bounds=(x0 - past, y0 - past, x1 + past, y1 + past))
     for ring in getattr(board_info, 'board_edge_contours', None) or []:
         if len(ring) >= 3:
             yield edge_ring_columns(ring, coord, edge_clearance, inside=False, clip_bounds=board_info.board_bounds)
