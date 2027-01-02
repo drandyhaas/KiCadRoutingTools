@@ -127,6 +127,7 @@ def refused():
     t, go, d = np.zeros((rows, ni, nj)), [np.ones((rows, ni, nj)) for _ in range(4)], np.zeros((1, ni, nj))
     none, way, leg = np.zeros((ni, nj), bool), [np.ones((rows, ni, nj))] * 4, (np.zeros(ni * nj), None, np.zeros(ni * nj))
     off = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+    found, one = np.zeros((4, ni * nj)), (np.zeros((rows, ni * nj)), None, leg[0], [leg[0], leg[0]], [(0, 0.0)], False, 0.0, [0], None)
     walk = lambda off=off, unfit=none, into=way, edge=(0, 1): compiled.PairWalk(ni, nj, off, [True] * 4, [True] * 4, [unfit] * 4, [0.0] * 4, 1, into, list(edge), OS.SHUT)     # noqa: E731
     asks = {
         'a row that is none': lambda: compiled.settle_rows(d.copy(), t, go, [rows]),
@@ -139,9 +140,11 @@ def refused():
         'two legs, three offsets': lambda: walk(off=off[:3]),
         'two legs, a table too small': lambda: walk(unfit=none[:, 1:]),
         'two legs, an edge point that is none': lambda: walk(edge=(0, ni * nj)),
-        'two legs on a row that is none': lambda: walk().settle(rows, [1], leg, leg, False),
-        'two legs, a leg too short': lambda: walk().settle(0, [1], leg, (leg[0][1:], None, leg[2]), False),
-        'two legs, a way back from a point that is none': lambda: walk().back(*walk().settle(0, [1], leg, leg, True)[0][1], 0, ni * nj, 0.0),
+        'two legs on a row that is none': lambda: walk().settle(rows, [1], leg, leg),
+        'two legs, a leg too short': lambda: walk().settle(0, [1], leg, (leg[0][1:], None, leg[2])),
+        'two legs to a place that is none': lambda: walk().place(0, 1, 0, ni * nj, found, [one, one], np.stack(go), 0.0, 9.0, 0.0, 99),
+        'two legs to a place, tables of another lattice': lambda: walk().place(0, 1, 0, 0, found[:, 1:], [one, one], np.stack(go), 0.0, 9.0, 0.0, 99),
+        'two legs to a place, one that begins nowhere': lambda: walk().place(0, 1, 0, 0, found, [one, (*one[:4], [(ni * nj, 0.0)], *one[5:])], np.stack(go), 0.0, 9.0, 0.0, 99),
     }
     let = []
     for what, ask in asks.items():

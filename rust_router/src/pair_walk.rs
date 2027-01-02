@@ -1,5 +1,5 @@
 //! Two legs of a pair side by side on a part's lattice (awx/one_pairs.py's `Walk`): what it costs them at the least to come to
-//! every point together, and how they came there.
+//! every point together; and the way to one of them (pair_place.rs).
 //!
 //! N stands one of four offsets from P. From where the two first stand so, each come there by itself, they go on along their
 //! way a step at a time, or round a turn, the one past the other. One table of prices an offset; the sums of the steps along a
@@ -7,14 +7,16 @@
 //! changed since it was asked last. The sums are those the tables of them in numpy were, value by value in the same order (no
 //! fused multiply-add), so that the prices and the ways are the same to the last bit.
 
-use numpy::ndarray::Array3;
-use numpy::{IntoPyArray, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
+use numpy::ndarray::{s, Array2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyReadonlyArray4};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::cell::RefCell;
 
+use crate::pair_place::{place, Ground, Leg as Alone};
+
 /// (the ways a step goes: one_search.WAYS)
-const WAYS: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+pub const WAYS: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 /// (columns gone down side by side, told apart where nothing has changed)
 const BLOCK: usize = 16;
 
@@ -33,39 +35,49 @@ fn least(a: f64, b: f64) -> f64 {
 }
 
 /// a turn of the two: from one offset to another, where P stood before it (from where it stands after), the legs' steps [(way, how many)]
-struct Turn {
-    from: usize,
-    to: usize,
-    at: (isize, isize),
+pub struct Turn {
+    pub from: usize,
+    pub to: usize,
+    pub at: (isize, isize),
     /// whose steps (0 P's, 1 N's): the last of them come by `first` from `here`, those before by `then` from `there`
-    leg: usize,
-    first: usize,
-    here: (isize, isize),
-    then: usize,
-    there: (isize, isize),
-    more: f64,
-    steps: [(usize, usize); 2],
+    pub leg: usize,
+    pub first: usize,
+    pub here: (isize, isize),
+    pub then: usize,
+    pub there: (isize, isize),
+    pub more: f64,
+    pub steps: [(usize, usize); 2],
 }
-
-/// how a pair came to each point, as it is kept: [offset, i, j] a byte (1: they first stand beside one another here; 2: along their way; from 8 on by which turn), the way along by
-/// offset, and [(the offset before, where P stood, P's steps, N's)] of the turns
-type Told<'py> = (Bound<'py, PyArray3<u8>>, Vec<Vec<usize>>, Vec<(usize, (isize, isize), Vec<(usize, usize)>, Vec<(usize, usize)>)>);
 
 #[pyclass]
 pub struct PairWalk {
-    ni: usize,
-    nj: usize,
-    off: [(isize, isize); 4],
-    ok: [bool; 4],
+    pub ni: usize,
+    pub nj: usize,
+    pub off: [(isize, isize); 4],
+    pub ok: [bool; 4],
     /// where P may not stand so, None: nowhere
-    unfit: [Option<Vec<bool>>; 4],
-    by: [f64; 4],
+    pub unfit: [Option<Vec<bool>>; 4],
+    pub by: [f64; 4],
     turned: i32,
     /// [way][row, i, j] what a step costs by the point it comes to
     into: Vec<Py<PyArray3<f64>>>,
     edge: Vec<usize>,
-    shut: f64,
+    pub shut: f64,
 }
+
+/// a leg as `place` is asked of it
+#[derive(FromPyObject)]
+struct Asked<'py>(
+    PyReadonlyArray2<'py, f64>,
+    Option<PyReadonlyArray3<'py, f64>>,
+    PyReadonlyArray1<'py, f64>,
+    [PyReadonlyArray1<'py, f64>; 2],
+    Vec<(usize, f64)>,
+    bool,
+    f64,
+    Vec<usize>,
+    Option<(PyReadonlyArray1<'py, i64>, PyReadonlyArray1<'py, i64>)>,
+);
 
 /// one leg's question: what stands on a point of the row, what a step to it costs beside that by each way, what it costs the leg to come there by itself
 type Leg<'py> = (PyReadonlyArray1<'py, f64>, Option<Vec<PyReadonlyArray1<'py, f64>>>, PyReadonlyArray1<'py, f64>);
@@ -89,13 +101,13 @@ impl PairWalk {
     }
 
     /// (how many steps an offset along way k is)
-    fn size(&self, k: usize) -> usize {
+    pub fn size(&self, k: usize) -> usize {
         let (u, v) = self.off[if k < 2 { 0 } else { 2 }];
         (u.abs() + v.abs()) as usize
     }
 
     /// the way the two go along at offset q, N on the side `hand` of it
-    fn along(&self, q: usize, hand: isize) -> usize {
+    pub fn along(&self, q: usize, hand: isize) -> usize {
         let ks = if self.off[q].1 == 0 { [2, 3] } else { [0, 1] };
         if self.across(ks[0], q) * hand > 0 {
             ks[0]
@@ -105,7 +117,7 @@ impl PairWalk {
     }
 
     /// the turns of the two with N on the side `hand` of their way, in their order
-    fn turns(&self, hand: isize) -> Vec<Turn> {
+    pub fn turns(&self, hand: isize) -> Vec<Turn> {
         let mut out = Vec::new();
         for q in (0..4).filter(|&q| self.ok[q]) {
             let (u, v) = self.off[q];
@@ -211,17 +223,10 @@ impl PairWalk {
         Ok(PairWalk { ni, nj, off, ok, unfit: no, by, turned, into, edge, shut })
     }
 
-    /// WHAT THE TWO COST AT THE LEAST ON ROW r, P there and N its offset from it, by each of `hands` (1, -1: on which side of the way out N is): ([offset, edge point] that, how they came:
-    /// where `told` asks for it). `one`, `two`: the legs' questions
-    fn settle<'py>(
-        &self,
-        py: Python<'py>,
-        r: usize,
-        hands: Vec<i32>,
-        one: Leg,
-        two: Leg,
-        told: bool,
-    ) -> PyResult<Vec<(Bound<'py, PyArray2<f64>>, Option<Told<'py>>)>> {
+    /// WHAT THE TWO COST AT THE LEAST ON ROW r, P there and N its offset from it, by each of `hands` (1, -1: on which side of the way out N is): ([offset, edge point] that, [offset, c] the same of every
+    /// point of the row). `one`, `two`: the legs' questions
+    #[allow(clippy::type_complexity)]
+    fn settle<'py>(&self, py: Python<'py>, r: usize, hands: Vec<i32>, one: Leg, two: Leg) -> PyResult<Vec<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)>> {
         let bad = || PyValueError::new_err("PairWalk.settle: the tables do not fit");
         let (ni, nj) = (self.ni, self.nj);
         let n = ni * nj;
@@ -329,59 +334,55 @@ impl PairWalk {
             }
             self.walked(&t, d, along, &ways, &turns, low, line);
             let d = &*d;
-            let rim = numpy::ndarray::Array2::from_shape_fn((4, self.edge.len()), |(q, e)| d[q * n + self.edge[e]]).into_pyarray(py);
-            let how = if told { Some(self.told(py, &t, d, init, &ways, &turns, line)?) } else { None };
-            out.push((rim, how));
+            let rim = Array2::from_shape_fn((4, self.edge.len()), |(q, e)| d[q * n + self.edge[e]]).into_pyarray(py);
+            out.push((rim, PyArray1::from_slice(py, d).reshape([4, n])?));
         }
         ROOM.with(|r| *r.borrow_mut() = room);
         Ok(out)
     }
 
-    /// (P's points, N's) of the stretch they walk together to P at c, offset q, from the place they first stand beside one another on, and what of its price is for walking it too far apart
-    /// (`far`: what that is at its end); `told` settle's
-    fn back<'py>(
-        &self,
-        py: Python<'py>,
-        marks: PyReadonlyArray3<u8>,
-        along: Vec<Vec<usize>>,
-        turns: Vec<(usize, (isize, isize), Vec<(usize, usize)>, Vec<(usize, usize)>)>,
-        q: usize,
-        c: usize,
-        far: f64,
-    ) -> PyResult<(Vec<usize>, Vec<usize>, f64)> {
-        let _ = py;
-        let (marks, nj) = (marks.as_array(), self.nj as isize);
-        if marks.shape() != [4, self.ni, self.nj] || q > 3 || c >= self.ni * self.nj {
-            return Err(PyValueError::new_err("PairWalk.back: the tables do not fit"));
+    /// THE CHEAPEST WAY OF THE TWO TO ONE PLACE (pair_place.rs): P at point c of row r, N at its offset q from it, on the side `hand` of their way; `found` what coming to each place of that row was found
+    /// to cost (settle). `legs`: of each what stands [row, c], what a step to a point costs more [way, row, c], what a via costs [c], what its way was found to cost [c] on the pads' row and on r, where
+    /// it may begin [(c, price)], whether that is on row r already, and by how much less than found at the most, its pad's own points, the points shut to its tracks [row * n + c] and vias [c]. `go`
+    /// [way, row, i, j] the steps of a leg by itself, `lone` what each costs more; `far` what of the price is for how far apart they end. (its price, [leg] (its points by itself [(row, c)], its via),
+    /// [leg] those beside the other, `far` and what more it pays so), None: it costs `most` or more; and before that, whether looking at `enough` places was enough to say so
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn place(&self, py: Python, r: usize, hand: i32, q: usize, c: usize, found: PyReadonlyArray2<f64>, legs: [Asked; 2], go: PyReadonlyArray4<f64>, lone: f64, most: f64, far: f64, enough: usize)
+        -> PyResult<(bool, Option<(f64, [(Vec<(usize, usize)>, Option<usize>); 2], [Vec<usize>; 2], f64)>)> {
+        let bad = || PyValueError::new_err("PairWalk.place: the tables do not fit");
+        let n = self.ni * self.nj;
+        let into: Vec<PyReadonlyArray3<f64>> = self.into.iter().map(|a| a.bind(py).readonly()).collect();
+        let go = go.as_array();
+        let fits = q < 4 && self.ok[q] && c < n && go.shape()[0] == 4 && go.shape()[2..] == [self.ni, self.nj] && r < go.shape()[1] && into.iter().all(|a| a.as_array().shape()[0] > r);
+        if !fits || found.as_array().shape() != [4, n] {
+            return Err(bad());
         }
-        let (mut q, mut far, mut i, mut j) = (q, far, c as isize / nj, c as isize % nj);
-        let (mut p, mut n) = (vec![(i, j)], vec![(i + self.off[q].0, j + self.off[q].1)]);
-        for _ in 0..8 * (self.ni * self.nj + 1) {
-            let m = marks[[q, i as usize, j as usize]];
-            if m & 1 != 0 {
-                let of = |its: &[(isize, isize)]| its.iter().rev().map(|(a, b)| (a * nj + b) as usize).collect();
-                return Ok((of(&p), of(&n), far));
-            }
-            let (q0, at, sp, sn) = if m & 2 != 0 {
-                let k = along[q][0];
-                (q, (-WAYS[k].0, -WAYS[k].1), vec![(k, 1)], vec![(k, 1)])
-            } else if m >> 3 != 0 {
-                turns[(m >> 3) as usize - 1].clone()
-            } else {
-                break;
-            };
-            far += self.by[q].max(self.by[q0]) * sp.iter().chain(&sn).map(|s| s.1).sum::<usize>() as f64;
-            (q, i, j) = (q0, i + at.0, j + at.1);
-            for (l, steps) in [(&mut p, sp), (&mut n, sn)] {
-                for (w, many) in steps.into_iter().rev() {
-                    for _ in 0..many {
-                        let (a, b) = l[l.len() - 1];
-                        l.push((a - WAYS[w].0, b - WAYS[w].1));
-                    }
+        let row = |k: usize, r: usize| go.slice(s![k, r, .., ..]).to_slice().ok_or_else(bad);
+        let rows = |r: usize| Ok::<_, PyErr>([row(0, r)?, row(1, r)?, row(2, r)?, row(3, r)?]);
+        let here = |k: usize| into[k].as_slice().map(|a| &a[r * n..(r + 1) * n]);
+        let g = Ground { w: self, flat: r == 0, go: [rows(0)?, rows(r)?], into: [here(0)?, here(1)?, here(2)?, here(3)?], lone, found: found.as_slice()? };
+        let tables: Vec<_> = legs.iter().map(|l| (l.0.as_array(), l.1.as_ref().map(|e| e.as_array()))).collect();
+        let mut its = Vec::with_capacity(2);
+        for (l, (t, e)) in legs.iter().zip(&tables) {
+            let t = |r: usize| (r < t.shape()[0] && t.shape()[1] == n).then(|| t.slice_move(s![r, ..]).to_slice()).flatten().ok_or_else(bad);
+            let e = |k: usize, r: usize| e.as_ref().filter(|e| e.shape()[0] == 4 && r < e.shape()[1] && e.shape()[2] == n).and_then(|e| e.slice_move(s![k, r, ..]).to_slice()).ok_or_else(bad);
+            let e = |r: usize| Ok::<_, PyErr>([e(0, r)?, e(1, r)?, e(2, r)?, e(3, r)?]);
+            let shut = match &l.8 {
+                None => [Vec::new(), Vec::new(), Vec::new()],
+                Some((tracks, vias)) => {
+                    let on = |r: usize| tracks.as_slice().map(|t| t.iter().filter(|x| **x >= 0 && **x as usize / n == r).map(|x| *x as usize % n).collect::<Vec<_>>());
+                    [if r == 0 { Vec::new() } else { on(0)? }, on(r)?, vias.as_slice()?.iter().map(|x| *x as usize).collect()]
                 }
+            };
+            let (v, found) = (l.2.as_slice()?, [l.3[0].as_slice()?, l.3[1].as_slice()?]);
+            if v.len() != n || found.iter().any(|f| f.len() != n) || l.4.iter().map(|b| b.0).chain(l.7.iter().copied()).chain(shut[2].iter().copied()).any(|c| c >= n) {
+                return Err(bad());
             }
+            its.push(Alone { t: [t(0)?, t(r)?], e: if l.1.is_some() { Some([e(0)?, e(r)?]) } else { None }, v, found, begins: l.4.clone(), stands: l.5, less: l.6, own: l.7.clone(), shut });
         }
-        Err(PyRuntimeError::new_err(format!("the way of two to point ({i}, {j}) does not trace back")))
+        let [one, two] = <[Alone; 2]>::try_from(its).map_err(|_| bad())?;
+        let (sure, got) = place(&g, &[one, two], (hand * self.turned) as isize, q, c, most, far, enough).map_err(PyRuntimeError::new_err)?;
+        Ok((sure, got.map(|f| (f.x, f.alone.map(|(pts, via)| (pts.into_iter().map(|(there, c)| (if there { r } else { 0 }, c)).collect(), via)), f.beside, f.far))))
     }
 }
 
@@ -548,77 +549,6 @@ impl PairWalk {
             }
             fresh[q * ni..(q + 1) * ni].fill(false);
         }
-    }
-
-    /// one_pairs.packed: how they came to each point, a byte each
-    #[allow(clippy::too_many_arguments)]
-    fn told<'py>(&self, py: Python<'py>, t: &Tables, d: &[f64], init: &[f64], ways: &[usize; 4], turns: &[Turn], cost: &mut [f64]) -> PyResult<Told<'py>> {
-        let (ni, nj) = (self.ni, self.nj);
-        let n = ni * nj;
-        let mut marks = vec![0u8; 4 * n];
-        for q in 0..4 {
-            let (d, m) = (&d[q * n..(q + 1) * n], &mut marks[q * n..(q + 1) * n]);
-            for ((m, d), i) in m.iter_mut().zip(d).zip(&init[q * n..(q + 1) * n]) {
-                *m = (*d >= i - 1e-6) as u8;
-            }
-            if !self.ok[q] {
-                continue;
-            }
-            // along: from the point before, both legs a step on
-            let (k, more) = (ways[q], 2.0 * self.by[q]);
-            let (a, b) = WAYS[k];
-            let (is, js) = self.within((-a, -b));
-            let (i2, j2) = self.within(self.off[q]);
-            let (p, s) = (t.step[0][k], t.step[1][k]);
-            for i in is.start.max(i2.start)..is.end.min(i2.end) {
-                for j in js.start.max(j2.start)..js.end.min(j2.end) {
-                    let c = i * nj + j;
-                    let o = ((i as isize + self.off[q].0) as usize * nj) as isize + j as isize + self.off[q].1;
-                    let mut x = p[c] + s[o as usize];
-                    if more != 0.0 {
-                        x += more;
-                    }
-                    let x = least(x, self.shut);
-                    let f = (i as isize - a) as usize * nj + (j as isize - b) as usize;
-                    if (x + d[f] - d[c]).abs() < 1e-5 {
-                        m[c] |= 2;
-                    }
-                }
-            }
-        }
-        for (k, u) in turns.iter().enumerate().rev() {
-            // (of several the first: written last)
-            let (is, js) = t.turn_within(u);
-            if js.is_empty() {
-                continue;
-            }
-            for i in is {
-                let c = &mut cost[..js.len()];
-                t.turn_cost(u, i, &js, c);
-                let f = ((i as isize + u.at.0) as usize * nj) as isize + u.at.1;
-                let w = &d[u.from * n..(u.from + 1) * n][(f + js.start as isize) as usize..(f + js.end as isize) as usize];
-                let at = u.to * n + i * nj;
-                let (x, m) = (&d[at + js.start..at + js.end], &mut marks[at + js.start..at + js.end]);
-                for (((x, m), w), c) in x.iter().zip(m).zip(w).zip(c) {
-                    if (*c + w - x).abs() < 1e-5 {
-                        *m = *m & 7 | (k as u8 + 1) << 3;
-                    }
-                }
-            }
-        }
-        let marks = Array3::from_shape_vec((4, ni, nj), marks).map_err(|e| PyValueError::new_err(format!("{e}")))?.into_pyarray(py);
-        let how = turns
-            .iter()
-            .map(|u| {
-                let its = u.steps.iter().copied().filter(|s| s.1 > 0).collect::<Vec<_>>();
-                if u.leg == 0 {
-                    (u.from, u.at, its, Vec::new())
-                } else {
-                    (u.from, u.at, Vec::new(), its)
-                }
-            })
-            .collect();
-        Ok((marks, ways.iter().map(|k| vec![*k]).collect(), how))
     }
 }
 

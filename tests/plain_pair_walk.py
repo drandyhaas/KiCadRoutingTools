@@ -1,5 +1,8 @@
 """plain_pair_walk.py -- two legs of a pair side by side on a lattice, in plain numpy a table at a time: what the compiled walk (rust_router/src/pair_walk.rs, asked through awx/one_pairs.Walk)
-is held against. Every sum is made in the order that one makes it in, so the two are the same to the last digit."""
+is held against. Every sum is made in the order that one makes it in, so the two are the same to the last digit. And the way of the two to one place (rust_router/src/pair_place.rs, Walk.place) by
+tables settled anew for the question, the whole lattice's (place)."""
+import types
+
 import numpy as np
 
 SHUT, WAYS = 1e5, ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -23,8 +26,8 @@ def settle(W, one, two, r, hands=(1, -1)):
     """{hand: (D, first, along, turns)} on row r: D [offset] [i, j] the least the two legs cost together, P there and N its offset from it; `first` where they stand beside each other first; `along` [offset]
     [(way, what the step to each point costs)], `turns` [(offset before, after, where P stood before, from here, what it costs, P's steps, N's)]: what D is made of"""
     s, shape, here = W.s, (W.s.ni, W.s.nj), (0, 0)
-    P, N = ([s.into[k][r] + q[1][r].reshape(shape) + (0.0 if q[3] is None else q[3][0][k][r].reshape(shape)) for k in range(4)] for q in (one, two))
-    dP, dN = (q[4][r].reshape(shape) for q in (one, two))
+    P, N = ([s.into[k][r] + q.T[r].reshape(shape) + (0.0 if q.E is None else q.E[0][k][r].reshape(shape)) for k in range(4)] for q in (one, two))
+    dP, dN = (q.D[r].reshape(shape) for q in (one, two))
 
     def least(x, y, at, more=0.0, unfit=None):
         z = summed(x, here, y, at)
@@ -104,3 +107,46 @@ def back(W, told, q, c):
                 for _t in range(n):
                     L.append((L[-1][0] - WAYS[k][0], L[-1][1] - WAYS[k][1]))
     return [a * nj + b for a, b in P[::-1]], [a * nj + b for a, b in N[::-1]], far
+
+
+def place(W, legs, r, h, i):
+    """Walk.place's answer, by tables: each leg's ways settled over its two rows with what is shut to it shut, the two together from them, and the way traced back; None where there is none"""
+    s, go, its, q = W.s, W.s.go if W.leg_go is None else W.leg_go, [], int(W.rim[h][0][i])
+    for L, begins, stands, shut, *_least in legs:
+        T, A, V, at = L.T.copy(), L.alone.copy(), L.V.copy(), r if stands else 0
+        if shut is not None:
+            for X in (T, A):
+                X.reshape(-1)[[c for c in shut[0].tolist() if c < X.size]] += SHUT
+            V[shut[1]] += SHUT
+        D, d = np.full(T.shape, SHUT), np.full((1, s.ni, s.nj), SHUT)
+        for c, x in begins:
+            d[0, c // s.nj, c % s.nj] = min(x, SHUT)
+        D[at] = s._relax(d, A.reshape(-1, s.ni, s.nj), slice(at, at + 1), L.E, go).reshape(-1)
+        if at != r:
+            d = np.minimum(D[0] + V, SHUT).reshape(1, s.ni, s.nj)
+            d[:, 0, :] = d[:, -1, :] = d[:, :, 0] = d[:, :, -1] = SHUT
+            D[r] = s._relax(d, A.reshape(-1, s.ni, s.nj), slice(r, r + 1), L.E, go).reshape(-1)
+        its.append(types.SimpleNamespace(T=T, E=L.E, D=D, A=A, V=V, begins=dict(begins), at=at))
+    told, c = settle(W, *its, r, (h,))[h], int(W.edge[i])
+    x = float(told[0][q].reshape(-1)[c])
+    if x >= SHUT / 2:
+        return None
+    *beside, far = back(W, told, q, c)
+
+    def alone(o, c):
+        """as Side.trace and Side.back go: a via where one leads here, straight on, then the ways in their order"""
+        row, pts, via, last, D = r, [(r, c)], None, None, o.D
+        while not (row == o.at and c in o.begins and D[row, c] >= o.begins[c] - 1e-6):
+            (i, j), got = divmod(c, s.nj), None
+            for k in ([last] if last is not None else []) + [k for k in range(4) if k != last]:
+                a, b = i - WAYS[k][0], j - WAYS[k][1]
+                if 0 <= a < s.ni and 0 <= b < s.nj and D[row, a * s.nj + b] < SHUT / 2 \
+                        and abs(D[row, a * s.nj + b] + go[k, row, a, b] + o.A[row, c] + (o.E[0][k][row, c] if o.E is not None else 0.0) - D[row, c]) < 1e-5:
+                    got = row, a * s.nj + b, k
+                    break
+            if row != o.at and 0 < i < s.ni - 1 and 0 < j < s.nj - 1 and D[0, c] + o.V[c] <= D[row, c] + 1e-5:
+                got, via = (0, c, None), c
+            row, c, last = got
+            pts.append((row, c))
+        return pts[::-1], via
+    return x, [alone(o, p[0]) for o, p in zip(its, beside)], beside, far

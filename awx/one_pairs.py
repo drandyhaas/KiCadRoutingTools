@@ -39,6 +39,9 @@ class Pair(Leg):
 
 
 WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))           # (one_search's)
+LATER = 1e-4            # (so much cheaper a point of its way a leg that stands goes on from there than from the one before)
+TOLD = 1 << 26          # (bytes: Told)
+ENOUGH = 2              # (one in so many places of a lattice looked at for one place to come out, and the question is settled for all: as long as that takes)
 
 
 def before(x, a, b):
@@ -48,44 +51,27 @@ def before(x, a, b):
     return out
 
 
-class Stand:
-    """TABLES THAT STAND FROM ONE QUESTION TO THE NEXT: the one of that name and shape, whatever is in it. What a question of two legs is asked of is made thousands of times: a table of a
-    hundred kilobytes made anew is asked of the system and given back each time (freed_memory.SPARING), three times the time of what is written into it"""
-    MOST = 1 << 25          # (bytes: a few sides' tables; over that all go, and the next question makes its own)
+class Told:
+    """WHAT EVERY PLACE OF A ROW COSTS TWO LEGS at one end, as long as a pair is asked (Walk.settle), `its` {question: tables} as far as TOLD bytes go, one that has gone settled again: as they were found
+    ((row, hand): that), and round one that is held to its way, where that is too far to look for (Pairs.both: each leg's by itself too). `rim`: what those say of the rim alone, small, for good -- by
+    that the most are ruled out"""
 
     def __init__(self):
-        self.its, self.bytes = {}, 0
-
-    def __call__(self, name, shape):
-        if (name, shape) not in self.its:
-            if self.bytes > self.MOST:
-                self.__init__()
-            self.its[name, shape] = np.empty(shape)
-            self.bytes += self.its[name, shape].nbytes
-        return self.its[name, shape]
+        self.its, self.rim = Held(TOLD), {}
 
 
-STAND = Stand()
+class Asked:
+    """A LEG AT ONE END AS THINGS STAND (Pairs.asked_end): `start` the points it may begin by, what stands `T` [row, c], what a via costs `V` [c], what it costs to put off those there `E` (Side.reach),
+    `alone` T with the price of a leg by itself, `D` [row, c] what its way to each point costs by itself"""
+    __slots__ = ('start', 'T', 'V', 'E', 'alone', 'D')
+
+    def __init__(self, start, T, V, E, alone):
+        self.start, self.T, self.V, self.E, self.alone, self.D = start, T, V, E, alone, None
 
 
-class Kept:
-    """THE ANSWERS OF ONE PAIR'S QUESTIONS AT ONE END (Pairs.together) as long as it is asked: what each says of the rim, `rim` {question: ..}, small, for
-    good -- by that alone the most are ruled out --, and what a way is traced back by, PACKED (packed), as far as HELD bytes go: one question goes round among
-    more answers than a few, the one that stood longest is the next one wanted"""
-    HELD = 1 << 26
-
-    def __init__(self):
-        self.rim, self.small = {}, Held(self.HELD)
-
-    def __call__(self, key, ask):
-        """the answer to `key`, packed (its legs, `told`, what it was asked with), or asked now"""
-        return self.small(key, ask)
-
-
-def packed(r, legs, told, shut):
-    """an answer (Pairs.together) on row r as little of it as a way is traced back by: of each leg what it cost to come to each point, on that row and the pads'; of
-    the two together (`told`, Walk.settle's) how they came there, a byte a point. The rest is the question's own with `shut` (the points of what stands) shut"""
-    return {'marks': {h: how for h, (_rim, how) in told.items()}, 'shut': shut, 'legs': [it if len(it) == 3 else (it[2][0], it[2][r]) for it in legs]}
+def own_points(start):
+    """the points a ball's pad reaches at once"""
+    return [q for c, _x, p, o in start for q in (c, *p, *o)]
 
 
 class Walk:
@@ -144,56 +130,55 @@ class Walk:
                         self.rim[g][0][i], self.rim[g][1][i] = q, j
 
     def alone(self, T, start):
-        """T with the price of a leg by itself on every point but those its pad reaches at once; of SomeRows in tables that stand (STAND)"""
-        own = [q for c, _x, p, o in start for q in (c, *p, *o)]
-        if not isinstance(T, SomeRows):
-            T = T + self.single * self.step
-            T[:, own] -= self.single * self.step
-            return T
-        out = SomeRows()
-        for n, (r, t) in enumerate(T.items()):
-            t = out[r] = np.add(t, self.single * self.step, out=STAND(('alone', n), t.shape))
-            t[own] -= self.single * self.step
-        return out
+        """T with the price of a leg by itself on every point but those its pad reaches at once"""
+        T = T + self.single * self.step
+        T[:, own_points(start)] -= self.single * self.step
+        return T
 
     def alone_cost(self, pts, start):
-        own = {q for c, _x, p, o in start for q in (c, *p, *o)}
+        own = set(own_points(start))
         return self.single * self.step * sum(a[0] == b[0] and b[1] not in own for a, b in zip(pts, pts[1:]))
 
-    def rims(self, one, two, rows, far=()):
-        """{hand: [row, edge point]} the least that two legs, records of asked_end, cost to walk together to there by that hand, SHUT on a row that is none of `rows`; on those of `far` no more than
-        what each of the two costs by itself at the least (one_search.Rows.low)"""
+    def rims(self, one, two, rows, far=(), told=None):
+        """{hand: [row, edge point]} the least that two legs (Asked) cost to walk together to there by that hand, SHUT on a row that is none of `rows`; on those of `far` no more than
+        what each of the two costs by itself at the least (one_search.Rows.low). `told` (Told): kept there what every place of those rows costs"""
         at = {h: np.full((self.s.nl, len(self.edge)), SHUT) for h in self.rim}
         for r in rows:
             if r in far:
                 for h, (q, j) in self.rim.items():
-                    low = [leg[4].low()[self.edge] for leg in (one, two)]
+                    low = [leg.D.low()[self.edge] for leg in (one, two)]
                     at[h][r] = np.where(q >= 0, np.minimum(low[0] + low[1][np.maximum(j, 0)], SHUT), SHUT)
                 continue
-            for h, (rim, _how) in self.settle(one, two, r).items():
+            for h, (rim, whole) in self.settle(one, two, r).items():
                 q = self.rim[h][0]
                 at[h][r] = rim[np.maximum(q, 0), np.arange(len(q))]
+                if told is not None:
+                    told.its((r, h), lambda whole=whole: whole)
         return at
 
-    def settle(self, one, two, r, hands=(1, -1), told=False):
-        """{hand: ([offset, edge point] of each of `hands` the least the two cost together ON ROW r, P there and N its offset from it, N on that side of the way they go; how they came to every point
-        there, where it is asked for (`told`))}: `one`, `two` the legs' records (asked_end), D [row, c] in them each leg's by itself. A pair keeps its hand: from where N stands the hand says which way the
-        two are going, and that neither turns back nor has N pass before P's nose to its other side -- a way that crosses itself, found cheapest, was no way at all (pair_walk.rs)"""
+    def settle(self, one, two, r, hands=(1, -1)):
+        """{hand: ([offset, edge point] of each of `hands` the least the two cost together ON ROW r, P there and N its offset from it, N on that side of the way they go; the same of every point of the
+        row)}: `one`, `two` the legs (Asked), D in them each leg's by itself. A pair keeps its hand: from where N stands the hand says which way the two are going, and that neither turns back nor has N
+        pass before P's nose to its other side -- a way that crosses itself, found cheapest, was no way at all (pair_walk.rs)"""
         whole = np.ascontiguousarray
-        legs = [(whole(q[1][r]), None if q[3] is None else [whole(q[3][0][k][r]) for k in range(4)], whole(q[4][r])) for q in (one, two)]
-        return dict(zip(hands, self.two.settle(r, list(hands), *legs, told)))
+        legs = [(whole(q.T[r]), None if q.E is None else [whole(q.E[0][k][r]) for k in range(4)], whole(q.D[r])) for q in (one, two)]
+        return dict(zip(hands, self.two.settle(r, list(hands), *legs)))
 
-    def back(self, told, h, q, c):
-        """(P's points, N's) [c] of the stretch they walk together to P at c, offset q, from the place they first stand beside one another on, and what of its price is for walking it too far
-        apart; `h` the hand they come out by, `told` a packed answer"""
-        return self.two.back(*told['marks'][h], q, int(c), float(self.far[q]))
+    def place(self, legs, found, r, h, i, most, enough=1 << 60):
+        """THE CHEAPEST WAY OF THE TWO ON ROW r OUT AT EDGE POINT i by hand `h`, and nothing else (pair_place.rs): (was it enough to look at `enough` places of the lattice, (what it costs, [leg] (its points
+        by itself, its via), [leg] those beside the other, what of the price is for walking it too far apart) or None: `most` or more). `legs`: [(leg (Asked), where it begins [(point, price)], does it
+        stand on that row already, the points shut to it or None, what its way to each point of the pads' row and of r costs by itself at the least, but for so much)], `found`: what each place of r costs
+        the two at the least"""
+        q = int(self.rim[h][0][i])
+        its = [(L.T, None if L.E is None else L.E[0], L.V, list(D), begins, stands, less, own_points(L.start), shut) for L, begins, stands, shut, D, less in legs]
+        return self.two.place(r, h, q, int(self.edge[i]), found, its, self.s.go if self.leg_go is None else self.leg_go, self.single * self.step, most, float(self.far[q]), enough)
 
 
 class Pairs:
     """Search's half for them"""
 
     def asked_end(self, end, L, net, walk, bare=False, rows=None):
-        """[start, T, V, E, D] of one leg by itself as things stand, or on the bare array, its price for being alone in T and D"""
+        """one leg by itself as things stand, or on the bare array (Asked), its ways (`rows`: to those alone; None: each once it is read, one_search.Rows)"""
         s, start, more = end
         if bare:
             T, V, E = np.zeros((s.nl, s.n)), 0.0, None
@@ -201,13 +186,10 @@ class Pairs:
         else:
             T, V, E = self.maps(s, L.num, net if net in self.shared else None)
         free, V = V, np.where(s.place(net), V + self.VIA + more, SHUT)
-        return self.led(s, walk, [start, T, V if bare else self.via_there(s, net, V, free), E], rows)
-
-    def led(self, s, walk, q, rows=None):
         self.asked += 1
-        start, T, V, E = q[:4]
-        alone = walk.alone(T, start)
-        return [start, T, V, E, s.ways(start, alone, V, E, (), walk.leg_go)[0] if rows is None else s.reach(start, alone, V, E=E, rows=rows, go=walk.leg_go), alone]
+        q = Asked(start, T, V if bare else self.via_there(s, net, V, free), E, walk.alone(T, start))
+        q.D = s.ways(start, q.alone, q.V, E, (), walk.leg_go)[0] if rows is None else s.reach(start, q.alone, q.V, E=E, rows=rows, go=walk.leg_go)
+        return q
 
     def steps_out(self, walk, legs):
         """the steps that a leg of a pair by itself takes out of a part, `legs` [(leg, its end there)]: a lane's (Side.go). But where, with nobody there, each of the two
@@ -218,7 +200,7 @@ class Pairs:
         if s.go_apart is s.go:
             return s.go
         got = [self.asked_end(end, L, L.net, walk, True, [0]) for L, end in legs]
-        if not all((q[4][0][walk.edge] < NONE).any() for q in got):
+        if not all((q.D[0][walk.edge] < NONE).any() for q in got):
             return s.go
         rims = walk.rims(*got, [0])
         if any((rims[h][0][q >= 0] < NONE).any() for h, (q, _j) in walk.rim.items()):
@@ -245,12 +227,13 @@ class Pairs:
         far = [set() if bare or len([r for r in rs if r]) <= s.FEW else {r for r in rs if r} for s, rs in zip(sides, rows)]
 
         def walks():
-            """(the legs each by itself, [end] {hand: [row, edge point] the least they cost to there, walking together})"""
+            """(the legs each by itself, [end] {hand: [row, edge point] the least they cost to there, walking together}, [end] what each place of a row costs them: Walk.rims's `told`)"""
             got = [[self.asked_end(end, L, L.net, w, bare, None if f else r) for end, w, r, f in zip(L.ends, P.walk, rows, far)] for L in (P, P.leg)]
-            return got, [W.rims(got[0][e], got[1][e], rows[e], far[e]) for e, W in enumerate(P.walk)]
+            told = [Told() for _W in P.walk]
+            return got, [W.rims(got[0][e], got[1][e], rows[e], far[e], told[e]) for e, W in enumerate(P.walk)], told
         # (with nobody there both are the same all search long: what they cost to the edge is kept, and what was asked of a place to come out)
         bare_ = self._bare.get((k, str(rows))) if bare else None
-        got, rims = walks() if bare_ is None else (None, bare_[0])
+        got, rims, told = walks() if bare_ is None else (None, bare_[0], None)
         done = {} if bare_ is None else bare_[1]
         if bare and bare_ is None:
             self._bare[k, str(rows)] = rims, done
@@ -268,14 +251,14 @@ class Pairs:
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
 
         def work_out(e, r):
-            for h, row in P.walk[e].rims(got[0][e], got[1][e], [r]).items():
+            for h, row in P.walk[e].rims(got[0][e], got[1][e], [r], told=told[e]).items():
                 rims[e][h][r] = row[r]
             for hs, t in hands.items():
                 C.renew(t, e, r, to_end(e, hs[e], slice(r, r + 1))[0])
         C.leave({(e, r) for e, rs in enumerate(far) for r in rs}, work_out)
         if not bare:
             self.told_there(k, C, hands.values())
-        got_, seen, kept = {}, set(), (Kept(), Kept())
+        got_, seen = {}, set()
         while True:             # (every question makes one place at one end dearer or answers: there are so many and no more)
             best = None
             for hs, h in hands.items():
@@ -297,8 +280,8 @@ class Pairs:
                 seen.add(key)
                 if key not in done:
                     if got is None:
-                        got, _rims = walks()
-                    done[key] = self.together(sides[e], P.walk[e], got[0][e], got[1][e], rims[e], r, i, h_, kept[e])
+                        got, _rims, told = walks()
+                    done[key] = self.together(sides[e], P.walk[e], got[0][e], got[1][e], r, i, h_, told[e])
                 if done[key][0] > 1e-9:
                     for h in hands:
                         if h[e] == h_:
@@ -311,94 +294,100 @@ class Pairs:
                     {'via': {}, 'tip': kind[2], 'on': kind[3], 'dive': dive, 'thru': None, 'mid': mid,
                      'leg': ([f[2] for f in found], tuple(int(P.walk[e].rim[h_][1][i]) for e, _r, i, h_ in its), hs, sum(f[3] for f in found))}
 
-    def both(self, s, W, one, two, told, r, i, h):
-        """(P's end, N's end, how many of their points each runs alone, what they pay for walking together too far apart) as found, P out at edge
-        point i of row r by hand h"""
-        pP, pN, far = W.back(told, h, int(W.rim[h][0][i]), int(W.edge[i]))
+    def begins(self, s, L, shut=None):
+        """{point: (price, the points before it)} where leg L may begin by itself (Side.first), the points `shut` ([row * n + c], [c]) shut to it"""
+        t, at = L.alone[0], None if shut is None else shut[0][:np.searchsorted(shut[0], s.n)]
+        if at is None or not len(at):
+            return s.first(L.start, L.alone, L.E)
+        was = t[at]
+        t[at] += SHUT
+        got = s.first(L.start, L.alone, L.E)
+        t[at] = was
+        return got
+
+    def both(self, W, legs, told, r, i, h, most, key=None):
+        """(P's end, N's end, how many of their points each runs alone, what they pay for walking together too far apart, what it all costs) of their cheapest way, P out at edge point i of row r by
+        hand h; None: `most` or more. `legs`: [(leg (Asked), where it begins (begins), None, the points shut to it or None) or, of one that stands (held_to), (leg, the prices {c: ..} of the points on row r
+        it may go on from, its way to there (points, via), None)]; `told` (Told); `key`: what one leg stands by, where one does.
+        LOOKED FOR BACK FROM THAT PLACE by what the two were found to cost, which is next to nothing where little is in the way. Where there is much -- somebody to put off, another way out for the ball --
+        that looks at half the lattice, and again for the next place: then the question is settled for every place of the row (anew), and they are read from that"""
+        its = [(L, [(c, x[0] if way is None else x) for c, x in on.items()], way is not None, shut) for L, on, way, shut in legs]
+        sure, got = False, None
+        if key is None or key not in told.rim:
+            found = told.its((r, h), lambda: W.settle(legs[0][0], legs[1][0], r, (h,))[h][1])
+            less = [0.0 if way is None else LATER * len(way[0]) for _L, _on, way, _shut in legs]
+            sure, got = W.place([(*t, (t[0].D[0], t[0].D[r]), x) for t, x in zip(its, less)], found, r, h, i, most, 1 << 60 if key is None else W.s.n // ENOUGH)
+        if not sure:
+            if key in told.rim and told.rim[key][W.rim[h][0][i], i] >= most + 1e-6:
+                return None
+            D, found = told.its(key, lambda: self.anew(W, legs, told, r, h, key))
+            got = W.place([(*t, d, 0.0) for t, d in zip(its, D)], found, r, h, i, most)[1]
+        if got is None:
+            return None
+        x, alone, beside, far = got
         ends, n = [], []
-        for q, p in ((one, pP), (two, pN)):
-            c = p[0]
-            if len(q) > 6:
-                # (a leg that stands: on from a point of the way it was found on, and that way to there: another as cheap to it would take another via)
-                on = s.back(q[6], q[4][r], r, q[5], q[3], c, W.leg_go)
-                stood, v = q[7]
-                pts = stood[:max(k for k, x in enumerate(stood) if x == (r, on[0][1])) + 1] + on[1:]
+        for (_L, on, way, _shut), (pts, v), p in zip(legs, alone, beside):
+            if way is None:
+                pts = [(0, q) for q in on[pts[0][1]][1]] + pts
             else:
-                pts, v = s.trace(q[0], q[4], q[5], q[2], r, c, q[3], W.leg_go)
-            ends.append((pts + [(r, x) for x in p[1:]], v))
+                # (on from a point of the way it was found on, and that way to there: another as cheap to it would take another via)
+                stood, v = way
+                pts = stood[:max(k for k, q in enumerate(stood) if q == pts[0]) + 1] + pts[1:]
+            ends.append((pts + [(r, c) for c in p[1:]], v))
             n.append(len(pts))
-        return ends, n, far
+        return *ends, n, far, x
 
-    def unpacked(self, s, W, legs, got, r):
-        """(P's record, N's, `told`) of a packed answer, from what the question's own `legs` hold: of the leg that stands its row's prices, where it may go on from and its way,
-        of the other its tables with the points that one shuts, made again"""
-        out = []
-        for L, it in zip(legs, got['legs']):
-            if len(it) == 3:
-                out.append([*L[:4], {r: it[0]}, L[5], *it[1:]])
-                continue
-            T, V = self.shut_to(s, L, got['shut'], r)
-            out.append([L[0], T, V, L[3], SomeRows({0: it[0], r: it[1]}), W.alone(T, L[0])])
-        return *out, got
+    def anew(self, W, legs, told, r, h, key):
+        """([leg] what its way to each point of the pads' row and of r costs by itself, what each place of r costs the two) as `both` asks it, settled over all of the two rows; told.rim's `key` with it"""
+        s, its = W.s, []
+        for L, on, way, shut in legs:
+            q = Asked(L.start, SomeRows((x, L.T[x]) for x in (0, r)), L.V, L.E, SomeRows((x, L.alone[x]) for x in (0, r)))
+            if way is not None:
+                q.D = SomeRows({r: s.through(on, r, q.alone, L.E, W.leg_go)})
+            else:
+                st, sv = shut
+                for x in {0, r}:
+                    a, b = np.searchsorted(st, (x * s.n, (x + 1) * s.n))
+                    for T in (q.T, q.alone):
+                        T[x] = T[x].copy()
+                        T[x][st[a:b] - x * s.n] += SHUT
+                q.V = L.V.copy()
+                q.V[sv] += SHUT
+                q.D = s.reach(L.start, q.alone, q.V, E=L.E, rows=[r], go=W.leg_go)
+            its.append(q)
+        told.rim[key], found = W.settle(*its, r, (h,))[h]
+        return [(q.D.get(0, q.D[r]), q.D[r]) for q in its], found
 
-    @staticmethod
-    def shut_to(s, q, shut, r):
-        """(T on the pads' row and on row r, V) of leg record q (asked_end), the points `shut` ([row * n + c], [c]) shut: in tables that stand until the next such question (STAND)"""
-        (st, sv), T = shut, SomeRows()
-        for n, x in enumerate(dict.fromkeys((0, r))):
-            t = T[x] = STAND(('shut to', n), (s.n,))
-            t[:] = q[1][x]
-            a, b = np.searchsorted(st, (x * s.n, (x + 1) * s.n))
-            t[st[a:b] - x * s.n] += SHUT
-        V = STAND('shut to vias', q[2].shape)
-        V[:] = q[2]
-        V[sv] += SHUT
-        return T, V
-
-    def held_to(self, s, q, pts, v, r, go=None):
-        """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself -- but from none in the middle of a long
-        first step out of its ball (one_sides.starts): that step is one piece, its copper and its price asked for whole"""
-        D = q[4]
-        k, first = max((k for k, x in enumerate(pts) if x == (0, v)), default=0) if r else 0, self.begun(pts, q[0])
+    def held_to(self, L, pts, v, r):
+        """leg L (Asked) held to the way `pts` it was found on, from any point of which on row r it may go on by itself -- but from none in the middle of a long
+        first step out of its ball (one_sides.starts): that step is one piece, its copper and its price asked for whole --, as `both` is asked of it"""
+        k, first = max((k for k, x in enumerate(pts) if x == (0, v)), default=0) if r else 0, self.begun(pts, L.start)
         within = range(1, len(first[2]) if first else 1)
         # (of two ways on as cheap the one that leaves later: along the copper that stands)
-        seeds = {c: float(D[a][c]) - 1e-4 * n for n, (a, c) in enumerate(pts[k:]) if a == r and D[a][c] < NONE and k + n not in within}
-        return [*q[:4], SomeRows({r: s.through(seeds, r, q[5], q[3], go)}), q[5], seeds, (list(pts), v)]
+        return L, {c: float(L.D[a][c]) - LATER * n for n, (a, c) in enumerate(pts[k:]) if a == r and L.D[a][c] < NONE and k + n not in within}, (list(pts), v), None
 
-    def together(self, s, W, one, two, rims, r, i, h, kept):
-        """(what it costs more than found (`rims`: Walk.rims), P's end, N's end, what their single stretches cost) for the pair to come out so: as found where its
-        legs do not meet; else one of them stands, as far as it runs alone, and the other is asked again round it, the cheaper way about. `kept` (Kept):
-        what was asked so for one place to come out answers for every other on that row, as long as the leg that stands is the same"""
-        def meet(ends):
-            (pts, v), (pts2, v2) = ends
-            return s.in_shadow(self.bare(s, pts, one[0]), v, self.bare(s, pts2, two[0]), v2)
+    def together(self, s, W, one, two, r, i, h, told):
+        """(what it costs more than found, P's end, N's end, what their single stretches cost) for the pair to come out on row r at edge point i by hand h: as found where its
+        legs do not meet; else one of them stands, as far as it runs alone, and the other is asked again round it, the cheaper way about. `told` (Told)"""
+        def meet(one_, two_):
+            (pts, v), (pts2, v2) = one_, two_
+            return s.in_shadow(self.bare(s, pts, one.start), v, self.bare(s, pts2, two.start), v2)
 
         def alone(ends, n, far):
-            return far + sum(W.alone_cost(e[0][:m], q[0]) for e, m, q in zip(ends, n, (one, two)))
-        ends, n, far = self.both(s, W, one, two, kept(('found', r, h), lambda: packed(r, (), W.settle(one, two, r, (h,), True), None)), r, i, h)
-        if not meet(ends):
+            return far + sum(W.alone_cost(e[0][:m], q.start) for e, m, q in zip(ends, n, (one, two)))
+        *ends, n, far, was = self.both(W, [(L, self.begins(s, L), None, None) for L in (one, two)], told, r, i, h, SHUT)
+        if not meet(*ends):
             return 0.0, *ends, alone(ends, n, far)
-        q, was, best = int(W.rim[h][0][i]), float(rims[h][r, i]), (SHUT, None, None, 0.0)
+        best = SHUT, None, None, 0.0
         for k, (L, o) in enumerate(((one, two), (two, one))):
             pts, v = ends[k][0][:n[k]], ends[k][1]
-            while True:
-                key = k, r, tuple(pts), v, h            # (by this hand alone: the way of the leg that stands was found by it, and by the other it is another)
-
-                def ask(key=key, L=L, o=o, pts=pts, v=v):
-                    shut = s.shadow(self.bare(s, pts, L[0]), v)
-                    stood, asked = self.held_to(s, L, pts, v, r, W.leg_go), self.led(s, W, [o[0], *self.shut_to(s, o, shut, r), o[3]], [r])
-                    # (kept is what is the answer's own: the tables of the two legs as they were asked first are there as long as the question)
-                    way = 1 if L is one else -1
-                    told = W.settle(*(stood, asked)[::way], r, (h,), True)
-                    kept.rim[key] = told[h][0]
-                    return packed(r, ((stood[4][r], *stood[6:]), (asked[1], asked[2], asked[4], asked[5]))[::way], told, shut)
-                if key not in kept.rim:
-                    kept(key, ask)
-                x = float(kept.rim[key][q][i])
-                if x >= NONE or x - was >= best[0]:
+            while best[0] > 1e-9:
+                shut = s.shadow(self.bare(s, pts, L.start), v)
+                got = self.both(W, [self.held_to(L, pts, v, r), (o, self.begins(s, o, shut), None, shut)][::-1 if k else 1], told, r, i, h, min(NONE, was + best[0]), (k, r, h, v, tuple(pts)))
+                if got is None:
                     break
-                e2, n2, far = self.both(s, W, *self.unpacked(s, W, (one, two), kept(key, ask), r), r, i, h)
-                if not meet(e2):
+                *e2, n2, far, x = got
+                if not meet(*e2):
                     best = max(0.0, x - was), *e2, alone(e2, n2, far)
                     break
                 # (it went on alone into the other's way: with that stretch there too, as long as it grows)

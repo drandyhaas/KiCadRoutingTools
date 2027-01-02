@@ -21,7 +21,7 @@ import collections
 
 import numpy as np
 
-from one_pairs import Kept, Leg, Walk
+from one_pairs import Leg, Told, Walk
 from one_parties import NONE, SHUT, On, Pad
 
 LAST = 50.0         # (vias: what only one with no other way pays)
@@ -187,7 +187,8 @@ class Leaving:
         there is none. The ways on of legs that need none (out on the balls' own layer) are left out"""
         s, W = b.side, b.walk
         one, two = (self.asked_end(L.ends[0], L, L.net, W) for L in b.legs)
-        rims, kept = W.rims(one, two, range(s.nl)), Kept()
+        told = Told()
+        rims = W.rims(one, two, range(s.nl), told=told)
         run = [self.others['on', k].run[s] for k in b.keys]
         at = {}
         for h, (q, j) in W.rim.items():
@@ -199,7 +200,7 @@ class Leaving:
             if x >= NONE:
                 return None
             r, i = divmod(i, len(W.edge))
-            more, *ends, _single = self.together(s, W, one, two, rims, r, i, h, kept)
+            more, *ends, _single = self.together(s, W, one, two, r, i, h, told)
             if more <= 1e-9:
                 break
             at[h][r, i] += more

@@ -459,12 +459,13 @@ decides which.
 | Class or function | Computes | Called by |
 |---|---|---|
 | `settle_rows`, `BareRow` | A lane's prices settled along the straight runs of a part's lattice; the same on a layer with nobody on it | `awx/one_search.py` (`Side._relax`, `Side.bare`) |
-| `Footing`, `SideCounts`, `cast` | The points a track or a via shuts to others, how often each is shut by whom, and what standing there costs | `awx/one_search.py` (`Side`) |
+| `Footing`, `SideCounts`, `cast`, `stood_on` | The points a track or a via shuts to others, how often each is shut by whom, and what standing there costs | `awx/one_search.py` (`Side`) |
 | `EndsChoice`, `lanes_crossed` | The cheapest of all ways from one part's rim to another's, over every pair of layers and places; which lanes of its bus it is out of order with | `awx/one_search.py` (`Choice`, `Gap`) |
-| `PairWalk` | The least that the two legs of a pair cost side by side, round their turns, and the way back | `awx/one_pairs.py` (`Walk`) |
+| `PairWalk` | The least that the two legs of a pair cost side by side, round their turns, to every place of a row; and their cheapest way to one place, looked for back from there, with one leg held to its way and the other kept off it | `awx/one_pairs.py` (`Walk`) |
 | `Standing` | How far everything that stands on the board is from a point, on every layer | `awx/round_room.py` (`Beside`) |
 | `LaneGround`, `LaneTree`, `LanePassages`, `lines_across`, `gone_over`, `distinct`, `ways_cost` | The shortest ways between two parts past what stands there, which of them cross a line, pass a point or go through a passage, and what that costs | `awx/lane_ways.py`, `awx/one_sides.py` |
-| `WayBook` | Of all that is laid on no lattice: who comes too near a track or a via, whose way another line goes over | `awx/one_buses.py`, `awx/one_parties.py` |
+| `WayBook` | Of all that is laid on no lattice: who comes too near a track or a via, whose way another line goes over, whose vias stand beside one | `awx/one_buses.py`, `awx/one_parties.py` |
+| `owed_by_length` | What a lane owes, or saves, by how long it is, in a group that is drawn out to one another | `awx/one_matched.py` (`Owing`) |
 
 The arguments are described in the sources; arrays that do not fit one another
 are refused.
@@ -477,6 +478,7 @@ are refused.
 | `plan_search_over` | Nothing: it gives back the tables `plan_search` keeps from one search to the next, once a plan is made | `py_router/plan_together.py` |
 | `CellTable`, `CellMask` | What `plan_search` reads: a table of numbers of every cell of every layer, in tiles of 32 x 32, a tile of one number that number alone and any other in the least width that holds its numbers; and a set of cells, a bit each | `py_router/plan_together.py` |
 | `CopperWays` | The poured copper of a part of a board, and the shortest way over it between two groups of cells: from cell to cell of one net, through what joins the layers, and through the places where a tie could stand, at its price | `py_router/ground_ties.py` |
+| `WayOut` | Whether a pad has a way out of the view round it, to another pad or into a fill, looked for point by point between what stands on the board | `awx/way_out.py`, for `awx/route_bus.py` |
 | `cage_test`, `far_cage_test` | The bus step's test of a ball or a pad: is there any way left from it to the rest of its net, at the finest track and via a later step draws | `awx/route_bus.py` |
 | `LatticeState`, `lattice_route` | A ball array's live state on its lattice, and one lane's way out of it | `awx/lattice_ends.py` (`LatticeState`; nothing calls `lattice_route` at present) |
 | `capsule_spans`, `capsule_cells` | The grid cells within a margin of a segment | `py_router/routing_utils.py` |
@@ -509,11 +511,13 @@ src/
 ├── ground.rs             # the free ground of a map in pieces: whether two groups of cells have a way between them at all
 ├── copper_ways.rs        # CopperWays: the shortest ways over poured copper, for the ties between the ground's layers
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
+├── way_out.rs            # awx bus step: a pad's way, looked for point by point before those tests are asked
 ├── lattice_route.rs      # awx: an array's live state on its lattice, a lane's way out, the balls still unserved
 ├── ends_kernels.rs       # awx ends: a lane's prices settled on a lattice
 ├── ends_tables.rs        # awx ends: what a track and a via shut to others on a lattice, counted
 ├── ends_choice.rs        # awx ends: the cheapest of all ways between the rims of two parts
 ├── pair_walk.rs          # awx ends: a pair's two legs walked side by side
+├── pair_place.rs         # awx ends: the cheapest way of a pair's two legs to one place
 ├── standing.rs           # awx ends: how much is free at a point, by everything that stands on the board
 ├── lane_ways.rs          # awx ends: the shortest ways between two parts past what stands there
 └── way_book.rs           # awx ends: who goes across whom between the parts

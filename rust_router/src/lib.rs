@@ -42,6 +42,7 @@ mod tie_sites;
 mod standing;
 mod lane_ways;
 mod ends_tables;
+mod pair_place;
 mod pair_walk;
 mod ends_choice;
 mod way_book;
