@@ -72,7 +72,7 @@ def judged(path, margin=0.0005, passes=False, given=False, sizes=(None, None, No
     token, counting = check_drc._ABS_MARGIN_MM.set(margin), check_drc._WITHIN_MARGIN.set({})
     try:
         if not passes:
-            return drc_rows.rows(path, pcb, 0.2, *floors, given=given, sizes=sizes, nets=wanted)
+            return drc_rows.rows(path, pcb, 0.2, *floors, given=given, sizes=sizes, nets=wanted)[:3]
         keep, raw = check_drc._severity_pass, []
         check_drc._severity_pass = lambda _f, _p, violations, *_a, **_k: (raw.extend(violations) or violations, [], [])
         try:

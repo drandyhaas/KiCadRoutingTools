@@ -7,16 +7,15 @@ own drawn copper, of a tied pad and of the like is sorted out by check_drc's own
 """
 import collections
 import math
-import re
 
 import check_drc as cd
-from board_check import BoardCheck, beside, rules_of
-from design_rules import laser_drilled_span, parse_dru
+from board_check import BoardCheck, beside, on_front, rules_of
+from design_rules import laser_drilled_span, parse_dru, part_scoped_clearance_rule
 from fab_tiers import aspect_ratio_for_drill, physical_fab_floor
 from fix_kicad_drc_settings import fab_edge_floor
 from geometry_utils import via_copper_layers
 from kicad_dru import read_board_track_clearances
-from kicad_parser import pad_drill_capsule
+from kicad_parser import hole_ring_on, pad_drill_capsule
 from margin_layer import asked as margin_asked
 from routing_defaults import NPTH_TO_TRACK_CLEARANCE
 
@@ -33,6 +32,7 @@ NAMES = {
     ('track_width', 'track'): 'track-width', ('via_diameter', 'via'): 'via-size', ('annular_width', 'via'): 'via-annular',
     ('drill_out_of_range', 'via'): 'via-drill-size', ('microvia_drill_out_of_range', 'via'): 'via-drill-size'}
 KIND = {'arc': 'track', 'drawn': 'track'}
+Found = collections.namedtuple('Found', 'bad accepted within by_laser')
 SIZES = ('track_width', 'annular_width', 'via_diameter', 'drill_out_of_range', 'microvia_drill_out_of_range')
 #: ...and the order the rows come in: by kind, and by which thing is looked at first
 ORDER = ('segment-segment', 'of one net', 'via-segment', 'via-via', 'pad-segment', 'pad-via', 'pad-pad', 'via-drill-hole', 'pad-drill-via-drill', 'hole', 'segment-board-edge', 'via-board-edge', 'pad-board-edge', 'track_width', 'sizes')
@@ -44,7 +44,7 @@ def asked(project, names, clearance, net_clearances, least):
     its, classes, class_of, _severities = rules_of(project, names)
     given = ((project.get('board') or {}).get('design_settings') or {}).get('rules') or {}
     # (of a size the project does not name the fab's stands alone)
-    its.update({k: v if isinstance(v := given.get(k), (int, float)) else 0.0 for k in ('min_clearance', 'min_track_width', 'min_via_diameter', 'min_through_hole_diameter', 'min_via_annular_width')})
+    its.update({k: v if isinstance(v := given.get(k), (int, float)) else 0.0 for k in ('min_clearance', 'min_track_width', 'min_via_diameter', 'min_through_hole_diameter', 'min_via_annular_width', 'min_hole_to_hole')})
     its.update(least)
     default = next((c['clearance'] for c in (project.get('net_settings') or {}).get('classes') or () if c.get('name') == 'Default' and c.get('clearance')), 0.0)
     if clearance > max(default, its['min_clearance']) + 1e-9:
@@ -61,15 +61,17 @@ def asked(project, names, clearance, net_clearances, least):
     return its, classes, class_of
 
 
-def floors(pcb, clearance, hole_clearance, sizes=(None, None, None)):
+def floors(pcb, clearance, hole_clearance, sizes=(None, None, None), holes_apart=0.0):
     """What check_drc holds copper to whatever the board's rules say (mm): the sizes the fab can make, or SIZES (a track's width, a via's size, its drill)
-    where they are given; and what copper keeps from a hole with no copper round it, HOLE_CLEARANCE the board's own word for that"""
+    where they are given; what copper keeps from a hole with no copper round it, HOLE_CLEARANCE the board's own word for that; and how far drilled holes
+    stand apart (HOLES_APART; where a rule says how far, at least what the fab can drill)"""
     layers = len(getattr(pcb.board_info, 'copper_layers', None) or ()) or 2
     flat, through = (physical_fab_floor(layers, thickness=t) for t in (None, getattr(pcb.board_info, 'board_thickness', None)))
     track, via, drill = sizes
     return {'track': flat['track_width'] if track is None else track, 'via': flat['via_diameter'] if via is None else via, 'hole': flat['via_drill'] if drill is None else drill,
             'through': through['via_drill'] if drill is None else drill, 'ring': max(0.0, (flat['via_diameter'] - flat['via_drill']) / 2), 'bare': hole_clearance or 0.0,
-            'bare_track': max(NPTH_TO_TRACK_CLEARANCE, clearance), 'bare_via': clearance, 'peg': hole_clearance if (hole_clearance or 0.0) > clearance + 1e-9 else 0.0, 'one_net': clearance, 'every_hole': 1.0}
+            'bare_track': max(NPTH_TO_TRACK_CLEARANCE, clearance), 'bare_via': clearance, 'peg': hole_clearance if (hole_clearance or 0.0) > clearance + 1e-9 else 0.0, 'one_net': clearance, 'every_hole': 1.0,
+            'apart': holes_apart, 'apart_ruled': physical_fab_floor(layers).get('hole_to_hole') or 0.0}
 
 
 def laid(pcb):
@@ -83,20 +85,21 @@ def laid(pcb):
 
 def rows(pcb_file, pcb, clearance, hole_to_hole_clearance, board_edge_clearance, hole_clearance, clearance_margin=0.05, via_hole_clearance=None, check_sizes=True,
          size_margin=0.0, check_pad_edge=False, net_clearances=None, nets=None, sizes=(None, None, None), respect_edge_severity=True, given=False):
-    """(the rows that count, those KiCad says and check_drc accepts, [the two nets and the shortfall of each pair within the tolerance]). NETS:
-    only rows with one of these in them (net ids; None: all). GIVEN: the tracks and vias of PCB are not those of the file"""
+    """The rows that count, those KiCad says and check_drc accepts, [the two nets and the shortfall of each pair within the tolerance], and how many pairs of
+    holes drilled by laser stand nearer together than others may (`Found`). NETS: only rows with one of these in them (net ids; None: all). GIVEN: the tracks and vias of PCB are not those of the file"""
     edge = max(board_edge_clearance, fab_edge_floor()) if board_edge_clearance > 0 else max(clearance, fab_edge_floor())
     hole = hole_clearance if via_hole_clearance is None else via_hole_clearance
     with open(pcb_file, 'rb') as f:
         on = BoardCheck(f.read(), laid(pcb) if given else None)
     project, rules, _refused = beside(pcb_file)
-    its, classes, class_of = asked(project, on.nets(), clearance, net_clearances, {'min_hole_to_hole': hole_to_hole_clearance, 'min_hole_clearance': hole or 0.0, 'min_copper_edge_clearance': edge})
-    own = floors(pcb, clearance, hole_clearance, sizes)
+    its, classes, class_of = asked(project, on.nets(), clearance, net_clearances, {'min_hole_clearance': hole or 0.0, 'min_copper_edge_clearance': edge, **on_front(rules)})
+    own = floors(pcb, clearance, hole_clearance, sizes, hole_to_hole_clearance)
     got = on.check(its, classes, class_of, rules, {}, as_written=True, floors=own)
     its = _Rows(pcb, clearance, clearance_margin, nets, hole_to_hole_clearance, check_pad_edge, size_margin, cd.project_rule_severities(pcb_file), given, own)
     its.of_class = {name: classes[k]['clearance'] for name, k in zip(on.nets(), class_of)}
     its.of_tracks = {r.name for r in read_board_track_clearances(pcb_file)[0]} if rules else ()
-    its.placed = {r.name for r in (parse_dru(rules)[0] if rules else ()) if re.search(r'Courtyard|Area\(|memberOfFootprint|\.Reference\b', r.condition_src or '')}
+    its.hole_least = hole or 0.0
+    its.placed = {r.name for r in (parse_dru(rules)[0] if rules else ()) if r.courtyard_condition is not None or r.area_scoped_condition is not None or part_scoped_clearance_rule(r)}
     its.aspect = aspect_ratio_for_drill(own['hole'], on_layers) if (on_layers := len(pcb.board_info.copper_layers or ()) or 2) and own['through'] > own['hole'] + 1e-9 else None
     to_edge = not (respect_edge_severity and cd.edge_clearance_severity(pcb_file) == 'ignore')
     its.of([r for r in got['violations'] + got['ours'] if (to_edge or r['type'] != 'copper_edge_clearance') and (check_sizes or r['type'] not in SIZES)])
@@ -105,14 +108,15 @@ def rows(pcb_file, pcb, clearance, hole_to_hole_clearance, board_edge_clearance,
     for r in its.at_edge.values():
         (its.accepted if 'accepted' in r else its.bad).append(r)
     its.areas()
-    return its.bad, its.accepted, its.within
+    return Found(its.bad, its.accepted, its.within, its.by_laser)
 
 
 class _Rows:
     def __init__(self, pcb, clearance, margin, nets, holes_apart, pad_edge, size_margin, severities, given=False, own=None):
         self.pcb, self.clearance, self.margin, self.nets, self.holes_apart, self.pad_edge, self.size_margin, self.severities = pcb, clearance, margin, nets, holes_apart, pad_edge, size_margin, severities
         self.bad, self.accepted, self.within, self.worst, self.unnamed, self.own = [], [], [], {}, None, own or {}
-        self.placed, self.of_tracks, self.of_class, self.aspect = (), (), {}, None
+        self.hole_least = 0.0
+        self.placed, self.of_tracks, self.of_class, self.aspect, self.by_laser = (), (), {}, None, 0
         self.layers = [l for l in pcb.board_info.copper_layers or () if l.endswith('.Cu')]
         cd._build_graphic_unification(pcb)
         self.things, self.place, self.part, self.pads_at = collections.defaultdict(list), {}, {}, {}
@@ -175,32 +179,31 @@ class _Rows:
         if len(i['uuid']) == 36:
             its = self.things.get(i['uuid']) or []
             # (two pads of a file may have one uuid: that which stands there)
-            return its if len(its) < 2 or i['kind'] not in ('pad', 'via') else [q for q in its if self.stands(q) == (i['pos']['x'], i['pos']['y'])] or its
+            return its if len(its) < 2 or i['kind'] not in ('pad', 'via') else [q for q in its if math.dist(self.stands(q), (i['pos']['x'], i['pos']['y'])) < 2e-6] or its
         if self.unnamed is None:
             self.unnamed = self.by_place(self.things.pop('', ()))
-        if i['kind'] == 'drawn':
-            # (the box that fits best: both reckon it from the lines it is drawn with)
-            off = lambda q: max(abs(a - b) for a, b in zip(q[0], i['ends']))                                                            # noqa: E731
-            best = min((q for q in self.unnamed.get(('drawn', i['layer']), ())), key=off, default=None)
-            return best[1] if best and off(best) < 0.002 else []
-        if 'ends' in i:
-            return self.unnamed.get((i['kind'], i['layer'], *i['ends'])) or []
-        # (the reader gives a pad that is a bare hole no number)
-        return next((q for n in (i.get('number'), '') if (q := self.unnamed.get((i['kind'], n, i['pos']['x'], i['pos']['y'])))), [])
+        at = i.get('ends') or (i['pos']['x'], i['pos']['y'])
+        off = lambda q: max(abs(a - b) for a, b in zip(q[0], at))                                                                       # noqa: E731
+        # (the box round what is drawn both reckon from its lines; all else lies where the file says, to a nanometre. The reader gives a pad that is a
+        # bare hole no number)
+        for name in (i['layer'] if 'ends' in i else i.get('number'), ''):
+            best = min(self.unnamed.get((i['kind'], name), ()), key=off, default=None)
+            if best and off(best) < (0.002 if i['kind'] == 'drawn' else 2e-6):
+                return best[1]
+        return []
 
     @staticmethod
     def stands(q):
         """where the via or pad Q stands: a pad by its hole, if its copper is beside that"""
-        x, y = (q.x, q.y) if hasattr(q, 'x') else (q.global_x, q.global_y) if q.hole_x is None else (q.hole_x, q.hole_y)
-        return round(x, 6), round(y, 6)
+        return (q.x, q.y) if hasattr(q, 'x') else (q.global_x, q.global_y) if q.hole_x is None else (q.hole_x, q.hole_y)
 
     @classmethod
     def by_place(cls, things):
-        """THINGS without a uuid of their own in the file, by where they lie"""
+        """{(kind, its layer, or its number, or ''): [(where it lies, its pieces)]} of THINGS without a uuid of their own in the file"""
         by, last, shape = collections.defaultdict(list), None, []
         for s in things:
             if not hasattr(s, 'start_x'):
-                by[('via' if hasattr(s, 'x') else 'pad', getattr(s, 'pad_number', None), *cls.stands(s))].append(s)
+                by['via' if hasattr(s, 'x') else 'pad', getattr(s, 'pad_number', '')].append((cls.stands(s), [s]))
             elif s.graphic or s.arc:
                 # (the pieces of one arc or shape follow one another, each from where the last one ends)
                 on = last is not None and s.graphic_kind != 'line' and (last.arc, last.owner_ref, last.layer, last.graphic_kind, last.end_x, last.end_y) == (s.arc, s.owner_ref, s.layer, s.graphic_kind, s.start_x, s.start_y)
@@ -210,10 +213,10 @@ class _Rows:
                 else:
                     shape.append([s])
             else:
-                by[('track', s.layer, *(round(v, 6) for v in (s.start_x, s.start_y, s.end_x, s.end_y)))].append(s)
+                by['track', s.layer].append((cls.ends(s), [s]))
         for its in shape:
             if its[0].arc:
-                by[('arc', its[0].layer, *(round(v, 6) for v in (its[0].start_x, its[0].start_y, its[-1].end_x, its[-1].end_y)))] += its
+                by['arc', its[0].layer].append((cls.ends(its[0])[:2] + cls.ends(its[-1])[2:], its))
             else:
                 xs, ys, r = [x for s in its for x in (s.start_x, s.end_x)], [y for s in its for y in (s.start_y, s.end_y)], cd.copper_width(its[0]) / 2
                 by['drawn', its[0].layer].append(((min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r), its))
@@ -251,7 +254,7 @@ class _Rows:
         need, layer = r.get('asked', 0.0), r['layer']
         if r.get('ours') and r['by'][0] == 'floor':
             name = {'via-via': 'vias_of_one_net', 'segment-segment': 'segments_of_one_net'}[name]
-        had = len(self.bad), len(self.accepted), len(self.within), len(self.worst)
+        self.beside = False
         for a in aa:
             for b in bb:
                 # (an arc and what is drawn come in several pieces, and a finding of several layers once for each)
@@ -260,8 +263,8 @@ class _Rows:
                 if 'segment' not in name:
                     seen.update(((name, id(a), id(b)), (name, id(b), id(a))))
                 getattr(self, name.replace('-', '_'))(a, b, need, layer, r)
-        # (nothing of it comes near the lines that a shape is drawn with: it lies in the middle of a filled one)
-        if had == (len(self.bad), len(self.accepted), len(self.within), len(self.worst)):
+        # (nothing of it lies beside the lines that a shape is drawn with: it stands in the middle of a filled one)
+        if not self.beside:
             for drawn, its in ((aa, bb), (bb, aa)):
                 shape = self.filled.get(drawn[0].uuid) if drawn and its and getattr(drawn[0], 'graphic', False) else None
                 if shape is not None and (name, 'in', its[0].uuid, drawn[0].uuid) not in seen and self.meant(drawn[0].net_id, its[0].net_id):
@@ -301,6 +304,7 @@ class _Rows:
             a, b = b, a
         m, n = a.net_id, b.net_id
         bad, over, p, q = cd.check_segment_overlap(a, b, need, self.margin)
+        self.beside = self.beside or over > 0
         one = cd._graphic_pair_is_same_net(a, b, m, n)
         if not bad and over > 0 and not one:
             self.within.append((m, n, over))
@@ -350,6 +354,7 @@ class _Rows:
 
     def via_segment(self, s, v, need, layer, r):
         bad, over = cd.check_via_segment_overlap(v, s, need, self.margin)
+        self.beside = self.beside or over > 0
         one = cd._graphic_pair_is_same_net(s, None, s.net_id, v.net_id)
         if not bad and over > 0 and not one:
             self.within.append((v.net_id, s.net_id, over))
@@ -361,6 +366,7 @@ class _Rows:
 
     def pad_segment(self, p, s, need, layer, r):
         bad, over, at = cd.check_pad_segment_overlap(p, s, need, self.layers or [layer], self.margin)
+        self.beside = self.beside or over > 0
         one = cd._graphic_pair_is_same_net(s, None, s.net_id, p.net_id, pad=True)
         if not bad and over > 0 and not one:
             self.within.append((p.net_id, s.net_id, over))
@@ -368,12 +374,12 @@ class _Rows:
             return
         # (a pad that is tied to one of the track's net: KiCad lets the track come to it or not by which of the two it asks about first, and where
         # the net's own pad lies inside the other one nothing else is left)
-        tied = id(p) in self.pcb.net_tie_exempt_pad_ids(s.net_id) and cd._net_tie_span_waived(self.pcb, s, s.net_id, p, self.clearance)
+        tied = (id(p) in self.pcb.net_tie_exempt_pad_ids(s.net_id) and cd._net_tie_span_waived(self.pcb, s, s.net_id, p, self.clearance)
+                and cd.net_tie_landing_forced(self.pcb, s.net_id, p))
         lies_on = self.pcb.overlaid_pads(s.net_id).get(id(p))
         touch = (tied or lies_on) and bool(cd.check_pad_segment_overlap(p, s, 0.0, self.layers or [layer], 0.0)[0])
         if tied:
-            if cd.net_tie_landing_forced(self.pcb, s.net_id, p):
-                self.accepted.append(cd._net_tie_order_row(self.pcb, s, s.net_id, p, contact=touch))
+            self.accepted.append(cd._net_tie_order_row(self.pcb, s, s.net_id, p, contact=touch))
         elif lies_on:
             row = cd._forced_contact_row(self.pcb, p, s.net_id, layer, (p.global_x, p.global_y), touch, s, lies_on[0][0])
             self.accepted.extend([row] if row else [])
@@ -445,7 +451,12 @@ class _Rows:
         # (KiCad says of copper over the hole that there is nothing between them: the row has how far over it is, and in the middle of a filled drawing how deep)
         shape = self.filled.get(b.uuid) if kind == 'track' and b.graphic else None
         deep = max((shape.boundary_distance(*q) for q in ((x1, y1), (x2, y2)) if shape.contains(*q)), default=None) if shape else None
-        short = round(need - (r['found'] or (off(b) if deep is None else -deep) - wide), 6)
+        gap = r['found'] or (off(b) if deep is None else -deep) - wide
+        into = self.in_its_pad(a, b, kind, need, gap)
+        if into is None:
+            return
+        need, known = into
+        short = round(need - gap, 6)
         if not self.meant(a.net_id, b.net_id) or short <= cd._grade_tol(need, self.margin):
             return
         row = {'type': NAMES['hole_clearance', kind], 'net1': self.net(a.net_id), 'net2': self.net(b.net_id), 'hole_ref': 'via' if via else self.pad_name(a), 'hole_kind': 'via' if via else 'pad',
@@ -454,17 +465,35 @@ class _Rows:
         if r['by'][0] == 'rule':
             row['rule'] = r['by'][1]
         if kind == 'track':
-            row.update(layer=b.layer, seg_loc=self.ends(b), **self.own_hole(a, b, via))
+            row.update(layer=b.layer, seg_loc=self.ends(b), **({'item2': cd.graphic_item_label(b)} if b.graphic else {}), **self.own_hole(a, b, via))
         elif kind == 'via':
             row['via_loc'] = b.x, b.y
         else:
             row.update(layer=r['layer'], pad_ref=self.pad_name(b), pad_loc=(b.global_x, b.global_y))
+        row.update(known)
         key, into = ('hole', frozenset((id(a), id(b)))), self.accepted if 'accepted' in row else self.bad
         if key not in self.worst:
             self.worst[key] = len(into)
             into.append(row)
         elif short > into[self.worst[key]]['overlap_mm']:
             into[self.worst[key]] = row
+
+    def in_its_pad(self, hole, copper, kind, need, gap):
+        """(what is asked of COPPER beside the HOLE, the keys of an accepted row), where the hole stands in the middle of a pad of its part and asks more room
+        round itself than that pad is wide: no copper of that pad's net reaches the pad without coming into it. None: nothing to say"""
+        ring = getattr(hole, 'ring_in_pad', 0.0)
+        about = [q for q in self.pcb.footprints[self.part[id(hole)]].pads if q is not hole and q.net_id and cd.point_to_pad_distance(hole.global_x, hole.global_y, q) <= 0.0] if ring else ()
+        its = [q for q in about if q.net_id == copper.net_id]
+        if its and kind == 'pad':
+            return None
+        on = [copper.layer] if kind == 'track' else via_copper_layers(copper, self.layers) if kind == 'via' else ()
+        if not its or any(hole_ring_on(hole, l) for l in on):
+            return need, {}
+        else_ = max(self.hole_least, self.own['bare'], self.own['bare_via' if kind == 'via' else 'bare_track'])
+        if round(else_ - gap, 6) > cd._grade_tol(else_, self.margin):
+            return else_, {}
+        return ring, {'accepted': 'forced-contact', 'pad_ref': self.pad_name(its[0]), 'ring_mm': ring, 'required_source': 'pad override', 'kicad_class': 'hole_clearance',
+                      'why': "the hole stands in the pad and asks more room round itself than the pad is wide: no copper reaches the pad without it"}
 
     def of_bare(self, need, kind):
         """whose word the room is that KIND of copper keeps from a hole with no copper round it"""
@@ -475,7 +504,7 @@ class _Rows:
         """what a row is accepted for where the copper is a part's own drawing, and the hole that of its own pad or of the one net its pads give it"""
         if not drawn.graphic:
             return {}
-        more = {'item2': cd.graphic_item_label(drawn), 'kicad_class': 'hole_clearance', 'kicad_report': cd._OWN_HOLE_KICAD_REPORT}
+        more = {'kicad_class': 'hole_clearance', 'kicad_report': cd._OWN_HOLE_KICAD_REPORT}
         if not via and cd.own_part_hole(drawn, self.part.get(id(hole))):
             return dict(more, accepted='own-part-hole', owner_ref=drawn.owner_ref, why="the part's own copper against its own pad's hole: no pose can create or remove it")
         if not drawn.net_id and hole.net_id and cd._FOOTPRINT_OWN_COPPER_NETS.get(drawn.owner_ref or '') == frozenset((hole.net_id,)):
@@ -490,6 +519,7 @@ class _Rows:
             return
         a, b = aa[0], bb[0]
         seen.add((name, id(a), id(b)))
+        laser = [q for q in (a, b) if not hasattr(q, 'pad_number') and laser_drilled_span(q.via_type, via_copper_layers(q, self.pcb.board_info.copper_layers), self.pcb.board_info.copper_layers)]
         need = r.get('asked', self.holes_apart)
         if kb == 'via' == ka:
             gap = math.hypot(a.x - b.x, a.y - b.y) - a.drill / 2 - b.drill / 2
@@ -499,10 +529,17 @@ class _Rows:
         over = need - gap
         if not self.meant(a.net_id, b.net_id) or over <= cd._grade_tol(need, 0.05):
             return
+        # (KiCad grades no two holes that are both drilled by laser: they are counted)
+        if len(laser) == 2:
+            self.by_laser += 1
+            return
         row = {'type': name + ('-same-net' if ka == 'pad' and a.net_id == b.net_id else ''), 'net1': self.net(a.net_id), 'net2': self.net(b.net_id), 'overlap_mm': over}
         row.update(dict(loc1=(a.x, a.y), loc2=(b.x, b.y)) if ka == 'via' else dict(pad_loc=(a.global_x, a.global_y), pad_ref=self.pad_name(a), via_loc=(b.x, b.y)))
-        if r.get('by', ('',))[0] == 'rule':
-            row.update(required_mm=need, rule=r['by'][1], required_source=f"rule '{r['by'][1]}'")
+        what, rule, _severity = r['by']
+        if rule:
+            row.update(required_mm=need, rule=rule, required_source=f"rule '{rule}'" if what == 'rule' else f"fab floor, over rule '{rule}'")
+        if laser:
+            row.update(laser_drilled=True, required_mm=need)
         self.bad.append(row)
 
     def by_edge(self, r, who, seen):
