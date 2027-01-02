@@ -78,18 +78,7 @@ FINE_MM, TIMES, CELLS, SQUARE_MM = 0.1, 2, 9e6, 24.0
 
 def _parity(rings, x0, y0, h, shape):
     """which cells of the raster have their centre inside RINGS, [(N, 2) array]: a row's crossings turn it on and off"""
-    a = np.concatenate(rings)
-    b = np.concatenate([np.roll(r, -1, axis=0) for r in rings])
-    row = lambda v: np.clip(np.ceil((v - x0) / h - 0.5).astype(int), 0, shape[0])          # noqa: E731
-    i0, i1 = row(np.minimum(a[:, 0], b[:, 0])), row(np.maximum(a[:, 0], b[:, 0]))
-    on = i1 > i0
-    a, b, i0, n = a[on], b[on], i0[on], (i1 - i0)[on]
-    k = np.repeat(np.arange(len(n)), n)
-    i = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + i0[k]
-    y = a[k, 1] + (x0 + (i + 0.5) * h - a[k, 0]) * (b[k, 1] - a[k, 1]) / (b[k, 0] - a[k, 0])
-    turns = np.zeros((shape[0], shape[1] + 1), np.int32)
-    np.add.at(turns, (i, np.clip(np.ceil((y - y0) / h - 0.5).astype(int), 0, shape[1])), 1)
-    return (np.cumsum(turns[:, :-1], axis=1) & 1).astype(bool)
+    return _kernels().inside_by_turns([np.ascontiguousarray(r, dtype=float) for r in rings], x0, y0, h, *shape)
 
 
 class Copper:
@@ -347,7 +336,7 @@ def breaks(pcb, cu, signals):
 
 class Square:
     """One part of the board, the cells I0 to I1 and J0 to J1 of the raster, and the ways over its copper (grid_router.CopperWays): from cell to cell, through the BARRELS and capacitors
-    in it, and through SITES for ties [(x, y, net, [(layer, i, j) it joins])]"""
+    in it, and through SITES for ties [(x, y, net, [(layer, i, j) it joins], [the number of each (`node`)])]"""
 
     def __init__(self, cu, box, barrels, sites):
         self.cu, self.box, self.sites = cu, box, sites
@@ -364,7 +353,7 @@ class Square:
                           if q is not None), None) for p in (one, two)]
             if None not in ends:
                 links.append((*ends, CAP_MM))
-        self.ways = _kernels().CopperWays([cu.at[l][i0:i1, j0:j1] for l in cu.layers], cu.g, links, [[self.node(c) for c in s[3]] for s in sites], TIE_MM / 2)
+        self.ways = _kernels().CopperWays([cu.at[l][i0:i1, j0:j1] for l in cu.layers], cu.g, links, [s[4] for s in sites], TIE_MM / 2)
 
     def node(self, cell):
         """the number of a CELL (layer, i, j) in this part; None where it is no copper, or outside"""
@@ -476,23 +465,16 @@ class Ground:
                     self.gone[g, l] = np.nonzero(wide & (part == g))
                     part[self.gone[g, l]] = 0
 
-    def sites(self, box):
-        """[(x, y, ground, [the cells it joins])] of the cells of BOX: one in each four of them"""
-        i0, i1, j0, j1 = box
-        cu, step, out = self.cu, self.places.config.grid_step, []
+    def sites(self, box, whole=None):
+        """[(x, y, ground, [the cells it joins], [their numbers in the square WHOLE: Square.node])] of the cells of BOX (default: the same): one in each four of them, where the
+        router would put a via of the ground"""
+        cu, out = self.cu, []
         for g in self.nets:
             on = [l for l in cu.layers if (g, l) in self.deep]
-            many = sum(self.deep[g, l][i0:i1, j0:j1].astype(np.int8) for l in on) > 1
-            hung = np.any([self.deep[g, l][i0:i1, j0:j1] & self.hung[g, l][i0:i1, j0:j1] for l in on], axis=0)
-            its = np.argwhere(many & hung) + (i0, j0)
-            seen = set()
-            for i, j in its[np.lexsort((its[:, 1], its[:, 0], its[:, 0] % 2 + its[:, 1] % 2))].tolist():
-                if (i // 2, j // 2) in seen:
-                    continue
-                x, y = (round((c + (k + 0.5) * cu.g) / step) * step for c, k in ((cu.x0, i), (cu.y0, j)))
-                if self.places.open(g, x, y) and not self.places.in_band(g, x, y):
-                    seen.add((i // 2, j // 2))
-                    out.append((x, y, g, [(l, i, j) for l in on if self.deep[g, l][i, j]]))
+            places, *how = self.places.by_map(g)
+            for x, y, i, j, its, nodes in _kernels().tie_sites(places, [self.deep[g, l] for l in on], [self.hung[g, l] for l in on], [cu.layers.index(l) for l in on], box, whole or box,
+                                                               cu.x0, cu.y0, cu.g, *how):
+                out.append((x, y, g, [(on[k], i, j) for k in its], nodes))
         return out
 
     def via(self, x, y, net, why):
@@ -533,7 +515,7 @@ class Ground:
 
     def put(self, sq, k, why):
         """the site K of the square SQ gets its via; whether it did"""
-        x, y, net, cells = sq.sites[k]
+        x, y, net = sq.sites[k][:3]
         laid = self.via(x, y, net, why)
         sq.ways.price(k, self.cu.high / 2 if laid else math.inf, laid)       # (no more to pay for one that stands)
         return laid
@@ -578,11 +560,11 @@ class Ground:
 
     def ends(self, whole, core, pitch):
         """the ties for what hangs loose in the cells CORE of the square WHOLE: the site farthest from every tie, as long as one is farther than PITCH"""
-        sq, sites = Square(self.cu, whole, self._in(whole), []), self.sites(core)
+        sq, sites = Square(self.cu, whole, self._in(whole), []), self.sites(core, whole)
         src = sorted({q for net, cells in sq.tied if net in self.nets for q in cells})
         if not sites or not src:
             return
-        cells = np.array([[q[0], q[-1]] for q in ([sq.node(c) for c in s[3]] for s in sites)])
+        cells = np.array([[s[4][0], s[4][-1]] for s in sites])
         near = np.full(sq.size, 2.0 * pitch)
         at, mm = sq.ways.reach(src, 2 * pitch)
         near[at] = mm
@@ -594,7 +576,7 @@ class Ground:
             at, mm = sq.ways.reach(cells[k].tolist(), float(far[k]))
             # (a thin strip is no stretch of ground: a via is for as much of it as for a field)
             mm2 = int(((near[at] > pitch) & (mm <= pitch)).sum()) * self.cu.g ** 2
-            x, y, net, on = sites[k]
+            x, y, net = sites[k][:3]
             if mm2 >= LEAST_MM2 and self.via(x, y, net, {'for': '', 'kind': 'loose end', 'was_mm': round(float(far[k]), 1), 'mm2': round(mm2, 1)}):
                 near[at] = np.minimum(near[at], mm)
             else:

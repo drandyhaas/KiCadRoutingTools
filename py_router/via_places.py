@@ -99,6 +99,14 @@ class ViaPlaces:
         band = self.band(net_id)
         return band is not None and band(x, y, self.size / 2)
 
+    def by_map(self, net_id):
+        """what `open` and `in_band` ask about NET_ID, for the compiled router, which asks it of many places at once: (the map, its grid in mm, one by that, the board's
+        bounds, what has to say so of (x, y) too, None: nothing)"""
+        places = self._map(net_id, self.off_pads)
+        allowed, band = self._allowed[net_id], self.band(net_id)
+        also = None if allowed is None and band is None else lambda x, y: (allowed is None or allowed(x, y)) and not self.in_band(net_id, x, y)
+        return places, self.config.grid_step, self.coord.inv_step, self.pcb.board_info.board_bounds or None, also
+
     def take(self, x, y, of=None):
         """a via stands at (X, Y) now, for every net that asks, also one that has not asked yet; OF: its net id, None: that of the net that asks"""
         self._taken.append((x, y, of))

@@ -85,6 +85,36 @@ pub fn side_distance_rows<'py>(py: Python<'py>, px_axis: PyReadonlyArray1<f64>, 
     Ok(Array2::from_shape_vec((rows.len(), wide), out).unwrap().into_pyarray(py))
 }
 
+/// Which cells of a table of `rows` along x and `columns` along y, each `h` mm wide and the first one's corner at (`x0`, `y0`), have their middle inside an odd number of the closed
+/// lines `rings`: the crossings of a row turn it on and off (py_router/ground_ties.py, `_parity`)
+#[pyfunction]
+pub fn inside_by_turns<'py>(py: Python<'py>, rings: Vec<PyReadonlyArray2<f64>>, x0: f64, y0: f64, h: f64, rows: usize, columns: usize) -> Bound<'py, PyArray2<bool>> {
+    let mut on = vec![false; rows * columns];
+    let first = |v: f64, from: f64, most: usize| ((v - from) / h - 0.5).ceil().clamp(0.0, most as f64) as usize;
+    for ring in &rings {
+        let at = ring.as_array();
+        for k in 0..at.nrows() {
+            let n = (k + 1) % at.nrows();
+            let (ax, ay, bx, by) = (at[[k, 0]], at[[k, 1]], at[[n, 0]], at[[n, 1]]);
+            for i in first(ax.min(bx), x0, rows)..first(ax.max(bx), x0, rows) {
+                let y = ay + (x0 + (i as f64 + 0.5) * h - ax) * (by - ay) / (bx - ax);
+                let j = first(y, y0, columns);
+                if j < columns {
+                    on[i * columns + j] ^= true;
+                }
+            }
+        }
+    }
+    for row in on.chunks_exact_mut(columns.max(1)) {
+        let mut within = false;
+        for cell in row {
+            within ^= *cell;
+            *cell = within;
+        }
+    }
+    Array2::from_shape_vec((rows, columns), on).unwrap().into_pyarray(py)
+}
+
 /// The rows of the column at `x` whose cells' middles are nearer to a side than `near` (the first, the last)
 fn rows_near(&(ax, ay, bx, by): &Side, x: f64, near: f64, step: f64) -> Option<(i64, i64)> {
     let (dx, dy) = (bx - ax, by - ay);
@@ -201,6 +231,7 @@ pub fn ring_columns<'py>(py: Python<'py>, rings: Vec<PyReadonlyArray2<f64>>, ste
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ring_columns, m)?)?;
+    m.add_function(wrap_pyfunction!(inside_by_turns, m)?)?;
     m.add_function(wrap_pyfunction!(inside_rows, m)?)?;
     m.add_function(wrap_pyfunction!(side_distance_rows, m)?)?;
     Ok(())

@@ -35,6 +35,7 @@ mod joins;
 mod pour_ways;
 mod plan_ground;
 mod raster;
+mod tie_sites;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -204,5 +205,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pour_ways::register(m)?;
     plan_ground::register(m)?;
     raster::register(m)?;
+    tie_sites::register(m)?;
     Ok(())
 }

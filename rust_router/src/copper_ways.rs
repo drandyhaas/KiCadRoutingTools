@@ -22,24 +22,14 @@ struct Site {
 /// The cells still to go on from: (mm, as bits: those of numbers from 0 on are in their order; the cell)
 type Open = BinaryHeap<Reverse<(u64, u32)>>;
 
-/// Of the tables `layers`, the net of each cell of a layer (0: no copper), a cell being `cell` mm wide. The cells are numbered through, layer by layer and
-/// row by row, the sites after them. `links`: [(a cell, a cell, mm)]; `sites`: the cells that each joins, `half` mm from it
-#[pyclass]
-pub struct CopperWays {
-    net: Vec<i32>,
-    rows: i64,
-    columns: i64,
-    cell: f64,
-    links: FxHashMap<u32, Vec<(u32, f64)>>,
-    sites: Vec<Site>,
-    at: FxHashMap<u32, Vec<u32>>,
-    // the last search's: mm to each cell and site, where it was come to from, and which have any
+/// What a search knows of the cells and sites: mm to each, where it was come to from, and which have any
+struct Reached {
     mm: Vec<f64>,
     from: Vec<u32>,
     seen: Vec<u32>,
 }
 
-impl CopperWays {
+impl Reached {
     fn come(&mut self, open: &mut Open, to: u32, mm: f64, from: u32) {
         let had = &mut self.mm[to as usize];
         if mm < *had {
@@ -51,50 +41,75 @@ impl CopperWays {
             open.push(Reverse((mm.to_bits(), to)));
         }
     }
+}
 
+/// Of the tables `layers`, the net of each cell of a layer (0: no copper), a cell being `cell` mm wide. The cells are numbered through, layer by layer and
+/// row by row, the sites after them. `links`: [(a cell, a cell, mm)]; `sites`: the cells that each joins, `half` mm from it
+#[pyclass]
+pub struct CopperWays {
+    net: Vec<i32>,
+    rows: i64,
+    columns: i64,
+    cell: f64,
+    links: FxHashMap<u32, Vec<(u32, f64)>>,
+    sites: Vec<Site>,
+    at: FxHashMap<u32, Vec<u32>>,
+    /// whether a cell has a link or a site: few have
+    more: Vec<bool>,
+    last: Reached,
+}
+
+impl CopperWays {
     /// From the cells `from` on, no farther than `limit`, until one of `to` is reached: that one. `bare`: through no site without its tie
     fn search(&mut self, from: &[u32], to: &[u32], limit: f64, bare: bool) -> Option<u32> {
-        for p in std::mem::take(&mut self.seen) {
-            self.mm[p as usize] = f64::INFINITY;
+        let CopperWays { net, rows, columns, cell, links, sites, at, more, last } = self;
+        for p in std::mem::take(&mut last.seen) {
+            last.mm[p as usize] = f64::INFINITY;
         }
-        let (cells, slant, mut open) = (self.net.len() as u32, self.cell * 2f64.sqrt(), Open::new());
+        let (rows, columns, cell, cells, slant, mut open) = (*rows, *columns, *cell, net.len() as u32, *cell * 2f64.sqrt(), Open::new());
         for &p in from {
-            self.come(&mut open, p, 0.0, u32::MAX);
+            last.come(&mut open, p, 0.0, u32::MAX);
         }
         while let Some(Reverse((bits, p))) = open.pop() {
             let mm = f64::from_bits(bits);
-            if mm > self.mm[p as usize] {
+            if mm > last.mm[p as usize] {
                 continue;
             }
             if to.contains(&p) {
                 return Some(p);
             }
             if p >= cells {
-                let site = &self.sites[(p - cells) as usize];
-                let (its, far) = (site.cells.clone(), mm + site.mm);
-                for q in its.into_iter().filter(|_| far <= limit) {
-                    self.come(&mut open, q, far, p);
+                let site = &sites[(p - cells) as usize];
+                let far = mm + site.mm;
+                for &q in site.cells.iter().filter(|_| far <= limit) {
+                    last.come(&mut open, q, far, p);
                 }
                 continue;
             }
-            let (row, column, net) = (p as i64 / self.columns % self.rows, p as i64 % self.columns, self.net[p as usize]);
+            let (row, column, mine) = (p as i64 / columns % rows, p as i64 % columns, net[p as usize]);
+            let (straight, aslant) = (mm + cell, mm + slant);
             for (down, right) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
-                let far = mm + if down == 0 || right == 0 { self.cell } else { slant };
-                let inside = (0..self.rows).contains(&(row + down)) && (0..self.columns).contains(&(column + right));
-                let q = (p as i64 + down * self.columns + right) as u32;
-                if inside && far <= limit && self.net[q as usize] == net {
-                    self.come(&mut open, q, far, p);
+                let far = if down == 0 || right == 0 { straight } else { aslant };
+                if far > limit || !(0..rows).contains(&(row + down)) || !(0..columns).contains(&(column + right)) {
+                    continue;
+                }
+                let q = (p as i64 + down * columns + right) as u32;
+                if net[q as usize] == mine {
+                    last.come(&mut open, q, far, p);
                 }
             }
-            for (q, far) in self.links.get(&p).cloned().unwrap_or_default() {
+            if !more[p as usize] {
+                continue;
+            }
+            for &(q, far) in links.get(&p).into_iter().flatten() {
                 if mm + far <= limit {
-                    self.come(&mut open, q, mm + far, p);
+                    last.come(&mut open, q, mm + far, p);
                 }
             }
-            for k in self.at.get(&p).cloned().unwrap_or_default() {
-                let site = &self.sites[k as usize];
+            for &k in at.get(&p).into_iter().flatten() {
+                let site = &sites[k as usize];
                 if (site.laid || !bare) && mm + site.mm <= limit {
-                    self.come(&mut open, cells + k, mm + site.mm, p);
+                    last.come(&mut open, cells + k, mm + site.mm, p);
                 }
             }
         }
@@ -120,7 +135,14 @@ impl CopperWays {
         }
         let all = net.len() + sites.len();
         let sites = sites.into_iter().map(|cells| Site { cells, mm: half, laid: false }).collect();
-        CopperWays { net, rows: rows as i64, columns: columns as i64, cell, links: joined, sites, at, mm: vec![f64::INFINITY; all], from: vec![0; all], seen: vec![] }
+        let mut more = vec![false; net.len()];
+        for &p in joined.keys().chain(at.keys()) {
+            if let Some(has) = more.get_mut(p as usize) {
+                *has = true;
+            }
+        }
+        let last = Reached { mm: vec![f64::INFINITY; all], from: vec![0; all], seen: vec![] };
+        CopperWays { net, rows: rows as i64, columns: columns as i64, cell, links: joined, sites, at, more, last }
     }
 
     /// The site `k` is `half` mm from the cells it joins from now on (infinity: none may stand there); `laid`: its tie stands
@@ -131,12 +153,12 @@ impl CopperWays {
     /// (mm, [the sites it goes through, the last first]) of the shortest way from one of the cells `from` to one of `to`, None where none is shorter than `limit`
     fn way(&mut self, from: Vec<u32>, to: Vec<u32>, limit: f64, bare: bool) -> Option<(f64, Vec<u32>)> {
         let mut p = self.search(&from, &to, limit, bare)?;
-        let (mm, cells, mut through) = (self.mm[p as usize], self.net.len() as u32, vec![]);
+        let (mm, cells, mut through) = (self.last.mm[p as usize], self.net.len() as u32, vec![]);
         while p != u32::MAX {
             if p >= cells {
                 through.push(p - cells);
             }
-            p = self.from[p as usize];
+            p = self.last.from[p as usize];
         }
         (mm < limit).then_some((mm, through))
     }
@@ -145,9 +167,9 @@ impl CopperWays {
     #[allow(clippy::type_complexity)]
     fn reach<'py>(&mut self, py: Python<'py>, from: Vec<u32>, limit: f64) -> (Bound<'py, PyArray1<u32>>, Bound<'py, PyArray1<f64>>) {
         self.search(&from, &[], limit, true);
-        let mut its: Vec<u32> = self.seen.iter().copied().filter(|&p| (p as usize) < self.net.len()).collect();
+        let mut its: Vec<u32> = self.last.seen.iter().copied().filter(|&p| (p as usize) < self.net.len()).collect();
         its.sort_unstable();
-        let mm: Vec<f64> = its.iter().map(|&p| self.mm[p as usize]).collect();
+        let mm: Vec<f64> = its.iter().map(|&p| self.last.mm[p as usize]).collect();
         (its.into_pyarray(py), mm.into_pyarray(py))
     }
 }
