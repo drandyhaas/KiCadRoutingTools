@@ -142,6 +142,7 @@ def main():
               f"{segs} NET_S segment(s)")
 
         print("5. route.py's own finalize, by --max-ripup")
+        # (the last retry after it may take the blocker up by the finalize's own hint, whatever --max-ripup says: kept out of the question)
         from kicad_parser import parse_kicad_pcb
         got = {}
         for n in ('3', '0'):
@@ -149,7 +150,7 @@ def main():
             with open(inp, 'w', encoding='utf-8') as fh:
                 fh.write(board('NET_S', False))
             p = subprocess.run([sys.executable, tool('route.py'), inp, out, '--nets', 'VCC', '--same-net-pad-clearance', '0.2',
-                                '--max-ripup', n], env={**os.environ, 'KICAD_RIP_PREEXISTING': '0'}, capture_output=True, text=True, encoding='utf-8', errors='replace')
+                                '--max-ripup', n], env={**os.environ, 'KICAD_RIP_PREEXISTING': '0', 'KICAD_RECONCILE_RIP_ESCALATION': '0'}, capture_output=True, text=True, encoding='utf-8', errors='replace')
             check(f"--max-ripup {n}: the step ends", p.returncode == 0, (p.stdout + p.stderr)[-400:] if p.returncode else '')
             pcb = parse_kicad_pcb(evidence(out, 'the routed output'))
             bid = next(i for i, m in pcb.nets.items() if m.name == 'NET_S')
