@@ -27,7 +27,7 @@ import collections
 
 import numpy as np
 
-from lane_ways import across, as_they_stand, come_near, crossings, gone_over, lies_across, over, runs_beside, sides
+from lane_ways import across, as_they_stand, crossings, gone_over, lies_across, over, runs_beside
 from one_parties import Hang, Pad, seg_near
 from whole_joint import STRETCH
 
@@ -52,7 +52,7 @@ def meet(line, others, inside=False):
     """([t] which of the pieces of `others` the way `line` crosses (over, `inside` its), both as pieces' has them -- those of several ways in one list --; [t] whether it does nearer than STRETCH to
     an end of its own; [t] and to one of theirs): there no lane changes layer before the place, or after it"""
     (p, at, long), (q, at_, long_) = line, others
-    i, m = np.nonzero(over(p[:, :2], p[:, 2:], q, inside))
+    i, m = (over if inside else crossings)(p[:, :2], p[:, 2:], q)
     a, u, c, v = p[i, :2], p[i, 2:] - p[i, :2], q[m, :2], q[m, 2:] - q[m, :2]
     x = lambda g, h: g[:, 0] * h[:, 1] - g[:, 1] * h[:, 0]          # noqa: E731
     # (two that run one on the other meet where their pieces begin)
@@ -144,18 +144,16 @@ class Buses:
         """the pads of other nets whose track lies across the line `pts` of lane k on layer L"""
         if pts is None or len(pts) < 2:
             return set()
-        who, S, its = self.while_still(('tracks', L), lambda: self.pads_tracks(L))
+        who, S = self.while_still(('tracks', L), lambda: self.pads_tracks(L))
         if not who:
             return set()
-        near, nets = come_near(its, pts[:-1], pts[1:]).tolist(), self.nets(k)
-        near = [i for i in near if who[i][1] not in nets]
-        return {who[near[i]][0] for i in crossings(pts[:-1], pts[1:], S[near])[1].tolist()} if near else set()
+        nets = self.nets(k)
+        return {who[i][0] for i in crossings(pts[:-1], pts[1:], S)[1].tolist() if who[i][1] not in nets}
 
     def pads_tracks(self, L):
-        """([(pad, its net)], [m, 4], their boxes' sides) of the tracks on layer L that lie on no lattice (drawn), as they stand"""
+        """([(pad, its net)], [m, 4]) of the tracks on layer L that lie on no lattice (drawn), as they stand"""
         its = [(o, n, a, b) for o, (n, ls) in self.lines[L].items() if isinstance(self.others.get(o), Pad) for a, b in ls]
-        S = np.array([(*a, *b) for _o, _n, a, b in its], float).reshape(-1, 4)
-        return [(o, n) for o, n, _a, _b in its], S, sides(S)
+        return [(o, n) for o, n, _a, _b in its], np.array([(*a, *b) for _o, _n, a, b in its], float).reshape(-1, 4)
 
     def ways_over(self, k, L, lines):
         """the lanes of other nets whose way between the parts the track `lines` [(a, b)] of pad k on layer L lies across; its own, where that is the pair's other leg"""
@@ -163,12 +161,10 @@ class Buses:
             return self.before(k, L, lines)
         seg, who, ks, _along = self.laid()[L]
         A = np.array(lines, float)
-        # (a pad beside many lanes asks this of a thousand tracks before it has its cheapest)
-        near = come_near(self.while_still(('sides', L, False), lambda: sides(seg)), A[:, 0], A[:, 1])
         hangs = self.others.get(k)
         mate = self.leg_ways(hangs.lane, 1 - hangs.leg, L) if isinstance(hangs, Hang) and self.lanes[hangs.lane].legs == 2 else []
         own = {hangs.lane} if any(across(A[:, 0], A[:, 1], np.concatenate([pts[:-1], pts[1:]], 1)).any() for pts in mate) else set()
-        return own | self.before(k, L, lines) | {ks[i] for i in np.unique(who[near[crossings(A[:, 0], A[:, 1], seg[near])[1]]]).tolist() if ks[i] in self.lanes and self.net(k) not in self.nets(ks[i])}
+        return own | self.before(k, L, lines) | {ks[i] for i in np.unique(who[crossings(A[:, 0], A[:, 1], seg)[1]]).tolist() if ks[i] in self.lanes and self.net(k) not in self.nets(ks[i])}
 
     def comes_out(self, k, w):
         """[(which leg, layer, from, to)] THE WAY A PAIR k COMES OUT of its two parts by way w, each leg straight on from its tip (Pair.out): its lanes' route brings the two
@@ -264,11 +260,9 @@ class Buses:
         if L not in self.laid(True) or len(pts) < 2:
             return []
         seg, who, ks, along = self.laid(True)[L]
-        near = come_near(self.while_still(('sides', L, True), lambda: sides(seg)), pts[:-1], pts[1:])
-        i, s = (np.nonzero(over(pts[:-1], pts[1:], seg[near], True, seg[:1, :2])) if self.inside else crossings(pts[:-1], pts[1:], seg[near])) if len(near) else (near, near)
+        i, s = over(pts[:-1], pts[1:], seg, seg[0, :2]) if self.inside else crossings(pts[:-1], pts[1:], seg)
         if not len(i):
             return []
-        s = near[s]
         n = np.bincount(who[s], minlength=len(ks))
         hit = n % 2 > 0 if self.inside else n > 0
         if (n[~hit] > 0).any():         # (over and back, or two that only touch)
@@ -391,7 +385,7 @@ class Buses:
         to = np.broadcast_to(np.asarray(g.points(0)[-1] if on is None else g.end[1], float), U.shape)
         turn = g.turn.get(on, to)
         A, B, pay = np.concatenate([inner, U, turn]), np.concatenate([U, turn, to]), self.p if self.pen else collections.defaultdict(lambda: self.pres)
-        i, s = np.nonzero(over(A, B, seg, True)) if self.inside else crossings(A, B, seg)
+        i, s = (over if self.inside else crossings)(A, B, seg)
         for w in np.unique(who[s]).tolist():
             if ks[w] != k and self.other_bus(ks[w], k):
                 if self.inside:

@@ -18,6 +18,7 @@ import numpy as np
 
 import board_rules
 import pairs
+from compiled import Standing
 
 FREE = 999          # (the lanes that fit where nothing bounds them)
 NOBODY = 1 << 40    # (no net)
@@ -103,7 +104,7 @@ class Beside:
                  for s in (pcb.segments if segments is None else segments) if s.net_id not in nets and s.layer in on]
         rows += [_via(v.x, v.y, v.size or 0.0, every, v.net_id) for v in (pcb.vias if vias is None else vias) if v.net_id not in nets]
         self._add(rows)
-        self.areas, self._reach = [], (None, None)
+        self.areas, self._stands = [], None
         for P, name, ls in closed:
             self.areas.append((Outline([P]), self.bar, np.array([ls is None or L in ls for L in self.layers]), name))
         for i, ((P, H, ls, _bb), own) in enumerate(zip(plan_audit.keepout_areas(pcb, self.layers), plan_audit.keepout_clearances(pcb, self.layers))):
@@ -171,44 +172,21 @@ class Beside:
             u, v = (h if h > 1e-9 else 0.0 for h in (hx - r, hy - r))
             yield [(x + a * c - b * s, y + a * s + b * c) for a, b in dict.fromkeys([(-u, -v), (u, -v), (u, v), (-u, v)])], r, self.bar + more, math.atan2(s, c)
 
+    def standing(self):
+        """all that `spare` reads as the compiled measure holds it (grid_router.Standing), and what each thing in it is called: the list's, the areas, the board's edge"""
+        if self._stands is None or self._stands[0] is not self.at or self._stands[1] != len(self.areas):
+            line = lambda area, off: (area.a, area.d, float(off))          # noqa: E731
+            on = self.on.reshape(-1, len(self.layers))
+            got = Standing(np.ascontiguousarray(self.at), self.more, np.ascontiguousarray(on), float(self.bar), [(*line(area, off), np.asarray(ls, bool)) for area, off, ls, _name in self.areas],
+                           None if self.rim is None else line(self.rim, self.rim_off))
+            self._stands = self.at, len(self.areas), got, np.array([*self.name, *(name for *_its, name in self.areas), 'edge'], object)
+        return self._stands[2:]
+
     def spare(self, q):
         """([point of q (n, 2), layer]: how much nearer a lane's middle could stand to what is nearest there -- below nothing
         where none may; [the same]: what that is, a place in the list of names; the names)"""
-        q = np.asarray(q, float).reshape(-1, 2)
-        lo, hi, x, y = q.min(0), q.max(0), q[:, :1], q[:, 1:]
-        best, who, names = np.full((len(q), len(self.layers)), 9.0), np.full((len(q), len(self.layers)), -1), ['']
-
-        def take(off, on, name):            # off(x, y) (n, m) of those points off m things, `on` (m, layers): as many points at a time as Outline.HELD says
-            many, alike = max(1, Outline.HELD // max(1, len(on))), {}
-            for L in range(len(self.layers)):           # (the layers on which the same things stand are asked once: the inner ones, as a rule)
-                alike.setdefault(on[:, L].tobytes(), []).append(L)
-            its = [(k, Ls) for Ls in alike.values() for k in (np.flatnonzero(on[:, Ls[0]]),) if len(k)]
-            for i in range(0, len(q), many):
-                at = slice(i, i + many)
-                d = off(x[at], y[at])
-                for k, Ls in its:
-                    of = d if len(k) == d.shape[1] else d[:, k]
-                    j = of.argmin(1)
-                    v, j = of[np.arange(len(d)), j], k[j] + len(names)
-                    for b, w in ((best[at, L], who[at, L]) for L in Ls):
-                        less = v < b
-                        b[less], w[less] = v[less], j[less]
-            names.extend(name)
-        k = self.near(lo, hi, 0.3)
-        if len(k):
-            take(lambda x, y: self.far(k, x, y) - self.bar - self.asks(k), self.on[k], self.name[k])
-        for area, off, on, name in self.areas_near(lo, hi):
-            take(lambda x, y: area.off(np.hstack([x, y]))[:, None] - off, on[None], [name])
-        if self.rim is not None:
-            take(lambda x, y: -self.rim.off(np.hstack([x, y]))[:, None] - self.rim_off, np.ones((1, len(self.layers)), bool), ['edge'])
-        return best, who, names
-
-    def areas_near(self, lo, hi):
-        """those of the closed areas that reach the box lo, hi"""
-        if self._reach[0] != len(self.areas):
-            self._reach = len(self.areas), np.array([(*(a.lo - off), *(a.hi + off)) for a, off, _on, _name in self.areas]).reshape(-1, 4).T
-        x0, y0, x1, y1 = self._reach[1]
-        return [self.areas[i] for i in np.flatnonzero((x0 < hi[0]) & (y0 < hi[1]) & (x1 > lo[0]) & (y1 > lo[1])).tolist()]
+        stands, names = self.standing()
+        return *stands.spare(np.ascontiguousarray(np.asarray(q, float).reshape(-1, 2))), names
 
     def each(self, q, L=None, but=()):
         """[(kind, name, its net, its layers, [point of q (n, 2)]: how far off its copper is, how much more than the clearance it asks)] of each thing near the

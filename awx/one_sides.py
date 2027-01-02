@@ -11,6 +11,7 @@ import numpy as np
 import board_rules
 import bus_events
 import change_places
+import compiled
 import eight_ways
 import lane_ways
 import lattice_array as RE
@@ -967,12 +968,12 @@ class Passing:
             return got
         return self._at((L, p, q, round_), ask)
 
-    def read(self, crossed):
-        """all that is read once for good, read now: the ways on every layer, straight and round, the passages -- and, where ways are asked which of them something crosses (`crossed`), their trees"""
+    def read(self):
+        """all that is read once for good, read now: the ways on every layer, straight and round, and the passages"""
         for L in self.W.W.like:
             self.names(L)
             for round_ in (False, True):
-                (self.W._tree if crossed else self.W._ways)(L, round_)
+                self.W._ways(L, round_)
 
     def names(self, L):
         """[passage]: (its one name, how many lanes wide it is) of every passage of layer L. (Named again at every way that goes through it they were a hundred megabytes)"""
@@ -1001,35 +1002,21 @@ class Passing:
         [(whose, its pieces [m, 4], [p, q] or one: what crossing it costs)], `off` [(what one costs that is put off, [(which, the thing of its that does it, (thing) ->
         Between.meets' `hit`)])], once whichever of them does. Asked of all the ways at once: asked of one after the other as each came to be the cheapest, twenty thousand
         ways of one lane were asked what the lanes of another bus across it cost, for the one that was taken; and as many what the pads' tracks across them did"""
-        W, best, plus, bits = self.W, None, lambda c, x: x if c is None else c + x, lambda kept: lane_ways.bits((kept[0][rows], kept[1]))
+        W, best, (np_, nq) = self.W, None, self.W.length(L).shape
+        at = list(range(np_)) if isinstance(rows, slice) else rows.tolist()
+
+        def across(its, j, thing, ask):
+            """[p, q] (packed) the ways that `thing` of `j` lies across, None: no way; asked once as long as that stands"""
+            if its.get(j, (None,))[0] is not thing:
+                its[j] = thing, ask(thing)
+            return its[j][1]
         for round_ in (False, True):
-            its, c, tally = self._hits.setdefault((L, round_), {}), None, {}
-            for w, things in off:
-                on = None
-                for j, thing, hit in things:
-                    if its.get(j, (None,))[0] is not thing:
-                        got = W.meets(L, hit(thing), round_)
-                        its[j] = thing, None if got is None else lane_ways.packed(got)
-                    if its[j][1] is not None:
-                        on = bits(its[j][1]) if on is None else on | bits(its[j][1])
-                if on is None:
-                    continue
-                if w != int(w):
-                    c = plus(c, np.where(on, w, 0.0))
-                elif w in tally and tally[w][1] < 255:
-                    tally[w][0] += on
-                    tally[w][1] += 1
-                else:                   # (a whole count: how many of each, a byte a place, is the same sum for a tenth of the work)
-                    c = plus(c, float(w) * tally[w][0]) if w in tally else c
-                    tally[w] = [on.astype(np.uint8), 1]
-            for w, (n, _k) in tally.items():
-                c = plus(c, float(w) * n)
-            for j, line, w in met:
-                if its.get(j, (None,))[0] is not line:
-                    hit = W.cross(L, line, round_)
-                    its[j] = line, lane_ways.packed(hit) if hit is not None and hit.any() else None
-                if its[j][1] is not None:
-                    c = plus(c, np.where(bits(its[j][1]), w[rows] if isinstance(w, np.ndarray) else w, 0.0))
+            its = self._hits.setdefault((L, round_), {})
+            away = [([v for v in (across(its, j, thing, lambda t, hit=hit: W.meets(L, hit(t), round_)) for j, thing, hit in things) if v is not None], float(w)) for w, things in off]      # noqa: B023
+            crossed = [(across(its, j, line, lambda line: W.cross(L, line, round_)), w) for j, line, w in met]           # noqa: B023
+            crossed = [(v, w) for v, w in crossed if v is not None]
+            own = [isinstance(w, np.ndarray) for _v, w in crossed]
+            c = compiled.ways_cost(at, nq, [t for t in away if t[0]], [([v], float(w)) for (v, w), e in zip(crossed, own) if not e], [t for t, e in zip(crossed, own) if e], own)
             if c is None and not round_:
                 return 0.0          # (nobody stands across the way straight on: it costs no more, and the way round is not asked)
             x = W.length(L, round_)[rows]
@@ -1259,7 +1246,7 @@ class Over:
         self.mm = {L: np.full((len(P), len(Q)), lane_ways.NONE) for L in layers}
         for L, p, q in turn:
             self.mm[L][p, q] = eight_ways.length(P[p], Q[q])
-        self._pieces = {}
+        self._trees = {L: compiled.LaneTree.of(P, Q, [(p, q, None if math.dist(v, Q[q]) <= 1e-9 else tuple(map(float, v))) for (on, p, q), v in turn.items() if on == L]) for L in layers}
 
     def passages(self, _k):
         return np.zeros((0, 4)), None, None, np.zeros(0)
@@ -1271,45 +1258,19 @@ class Over:
         return np.full(self.mm[L].shape, lane_ways.NONE) if round_ else self.mm[L]
 
     def points(self, L, p, q, round_=False):
-        v = None if round_ else self.turn.get((L, p, q))
-        return None if v is None else np.array([self.P[p], *([v] if math.dist(v, self.Q[q]) > 1e-9 else []), self.Q[q]], float)
+        return None if round_ else self._trees[L].points(int(p), int(q))
 
     def drawn(self, L, p, q, round_=False):
         pts = self.points(L, p, q, round_)
         return None if pts is None else np.array(stepped(pts))
 
-    def pieces(self, L):
-        """of the ways there on layer L: ([p], [q], the straight pieces of them all [m, 4], their boxes' sides, where each way's begin); None: there is no way"""
-        if L not in self._pieces:
-            its = [(p, q, self.points(L, p, q)) for on, p, q in self.turn if on == L]
-            if its:
-                S = np.concatenate([np.concatenate([pts[:-1], pts[1:]], 1) for *_at, pts in its])
-                its = [p for p, _q, _pts in its], [q for _p, q, _pts in its], S, lane_ways.sides(S), np.cumsum([0] + [len(pts) - 1 for *_at, pts in its])[:-1]
-            self._pieces[L] = its or None
-        return self._pieces[L]
-
     def cross(self, L, line, round_=False):
         """Between.cross, of these ways"""
-        its, line = None if round_ else self.pieces(L), np.asarray(line, float)
-        near = lane_ways.come_near(its[3], line[:, :2], line[:, 2:]) if its is not None and len(line) else ()
-        if not len(near):
-            return None
-        p, q, S, _boxed, at = its
-        got, hit = np.zeros(self.mm[L].shape, bool), np.zeros((2, len(S)), int)
-        hit[:, near] = lane_ways.gone_over(S[near, :2], S[near, 2:], line, self.sides)
-        odd, stand = np.add.reduceat(hit, at, axis=1)
-        got[p, q] = (odd % 2 > 0) | (stand > 0)
-        return got
+        return None if round_ else self._trees[L].cross(lane_ways.lines(line), self.sides)
 
     def meets(self, L, hit, round_=False):
-        """Between.meets, of these ways: [p, q]: does a straight piece of the way there answer yes to `hit`. None: no way does"""
-        its = None if round_ else self.pieces(L)
-        if its is None:
-            return None
-        p, q, S, boxed, at = its
-        got = np.zeros(self.mm[L].shape, bool)
-        got[p, q] = np.logical_or.reduceat(hit(S, boxed), at)
-        return got if got.any() else None
+        """Between.meets, of these ways"""
+        return None if round_ else hit(self._trees[L])
 
 
 def gap_across(x, S, P, Q, bus, nets, every_side, copper):
@@ -1376,9 +1337,6 @@ def search_group(xs, told=None, forks=None, brief=False):
     from it for each start, and this one, when they have ended, comes back with nothing searched"""
     import time
     t0 = time.time()
-    if forks is not None:
-        # (the ways between the parts are most of the reading: worked out by several copies at once, lane_ways.pieces)
-        forks.share(lambda: [ways_on(x_, B) for x_ in xs for B in x_.Bs])
     x, own = across_parts(as_one(xs)), {l: x_ for x_ in xs for l in x_.legs}
     own.update({l: x.apart.get(l) for l in x.src_of})
     first = set()
@@ -1720,7 +1678,7 @@ def asked_alike(search):
     for g in gaps:
         for p in (t.passing for t in (g, *g.thru)):
             if p is not None and isinstance(p.W, lane_ways.Between):
-                p.read(search.several)
+                p.read()
         g.shut = bool(g.ground)             # (as a search begins: Search.shut_ways)
     for W in {id(t.passing.W.W): t.passing.W.W for g in gaps for t in (g, *g.thru) if t.passing is not None and isinstance(t.passing.W, lane_ways.Between)}.values():
         W.settled()

@@ -648,30 +648,6 @@ class Forks:
         self.wd, self.mine, self.seen, self.best, self.chosen, self.was = os.path.join(out, 'starts'), None, {}, None, None, was
         os.makedirs(self.wd, exist_ok=True)
 
-    def share(self, work):
-        """`work` done here and by three copies of this process at once (at_once), each beginning at another part of what lane_ways.pieces keeps"""
-        import lane_ways
-        folder, others, many = os.path.join(self.wd, 'ways'), [], self.at_once(STARTS_AT_ONCE)
-        os.makedirs(folder, exist_ok=True)
-        lane_ways.KEPT[:] = folder, 0, many
-        _still()
-        for i in range(1, many):
-            pid = os.fork()
-            if not pid:
-                bus_events.hush()
-                try:
-                    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-                    lane_ways.KEPT[1] = i
-                    work()
-                finally:
-                    os._exit(0)
-            others.append(pid)
-        work()
-        for pid in others:              # (whatever it still is at is done)
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
-        lane_ways.KEPT[1:] = 0, 1
-
     @staticmethod
     def at_once(many):
         """how many of `many` copies to let work at a time: all of them -- fewer where the machine has no memory left for each to come to hold what this process holds now
@@ -771,14 +747,10 @@ def _still():
 def _measure_starts(cap_dir, board, out, ban, far=(), was=None):
     """({start: its worth (the search's est)}, {start: its state}) of the starts searched (batches), side by side, each in a process of its
     own (lattice_group.py --measure), on the captures and the board as given (`ban`, `far`: _solve's), nothing laid; each one's console in
-    OUT/starts/<start>.log, its state (the arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<start>.pkl, read back here.
-    WHAT STANDS BETWEEN THE PARTS IS THE SAME TO ALL: each works out its share of it, and so does this process after them (lane_ways.pieces, in OUT/starts/ways)"""
+    OUT/starts/<start>.log, its state (the arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<start>.pkl, read back here."""
     import subprocess
-
-    import lane_ways
     wd = os.path.join(out, 'starts')
-    lane_ways.KEPT[:] = os.path.join(wd, 'ways'), 0, 1
-    os.makedirs(lane_ways.KEPT[0], exist_ok=True)
+    os.makedirs(wd, exist_ok=True)
     jb = os.path.join(wd, 'ban.json')
     with open(jb, 'w') as f:
         json.dump({'ban': [[*at_, n_] for at_, n_ in sorted(ban.items(), key=lambda t_: (len(t_[0]), t_[0]))], 'far': sorted(far)}, f)
@@ -1333,9 +1305,6 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
             d_ = json.load(f_)
         ban_ = {tuple(tuple(q_) if isinstance(q_, list) else q_ for q_ in at_): n_ for *at_, n_ in d_['ban']}
         keep_ = {}
-        import lane_ways as lw_
-        lw_.KEPT[:] = os.path.join(os.path.dirname(res_), 'ways'), int(sts_.split(',')[0]) % STARTS_AT_ONCE, STARTS_AT_ONCE
-        os.makedirs(lw_.KEPT[0], exist_ok=True)
         seen_ = _solve(cap_dir_, board_, os.path.dirname(res_), ban_,
                        starts=[int(s_) for s_ in sts_.split(',')], measure_only=True, keep=keep_, far=set(d_['far']))
     with open(res_[:-len('.json')] + '.pkl', 'wb') as f_:

@@ -753,7 +753,6 @@ def main():
         # ---- THE ENDS (lattice_group.solve): on the board prepared above, every bus's ends and the field round them found by one search on the parts'
         # lattices -- OUT/shared_field.kicad_pcb, OUT/group.json (each bus's plan, its frame, its cuts) -- for the lay
         import ends_kernels
-        import lane_ways
         import lattice_group as lg_
         log(f'group ends: {ends_kernels.SAYS}')
         # (what the board was made ready with goes: the search reads the captures and the board by itself, and each of its copies would have these as well, 130 MB of 1900 on a board of
@@ -763,7 +762,6 @@ def main():
         # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
         rc_ = lg_.solve(cap_dir, board, out, own=own_, copies=lg_.may_fork(one_), below=any(
             a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags), after=next((a.split('=', 1)[1] for a in flags if a.startswith('--after=')), None))
-        lane_ways.forget()
         log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
         sys.exit(rc_)
 
