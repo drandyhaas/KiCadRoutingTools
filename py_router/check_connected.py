@@ -2361,7 +2361,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
     # applicable" were one indistinguishable silence -- and a run that never
     # cross-checked still ended `ALL NETS FULLY CONNECTED!` / exit 0. That is
     # exactly the ambiguity the cross-check exists to remove, and resolving it
-    # cost a hand call to kicad_unconnected() mid-campaign. Every path below
+    # cost a hand call for the links mid-campaign. Every path below
     # now records a state, and exactly ONE status line is printed after the
     # block, so a zone-backed verdict can be trusted or distrusted from the
     # report alone.
@@ -2374,17 +2374,12 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
         _recon['detail'] = 'KICAD_NO_GRADE_RECONCILE is set'
     if pcb_data.zones and not os.environ.get('KICAD_NO_GRADE_RECONCILE'):
         try:
-            from kicad_oracle import find_kicad_cli, kicad_unconnected
-            _cli = find_kicad_cli()
-            _links = kicad_unconnected(pcb_file, _cli, count_first=True) if _cli else None
+            from board_check import links as _links_of
+            _why = []
+            _links = _links_of(pcb_file, why=_why)
             if _links is None:
-                # kicad_unconnected() returns None for a missing CLI, a DRC
-                # timeout (ORACLE_DRC_TIMEOUT 240s), a bad return code, or
-                # unreadable JSON; only the timeout prints anything of its own.
                 _recon['state'] = 'did_not_run'
-                _recon['detail'] = ('kicad-cli not found' if not _cli else
-                                    'the oracle returned nothing -- DRC '
-                                    'timeout, bad exit, or unreadable output')
+                _recon['detail'] = ' '.join(_why)
             if _links is not None:
                 _recon['state'] = 'ran'
                 _recon['links'] = len(_links)

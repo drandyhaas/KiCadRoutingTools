@@ -31,7 +31,7 @@ sys.path[:0] = [os.path.join(ROOT, 'py_router'), TESTS_DIR]
 import autoroute                                                # noqa: E402
 import check_connected                                          # noqa: E402
 import kicad_exact_fill                                         # noqa: E402
-import kicad_oracle                                             # noqa: E402
+import board_check  # noqa: E402
 import pcb_modification                                         # noqa: E402
 import plane_fill_model as pfm                                  # noqa: E402
 from check_connected import check_net_connectivity              # noqa: E402
@@ -104,10 +104,9 @@ def part_1(path):
 
 
 def checked(path, asked, links=None):
-    was = kicad_oracle.find_kicad_cli, kicad_oracle.kicad_unconnected, kicad_exact_fill.refill_islands
+    was = board_check.links, kicad_exact_fill.refill_islands
     env = os.environ.pop('KICAD_NO_GRADE_RECONCILE', None)
-    kicad_oracle.find_kicad_cli = lambda *a, **k: 'kicad-cli'
-    kicad_oracle.kicad_unconnected = lambda *a, **k: links
+    board_check.links = lambda *a, **k: links
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     if not asked:
         os.environ['KICAD_NO_GRADE_RECONCILE'] = '1'
@@ -116,7 +115,7 @@ def checked(path, asked, links=None):
         with contextlib.redirect_stdout(said), without_models():
             issues = check_connected.run_connectivity_check(path)
     finally:
-        kicad_oracle.find_kicad_cli, kicad_oracle.kicad_unconnected, kicad_exact_fill.refill_islands = was
+        board_check.links, kicad_exact_fill.refill_islands = was
         os.environ.pop('KICAD_NO_GRADE_RECONCILE', None)
         if env is not None:
             os.environ['KICAD_NO_GRADE_RECONCILE'] = env
@@ -138,22 +137,21 @@ def part_2(path):
 
 
 #: Before the autorouter's own probe, in the same child: no model can be made, and this is what KiCad says
-PATCH = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport kicad_exact_fill, kicad_oracle, plane_fill_model\n"
+PATCH = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport board_check, kicad_exact_fill, plane_fill_model\n"
          "def no(*a, **k): raise MemoryError('no room for it')\n"
          "plane_fill_model.ZoneFillModel.__init__ = no\n"
-         "kicad_oracle.find_kicad_cli = lambda *a, **k: {cli!r}\n"
-         "kicad_oracle.kicad_unconnected = lambda *a, **k: {links!r}\n"
+         "board_check.links = lambda *a, **k: {links!r}\n"
          "kicad_exact_fill.refill_islands = lambda *a, **k: None\n")
 
 
 def part_3(path, tmp):
     probe = autoroute._CONN_PROBE
     try:
-        for what, cli, links, nets, unjudged in (
-                ('KiCad finds one link open', 'kicad-cli', OPEN, ['GND'], {}),
-                ('KiCad finds it joined', 'kicad-cli', [], [], {}),
-                ('no KiCad', None, None, ['GND'], {'GND': f'F.Cu ({WHY})'})):
-            autoroute._CONN_PROBE = PATCH.format(cli=cli, links=links) + probe
+        for what, links, nets, unjudged in (
+                ('KiCad finds one link open', OPEN, ['GND'], {}),
+                ('KiCad finds it joined', [], [], {}),
+                ('no KiCad', None, ['GND'], {'GND': f'F.Cu ({WHY})'})):
+            autoroute._CONN_PROBE = PATCH.format(links=links) + probe
             ch = autoroute.Chain(path, tmp)
             said = io.StringIO()
             with contextlib.redirect_stdout(said):

@@ -1274,7 +1274,7 @@ keep serving the previous code.
 `kicad_parser._live_fill`) fall back to the drawn zone OUTLINES, so which
 geometry the router priced depends on whether pcbnew finished on THIS machine.
 #831 asked whether a deterministic pre-flight predicate over
-`kicad_oracle._fill_cost_key` -- `('fill', zones, pads, footprints, bbox)` --
+the board's signature -- `('fill', zones, pads, footprints, bbox)` --
 could separate "will finish" from "will not". The answer had to be measured,
 and the tool that measures it is general:
 
@@ -1318,7 +1318,7 @@ fill time: Spearman with fill seconds is 0.07 (zones), 0.18 (pads), 0.25
 signature twins** (every component within 2x of its own) that fill in a
 median **4.0 s** (max 14.1 s). What separates it from them is the copper the
 fill must clear -- 22127 segments+vias against the twins' median of 155 -- which
-`_fill_cost_key` does not carry; even the best feature measured (zone area x
+the signature does not carry; even the best feature measured (zone area x
 segments+vias) reaches only 0.43. A predicate over the signature therefore
 has no threshold with provenance, and none was implemented: the machine-
 dependent fallback is DISCLOSED instead (`JSON_SUMMARY.plane_fragility`,

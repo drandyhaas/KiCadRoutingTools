@@ -70,38 +70,18 @@ def _netclass_names(pcb_path):
 
 
 def _unconnected(pcb_path):
-    """kicad-cli's unconnected count WITHOUT `--refill-zones`, or None.
+    """How many links the board lacks as KiCad's check has them WITHOUT
+    `--refill-zones`, or None.
 
     Deliberately without the flag: that is the number a reviewer sees when
     they open or grade the deliverable as shipped, and the whole point of
     this step is to make it agree with the refilled one.
     """
-    import subprocess
-    import tempfile
     try:
-        from kicad_unconnected import find_kicad_cli
+        from board_check import links
+        return len(links(pcb_path, refill=False))
     except Exception:
         return None
-    cli = find_kicad_cli()
-    if cli is None:
-        return None
-    out = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix='.json', delete=False) as fh:
-            out = fh.name
-        subprocess.run([cli, 'pcb', 'drc', '--format', 'json',
-                        '--severity-error', '-o', out, pcb_path],
-                       capture_output=True, text=True, timeout=600)
-        with open(out, encoding='utf-8') as fh:
-            return len(json.load(fh).get('unconnected_items') or [])
-    except Exception:
-        return None
-    finally:
-        if out:
-            try:
-                os.unlink(out)
-            except OSError:
-                pass
 
 
 def _file_format(path):

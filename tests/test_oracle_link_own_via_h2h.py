@@ -107,6 +107,7 @@ CASES = {
 def _run(path_pts, new_vias):
     """One stubbed oracle round over a fresh board. Returns (pcb of the
     written board, oracle stdout, number of router calls)."""
+    import board_check
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -127,12 +128,12 @@ def _run(path_pts, new_vias):
         return (list(path_pts), list(new_vias)), 1
 
     saved = (kicad_exact_fill.exact_unconnected,
-             kicad_oracle.kicad_unconnected,
+             board_check.links,
              kicad_exact_fill.refill_islands,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld)
     kicad_exact_fill.exact_unconnected = fake_exact
-    kicad_oracle.kicad_unconnected = lambda *a, **k: None
+    board_check.links = lambda *a, **k: None
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     plane_region_connector.route_plane_connection_wide = fake_route
     net_rescue._attempt_edge = lambda *a, **k: (None, None)
@@ -151,7 +152,7 @@ def _run(path_pts, new_vias):
                     hole_to_hole_clearance=H2H, max_rounds=1)
             pcb = parse_kicad_pcb(evidence(board, 'the board the oracle wrote'))
     finally:
-        (kicad_exact_fill.exact_unconnected, kicad_oracle.kicad_unconnected,
+        (kicad_exact_fill.exact_unconnected, board_check.links,
          kicad_exact_fill.refill_islands,
          plane_region_connector.route_plane_connection_wide,
          net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld) = saved

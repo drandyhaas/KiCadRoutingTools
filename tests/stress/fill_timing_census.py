@@ -7,8 +7,7 @@ subprocess under `EXACT_FILL_TIMEOUT` (300 s). On expiry the callers
 (`plane_fragility`, the GUI's `kicad_parser._live_fill`) fall back to the
 drawn zone OUTLINES, so which geometry the router builds against depends on
 whether pcbnew finished in 300 s on THIS machine. #831 asks whether a
-predicate over `kicad_oracle._fill_cost_key` -- a signature that is a
-function of the board alone -- separates "will finish" from "will not" with
+predicate over `fill_signature` -- a function of the board alone -- separates "will finish" from "will not" with
 margin. That question is answered by MEASUREMENT, which this tool produces:
 one JSONL row per board with the signature, extra board features, the fill's
 wall and child-CPU seconds and its `RefillStatus` reason.
@@ -79,14 +78,24 @@ def _shoelace(poly):
     return abs(a) / 2.0
 
 
+def fill_signature(board_file):
+    """('fill', zones, pads, footprints, bounds) -- stable across a routing
+    chain; ('path', realpath) where the board cannot be read."""
+    from kicad_parser import parse_kicad_pcb
+    try:
+        pcb = parse_kicad_pcb(board_file)
+        return ('fill', len(pcb.zones or ()), sum(len(f.pads) for f in pcb.footprints.values()), len(pcb.footprints),
+                tuple(round(v, 2) for v in pcb.board_info.board_bounds or (0, 0, 0, 0)))
+    except Exception:                                          # noqa: BLE001
+        return ('path', os.path.realpath(board_file))
+
+
 def board_features(board_file):
     """The signature plus everything else cheap to read that might predict
-    fill cost. `signature` is EXACTLY `kicad_oracle._fill_cost_key`, in both
-    of its shapes (the 5-tuple, or ('path', realpath) on a parse failure)."""
-    from kicad_oracle import _fill_cost_key
+    fill cost."""
     from kicad_parser import parse_kicad_pcb
     t0 = time.monotonic()
-    sig = _fill_cost_key(board_file)
+    sig = fill_signature(board_file)
     feats = {'signature': list(sig) if sig[0] == 'path'
              else [sig[0], sig[1], sig[2], sig[3], list(sig[4])],
              'signature_kind': sig[0]}
@@ -232,7 +241,7 @@ def run_census(boards, out, timeout, workers):
 # ---------------------------------------------------------------- analysis
 #: Candidate predicates over the row features. Every one is a MONOTONE
 #: function of things the board alone determines; the first four are pure
-#: functions of `_fill_cost_key` (its 5-tuple shape).
+#: functions of `fill_signature` (its 5-tuple shape).
 PREDICATES = {
     'n_zones': lambda r: r['n_zones'],
     'n_pads': lambda r: r['n_pads'],

@@ -200,6 +200,7 @@ def the_others(td):
         ok(f"{what} of the ground: nearer than 0.5 mm to another net's hole without the rules, not with them",
            None not in near.values() and near['without'] < 0.49 and near['with'] >= 0.5 - 1e-6, near)
 
+    import board_check
     import kicad_oracle
     import plane_region_connector
     from routing_config import GridRouteConfig
@@ -208,12 +209,12 @@ def the_others(td):
     def stop(*_a, **k):
         seen.append(k['config'].hole_to_hole_clearance)
         raise RuntimeError('seen')
-    was = kicad_oracle.kicad_unconnected, plane_region_connector.build_base_obstacles
+    was = board_check.links, plane_region_connector.build_base_obstacles
     import kicad_exact_fill
     was_x = kicad_exact_fill.exact_unconnected
     link = [('N0', (17.0, 6.0, 'F.Cu', 'pad'), (23.0, 6.0, 'F.Cu', 'pad'))]
     kicad_exact_fill.exact_unconnected = lambda *a, **k: link
-    kicad_oracle.kicad_unconnected = lambda *a, **k: link
+    board_check.links = lambda *a, **k: link
     plane_region_connector.build_base_obstacles = stop
     try:
         for rules in (False, True):
@@ -225,7 +226,7 @@ def the_others(td):
                 kicad_oracle.oracle_reconnect(path, ['N0'], cfg, track_via_clearance=0.15, hole_to_hole_clearance=0.25,
                                               max_rounds=1, project_from=path)
     finally:
-        kicad_oracle.kicad_unconnected, plane_region_connector.build_base_obstacles = was
+        board_check.links, plane_region_connector.build_base_obstacles = was
         kicad_exact_fill.exact_unconnected = was_x
     ok("the KiCad oracle, its caller's config with the rules or without", seen == [0.5, 0.5], seen)
 

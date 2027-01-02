@@ -70,7 +70,6 @@ ASKS = (10, 48)            # ...and for one piece: where they do not reach for t
                            # what is joined is joined with these), and the more for those left once every net was asked
 ASKED_FOR = (8, 120)       # ways and questions for one piece that a step names by its pads
 DEARER = 4                 # (a route a way crossed in vain costs the next so many times more: only the order of the ways)
-LISTED = 499               # missing links KiCad's check lists at most
 #: what a run's config keeps by net number and a net laid again needs: handed on by name, for the board asked about is
 #: parsed anew and numbers its nets itself
 BY_NET = ('power_net_widths', 'net_track_widths', 'net_layer_widths', 'netclass_width_floors', 'net_via_sizes',
@@ -191,19 +190,18 @@ def _stage(board_file, tmpdir, content):
 
 
 def _links(board_file, project_from, between=False):
-    """{net name: the links KiCad's own check finds missing} on the board, its pours refilled; None with no answer, or
-    where the list is cut off at LISTED: but for a step that asks between two of its own (KICAD_LAID_SINCE, `between`), on a
-    board of which little is routed yet. There our own check counts, and the step grades what it gets with the pours filled"""
+    """{net name: the links missing} on the board, its pours filled by KiCad (board_check.links); None where it fills none: but
+    for a step that asks between two of its own (KICAD_LAID_SINCE, `between`). There the check by pads counts, and the step
+    grades what it gets with the pours filled"""
     import env_knobs
-    from kicad_oracle import find_kicad_cli, kicad_unconnected
-    cli = find_kicad_cli()
-    links = _quiet(kicad_unconnected, board_file, cli, project_from=project_from) if cli else None
-    if (between or env_knobs.LAID_SINCE) and (links is None or len(links) >= LISTED):
+    from board_check import links as links_of
+    links = _quiet(links_of, board_file, project_from)
+    if links is None and (between or env_knobs.LAID_SINCE):
         from improvement_gate import net_connectivity_map
         from kicad_parser import parse_kicad_pcb
         pcb = _quiet(parse_kicad_pcb, board_file)
         return Counter({pcb.nets[i].name: got[2] for i, got in net_connectivity_map(pcb).items() if got[2]})
-    return None if links is None or len(links) >= LISTED else Counter(lk[0] for lk in links)
+    return None if links is None else Counter(lk[0] for lk in links)
 
 
 def _bump(pcb):

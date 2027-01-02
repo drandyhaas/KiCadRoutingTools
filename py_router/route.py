@@ -7915,10 +7915,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         })
 
     # ---- ORACLE SUMMARY CHECK (KICAD_ORACLE_SUMMARY) ------------------------
-    # KiCad's own connectivity over the AS-WRITTEN board, once per run.
-    # Strictly ADDITIVE: it can only add failure disclosure (kicad-cli's
-    # threaded connectivity is nondeterministic, so it never reclassifies a
-    # failure as success). Entries land in failed_multipoint BEFORE the
+    # The links our check finds missing on the AS-WRITTEN board, its pours
+    # filled by KiCad, once per run. Strictly ADDITIVE: it can only add
+    # failure disclosure and never reclassifies a failure as success. Entries land in failed_multipoint BEFORE the
     # reconcile gate reads it, so oracle-open nets are retried automatically.
     # OPT-IN: KICAD_ORACLE_SUMMARY=1 ENABLES this; it is OFF by default and
     # this comment used to claim the opposite. It was reverted from default-on
@@ -7931,7 +7930,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # (in-memory board, file fidelity unavailable) with disclosure.
     oracle_open: Dict[str, int] = {}
     # #659: the GENUINE opens among the flagged links -- both endpoints on
-    # live copper -- kept in kicad_unconnected's own shape so the final
+    # live copper -- kept in board_check.links' own shape so the final
     # reconciliation can route the exact endpoints (#572 forced links)
     # instead of re-deriving them and skipping the net as already connected.
     _oracle_open_links: List = []
@@ -7944,7 +7943,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         oracle_check = 'disabled'
     else:
         try:
-            from kicad_oracle import find_kicad_cli, kicad_unconnected
+            from board_check import links as _links_of
+            from kicad_oracle import find_kicad_cli
             _ocli = find_kicad_cli()
         except Exception:
             _ocli = None
@@ -7993,7 +7993,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                             record=False)
                     except Exception as _e650:
                         print(f"  (in-run DRC floor sync skipped: {_e650})")
-                _links = (kicad_unconnected(_staged, _ocli) if _ow else None)
+                _links = _links_of(_staged) if _ow else None
                 if _links is None:
                     oracle_check = 'failed'
                 else:
@@ -10924,10 +10924,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # the sub-mm gap class is exactly what the weld router closes.
             _scope10 = set(_reaudit9[0])
             try:
-                from kicad_oracle import find_kicad_cli as _fkc10, \
-                    kicad_unconnected as _ku10
-                _cli10 = _fkc10()
-                _links10 = _ku10(output_file, _cli10) if _cli10 else None
+                from board_check import links as _links_of10
+                _links10 = _links_of10(output_file)
                 if _links10:
                     _run_names10 = {n for n, _i in net_ids}
                     _extra10 = sorted({lk[0] for lk in _links10}

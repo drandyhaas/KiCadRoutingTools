@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 import check_connected  # noqa: E402
 import kicad_exact_fill  # noqa: E402
+import board_check  # noqa: E402
 import kicad_oracle  # noqa: E402
 
 BAD, N = [], [0]
@@ -89,7 +90,7 @@ def open_nets(name, zones, links, islands, tracks='', parts=PARTS, boards=(LEFT,
         + ''.join(edge(b, k) for k, b in enumerate(boards, 1)) + ''.join(part(r, x, y, i) for i, (r, x, y) in enumerate(parts))
         + zones + tracks + ')\n')
     kicad_oracle.find_kicad_cli = lambda *a, **k: 'kicad-cli'
-    kicad_oracle.kicad_unconnected = lambda *a, **k: links
+    board_check.links = lambda *a, **k: links
     kicad_exact_fill.refill_islands = lambda *a, **k: islands
     with contextlib.redirect_stdout(io.StringIO()):
         got = check_connected.run_connectivity_check(path)

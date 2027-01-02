@@ -4,14 +4,12 @@
 Sibling of `test_doc_flag_liveness.py`, which holds the docs' `--flags` and
 script names to the engine's real surface. This holds their CONSTANTS.
 
-The routing skill's silent-timeout table names two timeouts by value:
+The routing skill's silent-timeout table names a timeout by value:
 
     | `EXACT_FILL_TIMEOUT` (`py_router/kicad_exact_fill.py`) | 300 s | ...
-    | `ORACLE_DRC_TIMEOUT` (`py_router/kicad_oracle.py`)     | 240 s | ...
 
-Both are load-bearing advice -- they tell a reader how long a phase may sit
-before its silent fallback fires, and both degrade with no failure signal and
-no effect on the exit code, so the number is the ONLY warning the reader gets.
+It is load-bearing advice -- it tells a reader how long a phase may sit
+before its silent fallback fires, with no effect on the exit code.
 Change `EXACT_FILL_TIMEOUT` from 300 to 900 and every test in the repo stays
 green while the doc quietly lies. That is the same defect as documenting a flag
 that does not exist, which is why it is gated the same way.
@@ -113,9 +111,9 @@ def main():
     # keeps printing OK -- the exact failure mode test_doc_flag_liveness was
     # written after (a gate blind to the thing it was built for).
     check('the scan found the constants it is here to check',
-          total >= 2,
-          f'only {total} quoted constant row(s) matched across {len(DOCS)} '
-          f'docs; the silent-timeout table alone should supply two. Either '
+          total >= 1,
+          f'no quoted constant row matched across {len(DOCS)} '
+          f'docs; the silent-timeout table alone should supply one. Either '
           f'the table was reworded (fix the pattern) or it was deleted (say '
           f'so deliberately) -- do not leave this passing on zero rows.')
 

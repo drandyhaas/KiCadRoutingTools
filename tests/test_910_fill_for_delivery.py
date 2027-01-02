@@ -90,7 +90,7 @@ def _rule_errors(pcb_path, rule):
     """How many errors kicad-cli's DRC (no refill) names `rule` on, or
     None without kicad-cli."""
     import subprocess
-    from kicad_unconnected import find_kicad_cli
+    from kicad_oracle import find_kicad_cli
     cli = find_kicad_cli()
     if cli is None:
         return None

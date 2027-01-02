@@ -238,18 +238,18 @@ def main():
         laid, out, sj, said = stage(td, 'worse', worse=True)
         ok('4. a board that grades worse for it is not kept, and it says so', out == laid and sj['shut_out']['joined'] == [] and 'grades worse' in sj['shut_out']['left']['X'], (sj.get('shut_out'), said))
         import env_knobs
-        import kicad_oracle
+        import board_check
         import pour_cut_exchange as P
-        real, since = (kicad_oracle.kicad_unconnected, kicad_oracle.find_kicad_cli), env_knobs.LAID_SINCE
-        kicad_oracle.kicad_unconnected, kicad_oracle.find_kicad_cli = lambda *a, **k: [('X',)] * P.LISTED, lambda *a, **k: 'a kicad-cli'
+        real, since = board_check.links, env_knobs.LAID_SINCE
+        board_check.links = lambda *a, **k: None
         try:
             env_knobs.LAID_SINCE = ''
             cut = P._links(laid, laid)
             env_knobs.LAID_SINCE = laid
             own = P._links(laid, laid)
         finally:
-            (kicad_oracle.kicad_unconnected, kicad_oracle.find_kicad_cli), env_knobs.LAID_SINCE = real, since
-        ok('5. a list cut off is no answer, but for a step that asks between two of its own: there our own check counts', cut is None and own['X'] == 1 and not own['A'], (cut, own))
+            board_check.links, env_knobs.LAID_SINCE = real, since
+        ok('5. without a fill there is no answer, but for a step that asks between two of its own: there the check by pads counts', cut is None and own['X'] == 1 and not own['A'], (cut, own))
         two = [part('U3', 15, 10.3, [pad(1, 0, 0, 'X', (0.5, 0.5))])]
         laid, out, sj, said = stage(td, 'two', more=two)
         was, now, rec = copper(laid), copper(out), sj.get('parted')

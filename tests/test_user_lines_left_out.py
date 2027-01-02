@@ -88,9 +88,9 @@ def main():
 
 def kicad():
     import kicad_exact_fill as F
-    from kicad_oracle import find_kicad_cli, kicad_unconnected
-    cli = find_kicad_cli(warn=False)
-    if cli is None:
+    from board_check import links as links_of
+    from kicad_oracle import find_kicad_cli
+    if find_kicad_cli(warn=False) is None:
         print('     4. left out: no KiCad here')
         return
     src = os.path.join(ROOT, 'kicad_files', 'sonde_u.kicad_pcb')
@@ -103,7 +103,7 @@ def kicad():
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(t)
         F.stage_bare(b, bare)
-        fills, links = [F.refill_islands_ex(p, project_from=src)[0] for p in (a, b)], [kicad_unconnected(p, cli, project_from=src) for p in (a, b)]
+        fills, links = [F.refill_islands_ex(p, project_from=src)[0] for p in (a, b)], [links_of(p, src) for p in (a, b)]
         done = F.write_filled_board(b, whole, project_from=src)
         had, has = lines(open(b, encoding='utf-8').read()), lines(open(whole, encoding='utf-8').read())
         short = open(bare, encoding='utf-8').read()

@@ -90,8 +90,8 @@ def refresh() -> None:
     g['STUB_DEBRIS_TRIM'] = _on_default('KICAD_STUB_DEBRIS_TRIM')
     g['IMPEDANCE_NECKDOWN'] = (_s('KICAD_IMPEDANCE_NECKDOWN', '1').strip().lower()
                                not in ('0', 'false', 'no', 'off'))
-    # #648 oracle source union: kicad-cli DRC gates the demand set, the
-    # exact-fill source carries the geometry. =0 restores the pure exact
+    # #648 oracle source union: the links of our check gate the demand set,
+    # the exact-fill source carries the geometry. =0 restores the pure exact
     # source for A/B.
     g['ORACLE_UNION'] = _s('KICAD_ORACLE_UNION', '1') != '0'
     # oracle_reconnect's base obstacle map is EXTENDED with the copper each

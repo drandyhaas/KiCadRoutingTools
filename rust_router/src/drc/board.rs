@@ -417,7 +417,8 @@ impl Board {
     }
 
     fn read_layers(&mut self, c: &mut Cur) {
-        let (mut names, mut called): (Vec<Vec<u8>>, Vec<(Vec<u8>, String)>) = Default::default();
+        let mut names: Vec<Vec<u8>> = Vec::new();
+        let mut called: Vec<(Vec<u8>, String)> = Vec::new();
         c.each(|c, t| {
             if let Tok::List(_) = t {
                 if let Some(n) = c.value() {

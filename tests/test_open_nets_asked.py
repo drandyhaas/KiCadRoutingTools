@@ -83,12 +83,12 @@ def build(path, routes=ROUTES, locked='', times=1):
 
 
 def links(board):
-    """{net: links KiCad's own check finds missing}"""
+    """{net: the links missing, the pours filled by KiCad}"""
     from collections import Counter
-    from kicad_oracle import find_kicad_cli, kicad_unconnected
+    import board_check
     with contextlib.redirect_stdout(io.StringIO()):
-        got = kicad_unconnected(board, find_kicad_cli())
-    assert got is not None, 'KiCad gave no answer on the board'
+        got = board_check.links(board)
+    assert got is not None, 'KiCad gave no fill of the board'
     return dict(Counter(lk[0] for lk in got))
 
 
@@ -222,14 +222,14 @@ def main():
         check("5. a track laid over another net's is not kept", not out['repaired'] and out['tried'] and open(board, 'rb').read() == before, log[-1:])
         check('5b. ...and every plan begins on the board as it was', len(seen) > 1 and set(seen) == {19.65}, str(seen))
 
-        import kicad_oracle
-        real = kicad_oracle.kicad_unconnected
-        kicad_oracle.kicad_unconnected = lambda *a, **k: [('X', None, None)] * X.LISTED
+        import board_check
+        real = board_check.links
+        board_check.links = lambda *a, **k: None
         try:
-            cut_off = X._links(board, board)
+            no_fill = X._links(board, board)
         finally:
-            kicad_oracle.kicad_unconnected = real
-        check('6. a list of links that KiCad cut off is no answer', cut_off is None and X._links(board, board) == {'X': 1})
+            board_check.links = real
+        check('6. without a fill of the pours there is no answer', no_fill is None and X._links(board, board) == {'X': 1})
 
         # (two layers, and B's route may not move: X goes under it. Then it may, and is laid again. The run numbers its nets
         # otherwise than the board, as a run from the GUI does)

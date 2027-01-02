@@ -96,12 +96,12 @@ def build(path, own=0.6, edge='', without=''):
 
 
 def links(board):
-    """{net: links KiCad's own check finds missing}"""
+    """{net: the links missing, the pours filled by KiCad}"""
     from collections import Counter
-    from kicad_oracle import find_kicad_cli, kicad_unconnected
+    import board_check
     with contextlib.redirect_stdout(io.StringIO()):
-        got = kicad_unconnected(board, find_kicad_cli())
-    assert got is not None, 'KiCad gave no answer on the board'
+        got = board_check.links(board)
+    assert got is not None, 'KiCad gave no fill of the board'
     return dict(Counter(lk[0] for lk in got))
 
 

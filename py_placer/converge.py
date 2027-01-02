@@ -494,21 +494,21 @@ def cmd_where(a):
     """net_forensics already answers 'where is the gap and what is walling it
     in', per layer, nearest-first. Nothing in the usual chain calls it.
 
-    --oracle prepends KiCad's OWN join list (kicad-cli DRC after a real zone
-    refill, parsed to endpoint pairs): each remaining join printed as an
+    --oracle prepends the links KiCad's check finds missing (board_check.links,
+    after a real zone refill): each remaining join printed as an
     exact net + pad<->copper pair spec, THEN the per-net forensics. Run-5's
     endgame worked joins one at a time from --items prose; this makes the
     work list machine-shaped and scopes forensics to the nets that still
     need work."""
     nets = list(a.nets or [])
     if getattr(a, 'oracle', False):
-        from kicad_unconnected import kicad_unconnected, parse_pairs
-        n, items, err = kicad_unconnected(a.board)
-        if n is None:
+        from kicad_unconnected import missing_links, parse_pairs
+        links, err = missing_links(a.board)
+        if links is None:
             print(f"ORACLE: ERR {err}")
             return 3
-        pairs = parse_pairs(items)
-        print(f"ORACLE: {len(pairs)} join(s) remain (kicad-cli DRC, zones refilled)")
+        pairs = parse_pairs(links)
+        print(f"ORACLE: {len(pairs)} join(s) remain (zones refilled)")
         for p in pairs:
             pa, pb = p['a'], p['b']
             print(f"  {p['net']}: {pa['kind']}@({pa['x']:.3f},{pa['y']:.3f},"

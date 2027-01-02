@@ -1,28 +1,27 @@
 #!/usr/bin/env python3
-"""The oracle's copper does not follow kicad-cli's choice of link ends.
+"""The oracle's copper does not follow the check's choice of link ends.
 
-kicad-cli's connectivity is threaded and its ratsnest has no tie-break: asked
-twice about one unchanged file it names the same gaps by other end points (two
-touching tracks of one cluster) and lists them in another order. The source
-union (#648) took those ends for copper: a link the exact source already held
-came back a second time from KiCad's end, and that second strap was laid or not
-by which end it was. What each case pins:
+A link of the check (board_check.links) goes from anything of one piece to the
+nearest of another, two touching tracks of one piece among them, and the order
+of the links says nothing. The source union (#648) took those ends for copper:
+a link the exact source already held came back a second time from the check's
+end, and that second strap was laid or not by which end it was. What each case
+pins:
 
-* two answers of kicad-cli for one board, the same gaps with other ends, in
+* two answers of the check for one board, the same gaps with other ends, in
   another order, give one list of links, and one board of copper, with one
   strap over the gap;
-* a net KiCad reports complete gets no link, a link inside ONE of our clusters
-  (a gap we do not see) keeps KiCad's ends and is counted -- when KiCad, asked
-  again, still says so;
-* an island of bare fill, which gets no link of ours, does not make a net KiCad
-  calls open read as complete;
+* a net the check has whole gets no link, a link inside ONE of our clusters
+  (a gap we do not see) keeps the check's ends and is counted;
+* an island of bare fill, which gets no link of ours, does not make a net the
+  check calls open read as complete;
 * a net whose exact link cannot be laid is offered a second way, from the
   copper of the two clusters, equal gaps resolved by coordinates; when the
   exact link was laid, none is;
 * the copper that bridges a new barrel to an old one is laid layer by layer in
   one order, not in that of a set of names.
 
-The islands and kicad-cli's answers are canned, so no KiCad is needed.
+The islands and the check's answers are canned, so no KiCad is needed.
 
     python3 tests/test_oracle_links_repeatable.py [case-substring ...]
 """
@@ -52,7 +51,7 @@ def _end(x, y, kind='track'):
     return (float(x), float(y), 'B.Cu', kind)
 
 
-# One gap, as two calls of kicad-cli name it: the left end on either end of
+# One gap, as two answers name it: the left end on either end of
 # its track, the right one on either of its two; and two links on another net.
 OTHER = [('B', _end(3, 3), _end(3, 5)), ('B', _end(3, 5), _end(3, 7))]
 ANSWER_1 = [('A', _end(10, 20), _end(30, 20))] + OTHER
@@ -74,25 +73,25 @@ def _board(path):
 
 
 def _run_oracle(answer, no_route=False, islands=ISLANDS):
-    """One oracle run over net A, kicad-cli answering `answer` until copper is
-    laid and nothing after (or a function in its place); (log, the new copper
-    as sorted rows)."""
+    """One oracle run over net A, the check answering `answer` until copper is
+    laid and nothing after; (log, the new copper as sorted rows)."""
     import kicad_exact_fill
+    import board_check
     import kicad_oracle
     import net_rescue
     import plane_region_connector
     from kicad_parser import parse_kicad_pcb
     from routing_config import GridRouteConfig
-    saved = (kicad_oracle.find_kicad_cli, kicad_oracle.kicad_unconnected,
+    saved = (kicad_oracle.find_kicad_cli, board_check.links,
              kicad_exact_fill.refill_islands,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld)
 
-    def cli(board_file, *a, **k):
+    def links(board_file, *a, **k):
         laid = len(parse_kicad_pcb(board_file).segments) > len(TRACKS)
         return [] if laid else list(answer)
     kicad_oracle.find_kicad_cli = lambda *a, **k: 'kicad-cli'
-    kicad_oracle.kicad_unconnected = answer if callable(answer) else cli
+    board_check.links = links
     kicad_exact_fill.refill_islands = \
         lambda *a, **k: {k_: [list(p) for p in v] for k_, v in islands.items()}
     if no_route:
@@ -114,7 +113,7 @@ def _run_oracle(answer, no_route=False, islands=ISLANDS):
                     board, ['A'], cfg, track_via_clearance=0.2,
                     hole_to_hole_clearance=0.2, max_rounds=2)
     finally:
-        (kicad_oracle.find_kicad_cli, kicad_oracle.kicad_unconnected,
+        (kicad_oracle.find_kicad_cli, board_check.links,
          kicad_exact_fill.refill_islands,
          plane_region_connector.route_plane_connection_wide,
          net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld) = saved
@@ -132,7 +131,7 @@ def test_two_answers_one_board():
          f"{two}\n{log1}\n{log2}")
     straps = log1.count(' OK ')
     assert straps == 1, f"{straps} straps over one gap:\n{log1}"
-    print(f"  PASS: both answers of kicad-cli give the same {len(one)} "
+    print(f"  PASS: both answers of the check give the same {len(one)} "
           f"piece(s) of copper, one strap over the one gap")
 
 
@@ -145,20 +144,20 @@ def test_the_union_of_two_answers():
              ('D', _end(2, 2), _end(9, 9))]
     inside = ('C', _end(1, 1), _end(1, 2))
     want = None
-    for cli in ([('A', _end(5, 20), _end(30, 20)),
-                 ('A', _end(30, 20), _end(30, 30)), inside] + OTHER,
-                OTHER[::-1] + [inside, ('A', _end(30, 30), _end(5, 20)),
-                               ('A', _end(30, 20), _end(5, 20))]):
-        got = union_links(exact, cli, {'A', 'C', 'D'}, clusters)
+    for checked in ([('A', _end(5, 20), _end(30, 20)),
+                     ('A', _end(30, 20), _end(30, 30)), inside] + OTHER,
+                    OTHER[::-1] + [inside, ('A', _end(30, 30), _end(5, 20)),
+                                   ('A', _end(30, 20), _end(5, 20))]):
+        got = union_links(exact, checked, {'A', 'C', 'D'}, clusters)
         assert want is None or got == want, f"{got}\n{want}"
         want = got
     links, dropped, unseen, left = want
     assert left == 0, want
     assert [l for l in links if l[0] == 'A'] == exact[:2], links
     assert dropped == 1 and not [l for l in links if l[0] == 'D'], \
-        f"net D is complete to KiCad, its link must go: {want}"
+        f"net D is whole to the check, its link must go: {want}"
     assert unseen == 1 and inside in links, \
-        f"KiCad's link inside one cluster of ours must stay: {want}"
+        f"the check's link inside one cluster of ours must stay: {want}"
     print("  PASS: one list of links from both answers; the complete net's "
           "link dropped, the one inside a cluster kept")
 
@@ -183,25 +182,14 @@ def test_a_second_way_only_where_the_gap_is_open():
     print(f"  PASS: {ways[0]}")
 
 
-def test_a_gap_inside_one_cluster_is_asked_for_again():
-    """The net is whole, and one call of kicad-cli says it is not."""
-    odd = [('A', _end(5, 20), _end(10, 20)), ('A', _end(5, 20), _end(1, 1))]
+def test_a_gap_inside_one_cluster_is_worked():
+    """Our clusters have the net whole, and the check says it is not."""
+    inside = [('A', _end(5, 20), _end(10, 20)), ('A', _end(5, 20), _end(1, 1))]
     joined = {('A', 'B.Cu'): [_rect(1.0, 1.0, 39.0, 39.0)]}
-    calls = []
-
-    def once(*a, **k):
-        calls.append(k.get('again', False))
-        return odd if len(calls) == 1 else []
-
-    def always(*a, **k):
-        return odd
-    log, rows = _run_oracle(once, islands=joined)
-    assert not rows, f"copper laid on a whole net, on one odd answer:\n{log}"
-    assert calls[:2] == [False, True], calls
-    log, rows = _run_oracle(always, islands=joined)
+    log, _rows = _run_oracle(inside, islands=joined)
     assert "reports 2 missing link(s)" in log, \
-        f"KiCad says it twice: the links must stand:\n{log}"
-    print("  PASS: an odd answer lays nothing, one KiCad repeats is worked")
+        f"the check's links must stand:\n{log}"
+    print("  PASS: a gap that our clusters do not show is worked")
 
 
 # Net A's fill in one island under all its tracks and one with nothing on it.
@@ -210,19 +198,19 @@ BARE = {('A', 'B.Cu'): [_rect(1.0, 1.0, 39.0, 30.0),
 
 
 def test_an_island_of_bare_fill_does_not_hide_an_open_net():
-    """A pour that keeps its islands: KiCad asks for the bare one, twice."""
+    """A pour that keeps its islands: the check asks for the bare one."""
     from kicad_oracle import union_links
     ask = ('A', _end(10, 20), _end(1, 1, 'zone'))
-    log, _ = _run_oracle(lambda *a, **k: [ask], no_route=True, islands=BARE)
+    log, _ = _run_oracle([ask], no_route=True, islands=BARE)
     assert 'complete' not in log and 'reports 1 missing link(s)' in log, \
-        f"KiCad calls the net open, the oracle calls it complete:\n{log}"
+        f"the check calls the net open, the oracle calls it complete:\n{log}"
     # beside a gap we do hold a link for, the island's link is counted
     gap = ('A', _end(20, 20), _end(21, 20))
     bare = dict(_cluster(5, 35), copper_points=[])
     got = union_links([gap], [gap, ask], {'A'},
                       {'A': [_cluster(20, 20), _cluster(21, 20), bare]})
     assert got == ([gap], 0, 0, 1), got
-    print("  PASS: the net stays open, and no link of KiCad's goes uncounted")
+    print("  PASS: the net stays open, and no link of the check's goes uncounted")
 
 
 def test_equal_gaps_by_coordinates():
@@ -256,7 +244,7 @@ def test_layers_come_in_one_order():
 
 TESTS = [test_two_answers_one_board, test_the_union_of_two_answers,
          test_a_second_way_only_where_the_gap_is_open,
-         test_a_gap_inside_one_cluster_is_asked_for_again,
+         test_a_gap_inside_one_cluster_is_worked,
          test_an_island_of_bare_fill_does_not_hide_an_open_net,
          test_equal_gaps_by_coordinates, test_layers_come_in_one_order]
 

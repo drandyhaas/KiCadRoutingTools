@@ -1171,8 +1171,8 @@ Options:
 ```
 
 **KiCad refill cross-check.** On a board with zones, the verdict on
-zone-covered nets is also checked against KiCad's own DRC with a zone refill
-(`kicad-cli`, the same oracle as
+zone-covered nets is also checked against the links missing on KiCad's own
+fill (the same oracle as
 [`kicad_unconnected.py`](#kicad-unconnected-count-kicad_unconnectedpy)): a
 net KiCad sees connected is reclassified CONNECTED (a fill-model artifact),
 and a net only KiCad sees unconnected is added as an issue, its stranded
@@ -1253,19 +1253,24 @@ FOUND 3 ISSUES:
 
 ## KiCad's Check, Our Own (`board_check.py`)
 
-What `kicad-cli pcb drc` says of a board, worked out by our own compiled check, with no KiCad on the machine:
+What `kicad-cli pcb drc` says of a board, worked out by our own compiled check:
 
 ```bash
 python3 py_router/board_check.py board.kicad_pcb [--json-out report.json]
 python3 py_router/board_check.py routed.kicad_pcb --given board.kicad_pcb
 ```
 
-It fills the pours anew (our own fill, as `--refill-zones` does), reads the project and the
-`.kicad_dru` beside the board, or beside the one `--given` names, and prints how many findings of
+It has the pours filled anew (by KiCad, as `--refill-zones` does, and by our own fill where there is
+no KiCad), reads the project and the `.kicad_dru` beside the board, or beside the one `--given` names, and prints how many findings of
 each kind there are. `--json-out` writes the report in KiCad's form: the same kinds, severities,
 words and uuids, all of them (KiCad stops counting a kind at 199 or 499). Exits 1 where there is an
-error or an unconnected item. From Python: `board_check.board_check(path, project_from=None,
-refill=True)` gives the report as a dict.
+error or an unconnected item.
+
+From Python, `board_check.board_check(path, project_from=None, refill=True, fills=None)` gives the
+report as a dict: without `refill` the pours are judged as the file has them, or as `fills` says.
+`board_check.links(path, project_from=None)` gives the missing links alone, `(net, end, end)`, an end
+being `(x, y, its layer or None, 'pad' / 'via' / 'track' / 'zone')`; it is what the route step's last
+recheck, `check_connected.py`, the repair of cut pours and the Autorouter's last line ask.
 
 How KiCad measures each thing was learnt by measuring its answers (10.0.6). On 601 boards routed by
 the chain, with the pours as KiCad filled them, one finding in a thousand differs, and those were
@@ -1284,24 +1289,22 @@ nothing of it -- in which case none of them holds here either.
 
 ## KiCad Unconnected Count (`kicad_unconnected.py`)
 
-KiCad's own unconnected-item count, from `kicad-cli pcb drc` with the pours filled first
-(`--refill-zones`; KiCad 9 does not know that option and gets a copy that its Python has
-filled): the oracle cross-check for `check_connected.py`, whose fill model can credit
+How many links KiCad's check finds missing on a board, its pours filled by KiCad first: the
+cross-check for `check_connected.py`, whose fill model can credit
 a plane connection through a pour island KiCad's fill never actually joins.
 Report both numbers; a gap between them is a grader-parity bug or a real
-plane gap, never noise.
+plane gap, never noise. The links are those of [our own check](#kicads-check-our-own-board_checkpy)
+on KiCad's fill.
 
 ```bash
-python3 py_tools/kicad_unconnected.py routed.kicad_pcb [--items] [--json report.json] [--pairs-json pairs.json]
+python3 py_tools/kicad_unconnected.py routed.kicad_pcb [--items] [--pairs-json pairs.json]
 ```
 
-It prints `KICAD_UNCONNECTED: <n>`, or `KICAD_UNCONNECTED: ERR <why>` when
-`kicad-cli` is missing or fails (no oracle, never 0). `--items` prints each
-unconnected pair, `--json` keeps KiCad's full DRC report, and `--pairs-json`
-writes the parsed pairs (net and both endpoints with x/y/layer/kind) as a
-work list; it can hold fewer pairs than the item count, so the exit code, not
-the pairs file, carries the verdict. Exit 0 clean, 4 items remain, 3 the
-oracle could not run (no pairs file is written then).
+It prints `KICAD_UNCONNECTED: <n>`, or `KICAD_UNCONNECTED: ERR <why>` where no
+KiCad fills the pours (no oracle, never 0). `--items` prints each link, and
+`--pairs-json` writes them (net and both ends with x/y/layer/kind) as a work
+list. Exit 0 clean, 4 links remain, 3 nobody filled the pours (no pairs file
+is written then).
 
 ## Board Score (`board_score.py`)
 
@@ -3991,7 +3994,8 @@ So the last word goes by the rules the board came with
 (`py_router/closing_grade.py`, in every mode): the board that ships is checked
 by the project and the rules file it came with, and what is found there and
 not on the board you gave it is the route's. The check is [our own and says what
-KiCad's says](#kicads-check-our-own-board_checkpy); it needs no KiCad.
+KiCad's says](#kicads-check-our-own-board_checkpy), on the pours as KiCad fills
+them, or as our own fill does where there is no KiCad.
 
 ```
 AUTOROUTE: shipped step12_ground.kicad_pcb: 0 open, 0 DRC by the project it ships with

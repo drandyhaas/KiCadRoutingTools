@@ -76,13 +76,14 @@ check("...at the run's hole-to-hole 0.25, not the config default 0.20",
       bool(seen) and all(abs(v - 0.25) < 1e-12 for v in seen), f"got {seen}")
 
 # 2. oracle_reconnect: its private config carries the hole_to_hole argument.
+import board_check  # noqa: E402
 import kicad_oracle  # noqa: E402
 import kicad_exact_fill  # noqa: E402
 import plane_region_connector  # noqa: E402
 from routing_config import GridRouteConfig  # noqa: E402
 
 cfgs = []
-saved = (kicad_exact_fill.exact_unconnected, kicad_oracle.kicad_unconnected,
+saved = (kicad_exact_fill.exact_unconnected, board_check.links,
          plane_region_connector.build_base_obstacles)
 calls = {'n': 0}
 
@@ -100,7 +101,7 @@ def spy_bbo(*a, **k):
 
 
 kicad_exact_fill.exact_unconnected = fake_exact
-kicad_oracle.kicad_unconnected = lambda *a, **k: None
+board_check.links = lambda *a, **k: None
 plane_region_connector.build_base_obstacles = spy_bbo
 try:
     with tempfile.TemporaryDirectory() as td:
@@ -117,7 +118,7 @@ try:
         except RuntimeError:
             pass
 finally:
-    (kicad_exact_fill.exact_unconnected, kicad_oracle.kicad_unconnected,
+    (kicad_exact_fill.exact_unconnected, board_check.links,
      plane_region_connector.build_base_obstacles) = saved
 check("oracle built a link map (the path under test ran)", bool(cfgs))
 check("...from a config carrying the run's hole-to-hole 0.25",

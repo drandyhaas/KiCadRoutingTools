@@ -44,6 +44,7 @@ RUN_ALL_TIMEOUT = 600
 
 import autoroute                                                 # noqa: E402
 import kicad_exact_fill                                          # noqa: E402
+import board_check  # noqa: E402
 import kicad_oracle                                              # noqa: E402
 from test_plane_tap_transaction import FULL, write_board         # noqa: E402
 
@@ -159,18 +160,16 @@ def counted(tmp):
     P, Q = (lambda x, y, k='pad': (x, y, 'F.Cu', k)), (0.5, 0.5, 'F.Cu', 'zone')
     links = [('G', P(4, 4), P(16, 16)), ('G', P(16, 16), Q), ('G', P(16, 16), P(30, 4)), ('S', P(4, 10), P(24.5, 25)),
              ('unconnected-(J1-Pad4)', P(4, 4), P(16, 16))]
-    was = kicad_oracle.kicad_unconnected, kicad_oracle.find_kicad_cli
-    fill_was = kicad_exact_fill.refill_islands
+    was, fill_was = board_check.links, kicad_exact_fill.refill_islands
     try:
-        kicad_oracle.find_kicad_cli = lambda: 'kicad-cli'
         for given, want in ((links, {'G': 2}), ([], {}), (None, None)):
-            kicad_oracle.kicad_unconnected = lambda *a, **k: given
+            board_check.links = lambda *a, **k: given
             with contextlib.redirect_stdout(io.StringIO()):
                 got = kicad_oracle.links_on_the_board(path)
             check(f'2. {len(given) if given is not None else "no"} link(s) named by KiCad: {want}', got == want, got)
         ring = lambda x1, y1, x2, y2: [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
         O = (-3.0, -3.0, 'F.Cu', 'zone')
-        kicad_oracle.kicad_unconnected = lambda *a, **k: [('G', O, O)]
+        board_check.links = lambda *a, **k: [('G', O, O)]
         for fill, want, what in (([ring(1, 1, 19, 19), ring(26, 1, 44, 19)], {}, 'one piece on each board'),
                                  ([ring(1, 1, 8, 19), ring(10, 1, 19, 19), ring(26, 1, 44, 19)], {'G': 1}, 'two on one of them'),
                                  (None, {'G': 1}, 'and its fill cannot be had')):
@@ -178,10 +177,8 @@ def counted(tmp):
             with contextlib.redirect_stdout(io.StringIO()):
                 got = kicad_oracle.links_on_the_board(path)
             check(f'   a pour under both boards, {what}: {want}', got == want, got)
-        kicad_oracle.find_kicad_cli = lambda: None
-        check('   and no KiCad: None', kicad_oracle.links_on_the_board(path) is None)
     finally:
-        kicad_oracle.kicad_unconnected, kicad_oracle.find_kicad_cli = was
+        board_check.links = was
         kicad_exact_fill.refill_islands = fill_was
 
 

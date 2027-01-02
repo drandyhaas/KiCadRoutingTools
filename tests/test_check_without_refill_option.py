@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """KiCad's own check answers where its command line cannot fill the pours.
 
-The router asks KiCad which nets are still open (kicad_oracle.kicad_unconnected:
-the end of a route step, the Autorouter's last line, check_connected). It ran
-`kicad-cli pcb drc --refill-zones`. KiCad 9's kicad-cli refuses that option
-("Unknown argument: --refill-zones", exit 1), so under KiCad 9 the question was
+KiCad 9's kicad-cli refuses `--refill-zones` ("Unknown argument: --refill-zones",
+exit 1), so under KiCad 9 a question put to `kicad-cli pcb drc --refill-zones` was
 never answered, and nothing said so.
 
 A board whose file has no fill, with two GND pads that only their pour joins and
@@ -12,15 +10,10 @@ a net SIG that nothing joins, is checked by the installed kicad-cli and by the
 same one behind a script that refuses the option as KiCad 9's does. Both must
 name SIG alone; and the script must refuse, or this asks nothing.
 
-KiCad 9.0.0's report calls a pad "PTH pad 2", without its net (9.0.1 on says
-"PTH pad 2 [SIG] of J1"). Such a report is no answer; read as "nothing is open"
-it would pass every open net.
-
 One function runs that check (kicad_oracle.refilled_drc), and everything that puts
-a board with pours to it asks there: the way round the option had been built into
-the router's own question alone, and py_tools/kicad_unconnected.py, the bus chain's
-grade and the stress grader went on without an answer under KiCad 9. So each is
-asked with the script too, and no other line of the tools may name the option.
+a board with pours to it asks there: each is asked with the script too, and no
+other line of the tools may name the option. What needs the open links alone asks
+our own check on KiCad's fill (board_check.links), and must have them in both cases.
 
 Needs kicad-cli and KiCad's python; without either it skips (77).
 
@@ -65,15 +58,7 @@ import subprocess, sys
 if '--refill-zones' in sys.argv:
     print('Unknown argument: --refill-zones\\nUsage: drc [--help] [--output OUTPUT_FILE] INPUT_FILE')
     sys.exit(1)
-rc = subprocess.run([%r] + sys.argv[1:]).returncode
-if %d:
-    import re
-    out = sys.argv[sys.argv.index('-o') + 1]
-    with open(out, encoding='utf-8') as f:
-        text = f.read()
-    with open(out, 'w', encoding='utf-8') as f:
-        f.write(re.sub(r'(pad \\w+) \\[[^"]*', r'\\1', text))
-sys.exit(rc)
+sys.exit(subprocess.run([%r] + sys.argv[1:]).returncode)
 '''
 
 
@@ -130,6 +115,7 @@ with open(board, encoding='utf-8') as f:
 def main():
     named = who_names_the_option()
     check('every tool that asks KiCad about a board with pours asks by kicad_oracle.refilled_drc', set(named) == MAY_NAME_IT, str(sorted(set(named) - MAY_NAME_IT) or named))
+    import board_check
     import kicad_oracle
     from kicad_exact_fill import find_kicad_python
     cli = kicad_oracle.find_kicad_cli(warn=False)
@@ -143,11 +129,10 @@ def main():
         board = os.path.join(d, 'b.kicad_pcb')
         with open(board, 'w', encoding='utf-8') as f:
             f.write(BOARD % '\n'.join(PART % (i, x, i, i, i, i) for i, x in ((1, 5), (2, 25))))
-        nine, first = os.path.join(d, 'kicad-cli-of-nine'), os.path.join(d, 'kicad-cli-of-9.0.0')
-        for path, nameless in ((nine, 0), (first, 1)):
-            with open(path, 'w', encoding='utf-8') as f:
-                f.write(NINE % (sys.executable, cli, nameless))
-            os.chmod(path, 0o755)
+        nine = os.path.join(d, 'kicad-cli-of-nine')
+        with open(nine, 'w', encoding='utf-8') as f:
+            f.write(NINE % (sys.executable, cli))
+        os.chmod(nine, 0o755)
         r = subprocess.run([nine, 'pcb', 'drc', board, '--refill-zones'], capture_output=True, text=True)
         check('the stand-in refuses the option', r.returncode == 1 and 'Unknown argument: --refill-zones' in r.stdout, r.stdout[:60])
         version = kicad_oracle.kicad_cli_version(cli)
@@ -155,17 +140,14 @@ def main():
         for who, c in (("the installed kicad-cli", cli), ("one that refuses --refill-zones", nine)):
             with open(board, encoding='utf-8') as f:
                 before = f.read()
-            links = kicad_oracle.kicad_unconnected(board, c)
-            if version != '9.0.0':
-                check(f'{who}: SIG alone is open, the pour joins GND', links is not None and [l[0] for l in links] == ['SIG'], str(links))
             if version != '9.0.0':
                 # (a folder of its own each time: a grade that got no report must not find the last one's)
                 for tool, said in the_others(board, c, tempfile.mkdtemp(dir=d)).items():
                     check(f'{who}: {tool} has an answer', said in ('1', 'answered'), said)
             with open(board, encoding='utf-8') as f:
                 check(f'{who}: the board asked about is untouched', f.read() == before)
-        links = kicad_oracle.kicad_unconnected(board, first)
-        check("a report that does not name the pads' nets is no answer", links is None, str(links))
+        links = board_check.links(board)
+        check('SIG alone is open, the pour joins GND', links is not None and [l[0] for l in links] == ['SIG'], str(links))
     print('\nFAILED: ' + ', '.join(FAILS) if FAILS else '\nALL PASS')
     return 1 if FAILS else 0
 

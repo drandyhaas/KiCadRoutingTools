@@ -773,29 +773,14 @@ def test_record_score_failures_want_names():
 # ------------------------------------------------------------ where --oracle
 
 def test_parse_pairs_yields_join_specs():
-    """parse_pairs turns raw DRC unconnected items into {net, a, b} join
-    specs with x/y/layer/kind -- no kicad-cli needed to verify the shape."""
+    """parse_pairs turns the check's links into {net, a, b} join
+    specs with x/y/layer/kind -- no KiCad needed to verify the shape."""
     from kicad_unconnected import parse_pairs
-    items = [
-        {'items': [
-            {'description': 'Pad 1 [GND] of R1 on F.Cu',
-             'pos': {'x': 10.0, 'y': 20.0}},
-            {'description': 'Track [GND] on F.Cu',
-             'pos': {'x': 11.5, 'y': 20.0}}]},
-        # straddles nets -> dropped, exactly as the oracle drops it
-        {'items': [
-            {'description': 'Pad 2 [VCC] of R1 on F.Cu',
-             'pos': {'x': 1.0, 'y': 1.0}},
-            {'description': 'Track [GND] on F.Cu',
-             'pos': {'x': 2.0, 'y': 1.0}}]},
-    ]
-    pairs = parse_pairs(items)
-    assert len(pairs) == 1, pairs
-    p = pairs[0]
+    p, = parse_pairs([('GND', (10.0, 20.0, 'F.Cu', 'pad'), (11.5, 20.0, 'F.Cu', 'track'))])
     assert p['net'] == 'GND'
     assert p['a'] == {'x': 10.0, 'y': 20.0, 'layer': 'F.Cu', 'kind': 'pad'}
     assert p['b']['kind'] == 'track'
-    print("  PASS: raw DRC items become exact join specs; cross-net pairs drop")
+    print("  PASS: links become exact join specs")
 
 
 def test_where_without_nets_or_oracle_refuses():
@@ -806,9 +791,9 @@ def test_where_without_nets_or_oracle_refuses():
 
 
 def test_where_oracle_prints_the_join_work_list():
-    """On the unrouted fixture, KiCad's own DRC (zones refilled) must surface
+    """On the unrouted fixture, the check (zones refilled) must surface
     joins, each as an exact endpoint-pair spec, before the forensics."""
-    from kicad_unconnected import find_kicad_cli
+    from kicad_oracle import find_kicad_cli
     if find_kicad_cli() is None:
         print("  SKIP: kicad-cli not installed")
         return

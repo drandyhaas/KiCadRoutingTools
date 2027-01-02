@@ -3098,11 +3098,10 @@ def _repair_planes_all(
 
         def _gate_oracle_query():
             import tempfile
-            # A cancelled run does not get to spend another 300s here. Both
-            # branches below shell out -- exact_unconnected via pcbnew's
-            # ZONE_FILLER (EXACT_FILL_TIMEOUT 300s) and the kicad-cli fallback
-            # via ORACLE_DRC_TIMEOUT (240s) -- and neither honours cancel_check,
-            # because neither existed as a cancellation point. Measured: a
+            # A cancelled run does not get to spend another 300s here: the
+            # fill below is pcbnew's ZONE_FILLER in a process of its own
+            # (EXACT_FILL_TIMEOUT 300s), which does not honour cancel_check.
+            # Measured: a
             # repair that cancelled cleanly at 45s then sat in a KiCad
             # exact_fill child until the EXTERNAL timeout killed it at 200s,
             # which handed back exactly the race the budget just won. The gate
@@ -3137,12 +3136,8 @@ def _repair_planes_all(
                               exclude_net_ids=(ripped_net_ids + partial_ids
                                                + inplace_reconnected_ids))
                 _links = None
-                # DETERMINISTIC gate source (#490): kicad-cli DRC's threaded
-                # connectivity gives different link reports run-to-run on
-                # marginal boards, and the gate's verdicts steer RIP
-                # decisions -- the top chaos lever in the repair. pcbnew's
-                # ZONE_FILLER is measured-deterministic; exact_unconnected
-                # clusters its fill truth reproducibly.
+                # (the gate's verdicts steer RIP decisions: exact_unconnected
+                # clusters KiCad's fill, the same each time, #490)
                 try:
                     from kicad_exact_fill import exact_unconnected
                     _gnames = [pcb_data.nets[g].name
@@ -3152,16 +3147,9 @@ def _repair_planes_all(
                         _tmp.name, _gnames, project_from=_base)
                 except Exception as _xe:
                     print(f"  (exact gate source failed: {_xe}; "
-                          f"falling back to kicad-cli)")
-                    _links = None
-                if _links is None:
-                    from kicad_oracle import (find_kicad_cli,
-                                              kicad_unconnected)
-                    _cli = find_kicad_cli()
-                    if not _cli:
-                        return False
-                    _links = kicad_unconnected(_tmp.name, _cli,
-                                               project_from=_base)
+                          f"the links of the check instead)")
+                    from board_check import links as _links_of
+                    _links = _links_of(_tmp.name, _base)
                 # (with the siblings the writer seeded, #513 item 12, #1286)
                 from ui_thread import drop_board_copy
                 drop_board_copy(_tmp.name)

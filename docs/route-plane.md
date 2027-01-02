@@ -947,7 +947,7 @@ python3 py_router/repair_planes.py input.kicad_pcb --max-iterations 500000
 | `--grid-step` | 0.1 | Routing grid step (mm) |
 | `--analysis-grid-step` | 0.5 | Grid step for connectivity analysis (coarser = faster) |
 | `--max-iterations` | 200000 | Maximum A* iterations per route attempt |
-| `--no-kicad-recheck` | off | Skip the KiCad-oracle reconnect pass on the output (it runs by default when `kicad-cli` is installed) |
+| `--no-kicad-recheck` | off | Skip the KiCad-oracle reconnect pass on the output (it runs by default where there is a KiCad to fill the pours) |
 | `--ripup-blocker-select` | `count` | Blocker selection algorithm for the rip-up ladder ([rip-up-reroute.md](rip-up-reroute.md)) |
 | `--repair-pads` / `--no-repair-pads` | on | Also repair pad-level plane connection failures (see below) |
 | `--max-search-radius` | 10.0 | Max radius to search for a via position during pad repair (mm) |

@@ -115,7 +115,7 @@ else:
               and abs(FINDING.get('best_spearman', 0) - (best[1]['spearman'] or 0)) < 0.01,
               (FINDING.get('best_predictor'), best[0], best[1]['spearman']))
         # The signature's OWN components (the only inputs a predicate over
-        # `_fill_cost_key` could use) rank fill time weakly. Pinned as a
+        # the signature could use) rank fill time weakly. Pinned as a
         # change detector: a census on which this rises past 0.5 is one
         # where the predicate question deserves re-asking.
         sig_sp = max(a['predicates'][k]['spearman'] for k in (

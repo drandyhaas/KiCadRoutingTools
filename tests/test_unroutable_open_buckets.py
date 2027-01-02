@@ -218,19 +218,20 @@ def check_art(td):
         _pad('R5', 25, 8, 'GND'), _pad('R6', 25, 12, 'GND'),
         _zone('GND', [(22, 6), (29, 6), (29, 14), (22, 14)]),
     ])
+    import board_check
     import kicad_oracle
     from check_connected import run_connectivity_check
     links = [('ART', (20.0, 4.0, None, 'pad'), (7.5, 12.0, 'F.Cu', 'track')),
              ('LIVE', (5.0, 16.0, None, 'pad'), (20.0, 16.0, None, 'pad'))]
-    saved = (kicad_oracle.find_kicad_cli, kicad_oracle.kicad_unconnected)
+    saved = (kicad_oracle.find_kicad_cli, board_check.links)
     kicad_oracle.find_kicad_cli = lambda *a, **k: '/stub/kicad-cli'
-    kicad_oracle.kicad_unconnected = lambda *a, **k: list(links)
+    board_check.links = lambda *a, **k: list(links)
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
             issues = run_connectivity_check(board)
     finally:
-        kicad_oracle.find_kicad_cli, kicad_oracle.kicad_unconnected = saved
+        kicad_oracle.find_kicad_cli, board_check.links = saved
     text = buf.getvalue()
     names = sorted(i['net_name'] for i in issues)
     line = next((ln for ln in text.splitlines() if 'net-tagged copper art' in ln), '')

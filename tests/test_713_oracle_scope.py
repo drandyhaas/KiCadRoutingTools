@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
-"""#713 item 3: the oracle's timeout memo is call-scoped, and a leg that did
-not run says so.
+"""#713 item 3: no answer of the oracle crosses from one board to the next, and
+a leg that did not run says so.
 
-The issue reads this site backwards, and the correction is the point of the
-change. It says one slow DRC "disables the KiCad oracle for the rest of the
-run" via a module-global memo. The memo's only READ sat behind an escape
-hatch that was off by default and set by nothing in this repo, so it was
-written and never consulted. The live defect
-was the inverse: ORACLE_DRC_TIMEOUT was re-paid on every round of every leg.
+A module-global that remembers what one board cost makes the answer depend on
+RUN HISTORY, which is the class of defect #713 is about, and pcbnew is a
+long-lived process, so in the GUI one slow board would poison every board
+opened after it. What is remembered of a board is keyed on its bytes.
 
-A module-global fixes the re-pay by making the answer depend on RUN HISTORY,
-which is the class of defect #713 is about, and pcbnew is a long-lived process
-so in the GUI one slow board would poison every board opened after it.
-Call-scoped state fixes the re-pay AND keeps the answer a function of the
-board.
-
-The gate has to be structural in places: driving a real kicad-cli timeout would
-mean finding a board slow enough on this machine, which is the machine-speed
-dependence the change exists to remove.
+A fill that ran out of time is the other half: nobody asks for it a second time
+in the same call, and the leg says that it had no fill.
 """
 import ast
+import contextlib
+import io
 import os
-import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,11 +42,9 @@ _globals = {}
 _CONTAINERISH = (ast.Call, ast.Dict, ast.List, ast.Set, ast.DictComp,
                  ast.ListComp, ast.SetComp, ast.Name)
 for node in _tree.body:
-    # AnnAssign as well as Assign. `_UNCONNECTED_MEMO: Dict[...] = {}` is an
-    # AnnAssign and was not collected at all by the first version -- so a new
-    # `_ORACLE_TIMED_OUT_2: set = set()`, which is the exact style
-    # kicad_exact_fill._REFILL_FAILED already uses, would have passed this
-    # gate. Comprehensions and a bare alias (`_D = _B`) were missed too.
+    # AnnAssign as well as Assign: `_ORACLE_TIMED_OUT_2: set = set()` is the
+    # exact style kicad_exact_fill._REFILL_FAILED uses. Comprehensions and a
+    # bare alias (`_D = _B`) too.
     if isinstance(node, ast.Assign) and isinstance(node.value, _CONTAINERISH):
         for t in node.targets:
             if isinstance(t, ast.Name):
@@ -68,10 +58,6 @@ _ALLOWED = {
     'KICAD_CLI_CANDIDATES': 'a PATH probe, not a verdict about any board',
     '_IGNORE_SEVERITIES': 'a constant list of DRC severities',
     '_WARNED_NO_CLI': 'a once-per-process shout; changes no output',
-    '_UNCONNECTED_MEMO': 'keyed on the board BYTES, so it cannot answer for a '
-                         'different board',
-    '_NET_RE': 'a compiled regex', '_LAYER_RE': 'a compiled regex',
-    '_ESCAPED_NAME_RE': 'a compiled regex',
     '_CLI_VERSION_CACHE': 'the version string a kicad-cli BINARY prints, keyed '
                           'on its path (#1432) -- a fact about the install, '
                           'never about a board',
@@ -83,62 +69,29 @@ check("every module-global container is registered with a reason",
       not _unregistered,
       f"unregistered: {_unregistered} -- a new one may carry run history")
 
-print("\n--- the memo is a caller-owned set")
-import inspect  # noqa: E402
-_sig = inspect.signature(ko.kicad_unconnected)
-check("kicad_unconnected takes a caller-owned `timed_out`",
-      'timed_out' in _sig.parameters)
-check("and defaults it to None, so a direct caller memoises nothing",
-      _sig.parameters['timed_out'].default is None)
-
-_orc_src = ast.get_source_segment(
-    _src, next(n for n in ast.walk(_tree)
-               if isinstance(n, ast.FunctionDef) and n.name == 'oracle_reconnect'))
-check("oracle_reconnect creates exactly one set for the whole call",
-      _orc_src.count('_timed_out = set()') == 1)
-check("and every kicad_unconnected it makes shares it",
-      _orc_src.count('kicad_unconnected(board_file, kicad_cli')
-      == _orc_src.count('timed_out=_timed_out'),
-      f"{_orc_src.count('kicad_unconnected(board_file, kicad_cli')} calls, "
-      f"{_orc_src.count('timed_out=_timed_out')} threaded")
-
-print("\n--- behaviour: a timeout is remembered WITHIN a call, forgotten after")
-_spawns = {'n': 0}
-_real_run = subprocess.run
-
-
-def _always_timeout(*a, **k):
-    _spawns['n'] += 1
-    raise subprocess.TimeoutExpired(cmd='kicad-cli', timeout=240)
-
-
+print("\n--- behaviour: a fill that runs out of time is asked for once, and the leg says so")
+import kicad_exact_fill as kef  # noqa: E402
+from routing_config import GridRouteConfig  # noqa: E402
 BOARD = os.path.join(ROOT, 'kicad_files', 'splitflap_driver.kicad_pcb')
-ko.subprocess.run = _always_timeout
+_asked = []
+
+
+def _out_of_time(board_file, *a, **k):
+    _asked.append(board_file)
+    return None, kef.RefillStatus('timeout', 'limit 300s', 300.0)
+
+
+_real = kef.refill_islands_ex
+kef.refill_islands_ex = _out_of_time
 try:
-    shared = set()
-    ko.kicad_unconnected(BOARD, 'kicad-cli', timed_out=shared)
-    n_after_first = _spawns['n']
-    ko.kicad_unconnected(BOARD, 'kicad-cli', timed_out=shared)
-    ko.kicad_unconnected(BOARD, 'kicad-cli', timed_out=shared)
-    check("the first call spawns", n_after_first == 1, f"{n_after_first}")
-    check("later calls SHARING the set do not re-pay the timeout",
-          _spawns['n'] == 1, f"{_spawns['n']} spawns for 3 calls")
-    check("the set records the board", len(shared) == 1, str(len(shared)))
-
-    # A FRESH set is a fresh call: it must decide for itself.
-    _spawns['n'] = 0
-    ko.kicad_unconnected(BOARD, 'kicad-cli', timed_out=set())
-    check("a NEW call re-decides -- no verdict crosses the call boundary",
-          _spawns['n'] == 1, f"{_spawns['n']}")
-
-    # No set at all: every call decides for itself, as every direct caller does.
-    _spawns['n'] = 0
-    ko.kicad_unconnected(BOARD, 'kicad-cli')
-    ko.kicad_unconnected(BOARD, 'kicad-cli')
-    check("with no set, nothing is memoised", _spawns['n'] == 2,
-          f"{_spawns['n']}")
+    for n in (1, 2):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            _r = ko.oracle_reconnect(BOARD, ['GND'], GridRouteConfig(), 0.2, 0.2)
+        check(f"call {n}: one fill asked for, and no second round", len(_asked) == n, str(len(_asked)))
+        check("   it has no fill, and says so", _r['reason'] == 'no_fill' and _r['remaining_links'] is None and 'no link source available' in said.getvalue(),
+              str(_r['reason']))
 finally:
-    ko.subprocess.run = _real_run
+    kef.refill_islands_ex = _real
 
 print("\n--- a verdict that did not happen says why")
 _avail_returns = [n for n in ast.walk(_tree)
@@ -172,10 +125,6 @@ _rt = open(os.path.join(ROOT, 'py_router', 'route.py'), encoding='utf-8').read()
 check("the plane-finalize leg reaches JSON_SUMMARY at all",
       "summary['oracle_reconnect']" in _rt,
       "it had no summary key, so available:False was invisible to consumers")
-
-print("\n--- the constant is untouched: a hang detector, not a budget")
-check("ORACLE_DRC_TIMEOUT is still 240", ko.ORACLE_DRC_TIMEOUT == 240,
-      str(ko.ORACLE_DRC_TIMEOUT))
 
 print(f"\n{passed}/{passed + failed} checks passed")
 sys.exit(1 if failed else 0)

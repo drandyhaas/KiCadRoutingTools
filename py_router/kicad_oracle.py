@@ -20,7 +20,6 @@ needs a real file either way.
 import atexit
 import env_knobs
 import functools
-import hashlib
 import json
 import math
 import os
@@ -29,70 +28,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional
 
 from kicad_parser import Segment as _Seg, Via as _Via, is_immutable_copper
-from progress_stages import doing, run_child
+from progress_stages import run_child
 
 KICAD_CLI_CANDIDATES = [
     shutil.which('kicad-cli'),
     '/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli',
     '/usr/lib/kicad/bin/kicad-cli',
 ]
-
-# Per-round kicad-cli DRC timeout (#420). Was 600s: some boards
-# (lily58: keyboard-shaped zones) made kicad-cli's DRC spend 10+ minutes in
-# pathological polygon triangulation (SHAPE_POLY_SET::Collide ->
-# cacheTriangulation, driven by the silk/copper-clearance providers), burning
-# the whole timeout and losing the oracle data. With the fast-connectivity
-# project below a normal DRC is seconds, so a genuinely stuck board is caught
-# far sooner and its remaining rounds are skipped.
-ORACLE_DRC_TIMEOUT = 240
-
-# NO MODULE-GLOBAL TIMEOUT MEMO. There used to be one, `_ORACLE_TIMED_OUT`,
-# keyed on a fill-cost signature so it survived a chain's fresh output board
-# each step. #713 item 3 retires it, and the reason is worth stating because
-# the issue's own reading of the situation was the opposite of the truth.
-#
-# The issue says a single slow DRC "disables the KiCad oracle for the rest of
-# the run". It did not: the memo's ONLY read sat behind an escape hatch that
-# was off by default and set by nothing in this repo, so the set was written
-# and never consulted. The live defect was the INVERSE -- the 240 s was
-# re-paid on every round of every oracle leg, which is the pathology
-# the memo had been added to stop. (repair_planes:2316 records the compound
-# form: a repair that cancelled cleanly at 45 s then sat in a KiCad child until
-# an external kill.)
-#
-# A module-global fixes the re-pay at the price of making the result depend on
-# RUN HISTORY -- which board happened to be opened first in this process. That
-# is precisely what #713 is about, and it is not hypothetical: pcbnew is a
-# long-lived process, so in the GUI one slow board would poison every board
-# opened afterwards in the same session, and a fill-cost key (rather than a
-# path) is exactly what makes that cross-board hit land.
-#
-# CALL-SCOPED state gets both halves. `oracle_reconnect` creates one set and
-# passes it to every `kicad_unconnected` it makes, so a timeout in round 1
-# stops rounds 2 and 3 re-paying -- while two runs of the same command on the
-# same board still do the same thing, whatever ran before them.
-
-
-def _fill_cost_key(board_file: str):
-    """(zones, pads, footprints, outline-ish) -- stable across a routing chain.
-
-    Falls back to the realpath when the board cannot be read, which restores the
-    old behaviour rather than failing closed on a parse error.
-    """
-    try:
-        from kicad_parser import parse_kicad_pcb
-        pcb = parse_kicad_pcb(board_file)
-        bb = pcb.board_info.board_bounds or (0, 0, 0, 0)
-        return ('fill', len(getattr(pcb, 'zones', ()) or ()),
-                sum(len(f.pads) for f in pcb.footprints.values()),
-                len(pcb.footprints),
-                tuple(round(v, 2) for v in bb))
-    except Exception:                                          # noqa: BLE001
-        return ('path', os.path.realpath(board_file))
 
 # The oracle reads ONLY unconnected_items, which KiCad's connectivity engine
 # computes independently of the geometric DRC rule providers. Forcing every
@@ -264,84 +209,6 @@ def quiet_checks(project_file: str) -> None:
         json.dump(proj, f, indent=2)
 
 
-def _fast_connectivity_project(board_file: str, project_from: Optional[str] = None):
-    """Stage `board_file` in a temp dir beside a .kicad_pro whose DRC rule
-    severities are all 'ignore' except unconnected_items (#420), so kicad-cli
-    skips the pathological silk/copper-clearance polygon triangulation and
-    still reports the ratsnest opens the oracle consumes.
-
-    The staged project preserves the real board's design rules and net
-    classes (only severities are flipped), and the board's .kicad_dru is
-    staged beside it (#1494), so `--refill-zones` produces the same fill
-    geometry -- the connectivity result is identical, just fast.
-    When the board has no sibling .kicad_pro yet, nor `project_from` (the
-    board it was written from: the plugin's check runs on a file of its own),
-    a minimal ignore-only project is synthesized, which matches kicad-cli's
-    own default-rule fill it would have used anyway.
-
-    Returns (staged_board_path, tempdir) on success, or (board_file, None) if
-    staging fails (caller runs kicad-cli directly on the original board)."""
-    tmpdir = None
-    try:
-        from kicad_exact_fill import _effective_sibling, stage_bare
-        tmpdir = tempfile.mkdtemp(prefix='oracle_drc_')
-        stem = os.path.splitext(os.path.basename(board_file))[0]
-        staged_pcb = os.path.join(tmpdir, stem + '.kicad_pcb')
-        stage_bare(board_file, staged_pcb)
-        # #1494: the board's custom rules move the pour `--refill-zones`
-        # makes, so they are staged too, or the opens are read off a fill
-        # the board will not ship with
-        for ext in ('.kicad_pro', '.kicad_dru'):
-            sib = _effective_sibling(board_file, ext, project_from)
-            if sib:
-                shutil.copyfile(sib, os.path.join(tmpdir, stem + ext))
-        quiet_checks(os.path.join(tmpdir, stem + '.kicad_pro'))
-        return staged_pcb, tmpdir
-    except Exception:
-        if tmpdir:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-        return board_file, None
-
-
-# Greedy: a net name may itself contain ']' (the old lazy match truncated
-# 'BUS[3]' to 'BUS[3' and the link silently vanished). Descriptions carry
-# exactly one bracket pair around the net, so greedy is safe.
-_NET_RE = re.compile(r'\[(.*)\]')
-_LAYER_RE = re.compile(r'\bon ([A-Za-z0-9_.]+\.Cu)\b(?!\s*-)')
-
-
-def _parse_item(item: dict) -> Optional[Tuple[str, float, float, Optional[str]]]:
-    """(net, x, y, layer_or_None) from one DRC unconnected sub-item."""
-    desc = item.get('description', '')
-    pos = item.get('pos') or {}
-    m = _NET_RE.search(desc)
-    if m is None or 'x' not in pos:
-        return None
-    lm = None if ' - ' in desc else _LAYER_RE.search(desc)
-    kind = 'zone' if desc.startswith('Zone') else \
-        'via' if desc.startswith('Via') else \
-        'pad' if 'pad' in desc.lower().split('[')[0] else 'track'
-    # Vias span layers ("on F.Cu - B.Cu"); layer None lets the router stamp
-    # all layers at a via position.
-    return (m.group(1), float(pos['x']), float(pos['y']),
-            lm.group(1) if lm else None, kind)
-
-
-_ESCAPED_NAME_RE = re.compile(rb'\(net (?:\d+ )?"((?:[^"\\]|\\.)*\{slash\}(?:[^"\\]|\\.)*)"')
-
-
-def _spelled_names(board_text: bytes) -> Dict[str, str]:
-    """{a name as KiCad's report prints it: as the board file spells it}, the
-    names with an escaped slash: the file writes a pin function's slash as
-    `{slash}`, to keep it apart from a sheet's, and the report as `/`. Read by
-    the file's name alone, "this net is open" was said of a net nobody had, and
-    the net passed for whole."""
-    from kicad_parser import _unescape_kicad_string
-    names = {_unescape_kicad_string(m.decode('utf-8', 'replace'))
-             for m in set(_ESCAPED_NAME_RE.findall(board_text))}
-    return {n.replace('{slash}', '/'): n for n in names}
-
-
 @functools.lru_cache(maxsize=None)
 def _no_settings() -> str:
     """an empty folder for a KiCad's settings, gone with this process"""
@@ -402,130 +269,6 @@ def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool
         if save:
             shutil.copyfile(argv[3], board)
         return r
-
-
-# Content-keyed memo for kicad_unconnected (audit finding): one full
-# kicad-cli DRC is seconds, and the re-audit path pays for two identical ones.
-_UNCONNECTED_MEMO: Dict[Tuple, Optional[List[Tuple]]] = {}
-_UNCONNECTED_MEMO_CAP = 8
-
-
-def kicad_unconnected(board_file: str, kicad_cli: str,
-                      timeout: int = ORACLE_DRC_TIMEOUT,
-                      timed_out: Optional[set] = None,
-                      again: bool = False,
-                      project_from: Optional[str] = None,
-                      count_first: bool = False) -> Optional[List[Tuple]]:
-    """[(net, (x,y,layer|None), (x,y,layer|None)), ...] per kicad-cli DRC
-    unconnected item, after a zone refill. None on tool failure.
-
-    Runs against a fast-connectivity staged project (#420) so the DRC skips
-    the expensive geometric providers and returns in seconds.
-
-    `timed_out` is a CALLER-OWNED set of fill-cost keys that already blew the
-    timeout. Pass one to make a multi-round caller stop re-paying `timeout`
-    per round; leave it None (every direct caller does) and each call decides
-    for itself. It replaces a module-global that made the answer depend on
-    what ran earlier in the same process -- see the note at the top of this
-    module. A board named in the set is refused WITHOUT spawning anything.
-
-    MEMOIZED on the board's CONTENT (audit finding): the #589/#659 re-audit
-    runs this for its scope-widen and then oracle_reconnect immediately runs
-    it again on the same unchanged file -- measured at 5.1s per call on
-    daisho, paid twice for one answer. Keyed on the bytes of the file and of
-    the project and rules its pours are filled by, so the moment
-    the oracle rewrites the board between rounds the memo misses and a fresh
-    DRC runs; there is no staleness window. refill_islands memoizes the same
-    way for the same reason. `again` asks KiCad anew whatever the memo holds.
-
-    Where the process that filled the board's pours counted no link left
-    (kicad_exact_fill.links_left), there is nothing to list and no check runs:
-    the check fills them the same way, and takes many times as long as the
-    fill where a pour meets hundreds of keep-outs. `count_first`: for a caller
-    that has not had them filled, the fill is asked for that count first."""
-    # `if timed_out and` -- truthiness, not `is not None`. The deleted
-    # cross-call skip was criticised in this very change for evaluating
-    # `_fill_cost_key` as its LEFT operand and parsing the whole board for a
-    # test that could not matter. `timed_out is not None` is ALWAYS true
-    # from oracle_reconnect, so the first draft of the replacement paid that
-    # same parse on all three calls -- more of the cost it named, not less.
-    # An EMPTY set short-circuits for free.
-    if timed_out and _fill_cost_key(board_file) in timed_out:
-        print(f"  KiCad-oracle recheck: kicad-cli DRC already timed out on "
-              f"this board earlier in THIS call; not re-paying {timeout}s")
-        return None
-    from kicad_exact_fill import (_FILL_SIBLINGS, _effective_sibling, find_kicad_python,
-                                  links_left, refill_islands)
-    if not again:
-        if count_first and find_kicad_python():
-            refill_islands(board_file, project_from=project_from)
-        if links_left(board_file, project_from) == 0:
-            return []
-    _memo_key, _text = None, b''
-    try:
-        with open(board_file, 'rb') as _bf:
-            _text = _bf.read()
-        _said = hashlib.sha1(_text)
-        for _ext in _FILL_SIBLINGS:
-            _sib = _effective_sibling(board_file, _ext, project_from)
-            with open(_sib or os.devnull, 'rb') as _bf:
-                _said.update(_ext.encode() + _bf.read())
-        _memo_key = _said.hexdigest(), kicad_cli, timeout
-        if _memo_key in _UNCONNECTED_MEMO and not again:
-            return _UNCONNECTED_MEMO[_memo_key]
-    except OSError:
-        _memo_key = None
-    with tempfile.NamedTemporaryFile(suffix='.json', delete=False) as f:
-        out = f.name
-    staged, tmpdir = _fast_connectivity_project(board_file, project_from)
-    doing('KiCad checks what is joined')
-    t0 = time.monotonic()
-    try:
-        r = refilled_drc(kicad_cli, staged, out, timeout)
-        if r.returncode not in (0, 5):  # 5 = violations exist, still wrote json
-            return None
-        with open(out) as f:
-            data = json.load(f)
-    except subprocess.TimeoutExpired:
-        dt = time.monotonic() - t0
-        if timed_out is not None:
-            timed_out.add(_fill_cost_key(board_file))
-        print(f"  KiCad-oracle recheck: WARNING kicad-cli DRC timed out after "
-              f"{dt:.0f}s (>{timeout}s) on {os.path.basename(board_file)}; "
-              f"skipping the oracle for this board")
-        return None
-    except Exception:
-        return None
-    finally:
-        try:
-            os.unlink(out)
-        except OSError:
-            pass
-        if tmpdir:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-    dt = time.monotonic() - t0
-    if dt > 60:
-        print(f"  KiCad-oracle recheck: WARNING kicad-cli DRC took {dt:.0f}s "
-              f"on {os.path.basename(board_file)}")
-    links = []
-    spelled = _spelled_names(_text)
-    for u in data.get('unconnected_items', []):
-        items = u.get('items', [])
-        if len(items) < 2:
-            continue
-        if any(re.match(r'(PTH )?pad\b[^\[]*$', i.get('description') or '', re.I)
-               for i in items[:2]):
-            return None     # KiCad 9.0.0 names no pad's net: open, but which?
-        a = _parse_item(items[0])
-        b = _parse_item(items[1])
-        if a and b and a[0] == b[0]:
-            links.append((spelled.get(a[0], a[0]), (a[1], a[2], a[3], a[4]),
-                          (b[1], b[2], b[3], b[4])))
-    if _memo_key is not None:
-        if len(_UNCONNECTED_MEMO) >= _UNCONNECTED_MEMO_CAP:
-            _UNCONNECTED_MEMO.clear()   # bounded; a chain re-derives cheaply
-        _UNCONNECTED_MEMO[_memo_key] = links
-    return links
 
 
 def _net_track_components(pcb_data, net_id, net_copper=None):
@@ -1687,36 +1430,34 @@ def _in_one_piece(clusters, a, b) -> bool:
     return k is not None and k == _end_cluster(clusters, b, None)
 
 
-def union_links(exact, cli, names, clusters):
-    """The round's links from the two sources (#648): kicad-cli's report says
-    WHICH nets are open, the exact source where. Returns (links, dropped,
-    unseen, left).
+def union_links(exact, checked, names, clusters):
+    """The round's links from the two sources (#648): CHECKED, the links of
+    our check, which are KiCad's, say WHICH nets are open, the exact source
+    where. Returns (links, dropped, unseen, left).
 
-    kicad-cli's connectivity is threaded, and its ratsnest has no tie-break:
-    of one unchanged board it names other END POINTS from one call to the
-    next (two touching tracks of one cluster, say), in another order. So
-    none of its ends becomes copper where our clusters show the gap. A link
-    whose ends lie on two of them is a gap `exact` already holds a link for:
-    it has one for every cluster with copper but the primary. What the
-    report's own ends were good for, a second way over the same gap, is
-    `second_ways`'.
+    A link of the check goes from anything of one piece to the nearest of
+    another (two touching tracks of one piece, say), and its ends are no good
+    place for a track to begin. So none of them becomes copper where the
+    clusters show the gap. A link whose ends lie on two of them is a gap
+    `exact` already holds a link for: it has one for every cluster with copper
+    but the primary. What the check's own ends were good for, a second way
+    over the same gap, is `second_ways`'.
 
-    Per net of `names`: KiCad demands nothing -> no link (`dropped` counts
-    ours: the clusters split bonded copper now and then). Else ours, plus the
-    links KiCad reports INSIDE one of our clusters (`unseen`): we show no gap
-    to derive ends from, and the net is open all the same, so these keep
-    KiCad's own ends (the caller asks KiCad again before it believes them).
-    So does every link of an open net we hold no link for at all: a pour that
-    keeps its islands has KiCad ask for one of bare fill, which `exact`
-    skips, and without KiCad's link the net would read complete. `left`
-    counts what KiCad demands of a net beyond the links it gets here, which
-    the next round asks for again. Links on other nets come from both
-    sources; they only say where the debris pass looks."""
+    Per net of `names`: the check has it whole -> no link (`dropped` counts
+    the exact ones: the clusters split bonded copper now and then). Else
+    those, plus the links that lie INSIDE one of the clusters (`unseen`): these
+    show no gap to derive ends from, and the net is open all the same, so they
+    keep the check's ends. So does every link of an open net with no exact
+    link at all: a pour that keeps its islands asks for one of bare fill,
+    which `exact` skips, and without the check's link the net would read
+    complete. `left` counts what is missing of a net beyond the links it gets
+    here, which the next round asks for again. Links on other nets come from
+    both sources; they only say where the debris pass looks."""
     out = [l for l in exact if l[0] not in names]
     seen = {(l[0], round(l[1][0], 3), round(l[1][1], 3),
              round(l[2][0], 3), round(l[2][1], 3)) for l in out}
     by_net: Dict[str, list] = {}
-    for l in sorted(cli, key=_link_order):
+    for l in sorted(checked, key=_link_order):
         if l[0] in names:
             by_net.setdefault(l[0], []).append(l)
             continue
@@ -2549,21 +2290,20 @@ def oracle_custom_rules(config, pcb, rules_src) -> bool:
 
 
 def links_on_the_board(board_file: str) -> Optional[Dict[str, int]]:
-    """{net: how many links KiCad's own check finds unconnected} on
-    `board_file`, its pours filled by KiCad: what a user opening the board in
+    """{net: how many links `board_file` lacks}, its pours filled by KiCad, as
+    our check counts them (board_check.links): what a user opening the board in
     KiCad is told. Left out are the links no copper can join: those that end
     off the board (#1544), and those from one board of a panel to another
     (check_connected.between_boards_test); and the pins the design leaves
     unconnected, which KiCad lists where two parts name theirs alike, as our
-    own check leaves them out. None where there is no KiCad or its check gave
-    no answer."""
+    own check leaves them out. None where there is no KiCad to fill them."""
     from collections import Counter
+    from board_check import links as links_of
     from check_connected import between_boards_test
     from connectivity import make_off_board_link_end_test
     from kicad_exact_fill import refill_islands
     from kicad_parser import parse_kicad_pcb
-    cli = find_kicad_cli()
-    links = kicad_unconnected(board_file, cli, count_first=True) if cli else None
+    links = links_of(board_file)
     if not links:
         return links if links is None else {}
     pcb = parse_kicad_pcb(board_file)
@@ -2636,23 +2376,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                                         extend_base_obstacles,
                                         IncrementalBaseMap, base_map_stamp,
                                         route_plane_connection_wide)
+    from board_check import links as links_of
     from sense_branch import join_link_end
 
-    # CALL-SCOPED timeout memo (#713 item 3). One set per oracle_reconnect,
-    # shared by every kicad_unconnected this call makes -- the union demand
-    # gate inside the rounds loop, the exact-source fallback, and the final
-    # count. A timeout in round 1 therefore stops rounds 2 and 3 re-paying
-    # ORACLE_DRC_TIMEOUT, which is the measured pathology; and because it dies
-    # with the call, the same command on the same board does the same thing
-    # whatever ran before it in this process.
-    _timed_out = set()
-    kicad_cli = find_kicad_cli()
-    # The cross-call skip that used to sit here is gone (#713 item 3). It read
-    # a module-global behind an escape hatch that nothing set, so it never
-    # fired -- while `_fill_cost_key(board_file)`, its LEFT operand,
-    # parsed the whole board on EVERY call to decide a membership test that
-    # could not matter. What it was reaching for is now `_timed_out` below:
-    # call-scoped, always live, and unable to carry a verdict between boards.
     # Board-setup copper-to-edge rule (#338): the oracle links route through
     # build_base_obstacles, whose edge band comes from config.board_edge_clearance
     # (0.0 default -> track-clearance fallback). Callers that construct a bare
@@ -2812,7 +2538,7 @@ def oracle_reconnect(board_file: str, net_names, config,
     # True when we never obtained a trustworthy link list (source failure or
     # cancel): `remaining` may then be a STALE count from a previous round,
     # so remaining_links must report None ("unknown"), never [] ("none").
-    _links_unavailable = False
+    _links_unavailable = _no_fill = False
     emitted_segments = []  # parser objects, for callers that apply results
     emitted_vias = []      # to a live board instead of reading the file
     # Stranded-fragment deletions (#508 findings 4+15): copper deleted from
@@ -2866,13 +2592,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                               f"KiCad-oracle: finding missing links via "
                               f"KiCad zone refill (round {rnd + 1})...")
         links = None
-        # DETERMINISTIC link source (#490): kicad-cli DRC's threaded
-        # connectivity reported three different link sets on one unchanged
-        # board (rp2040); welds chased a different report each round and
-        # orangecrab's repair graded 103/65/92 across identical-input runs.
-        # pcbnew's ZONE_FILLER is measured-deterministic -- exact_unconnected
-        # clusters its fill truth reproducibly and anchors each link at the
-        # true nearest approach.
+        # Where the gaps are (#490): exact_unconnected clusters the nets on
+        # KiCad's fill of the board and anchors each link at the true nearest
+        # approach.
         _links_from_exact = False
         _clusters, _islands = {}, {}
         try:
@@ -2886,56 +2608,35 @@ def oracle_reconnect(board_file: str, net_names, config,
                 print("  KiCad-oracle recheck: deterministic exact-fill "
                       "link source (pcbnew refill)")
         except Exception as _xe:
-            print(f"  (exact link source failed: {_xe}; falling back "
-                  f"to kicad-cli)")
-            links = None
-        # SOURCE UNION (#648): kicad-cli DRC is the DEMAND gate, the exact
-        # source the GEOMETRY (union_links). Measured divergences, one in
-        # each direction: (a) blindness -- the island-derived source saw 6
-        # links where kicad-cli saw 66 (7 on GND alone, sub-mm surface
-        # gaps), and every unseen link survived a whole repair pass
-        # untouched; (b) over-report -- at HEAD the exact clusters split
-        # thermal-spoke-bonded pads KiCad grades connected (champ: 4 links
-        # on P1.1V/RAM_VDD that KiCad never demanded -> junk welds).
+            print(f"  (exact link source failed: {_xe}; the links of the "
+                  f"check alone)")
+            links = links_of(board_file, project_from)
+        # SOURCE UNION (#648): our check, which has KiCad's links, is the
+        # DEMAND gate, the exact source the GEOMETRY (union_links). Measured
+        # divergences, one in each direction: (a) blindness -- the
+        # island-derived source saw 6 links where the check saw 66 (7 on GND
+        # alone, sub-mm surface gaps), and every unseen link survived a whole
+        # repair pass untouched; (b) over-report -- the exact clusters split
+        # thermal-spoke-bonded pads that are joined (champ: 4 links on
+        # P1.1V/RAM_VDD that nobody demanded -> junk welds).
         # KICAD_ORACLE_UNION=0 restores the pure exact source for A/B.
         _second = {}
         if links is not None and _links_from_exact \
                 and env_knobs.ORACLE_UNION:
-            _cli648 = kicad_unconnected(board_file, kicad_cli,
-                                       timed_out=_timed_out,
-                                       project_from=project_from)
-            if _cli648 is not None:
-                _union = union_links(links, _cli648, names, _clusters)
-                if _union[2]:
-                    # A gap inside one of our clusters is real now and then,
-                    # but KiCad also loses a whole pour in some calls (a file
-                    # whose outline it reads one way or the other): on such a
-                    # board, complete, 120 links came and were all welded.
-                    # Ask again; the answer with fewer of them stands.
-                    _cli648 = kicad_unconnected(board_file, kicad_cli,
-                                                timed_out=_timed_out,
-                                                again=True,
-                                                project_from=project_from)
-                    if _cli648 is not None:
-                        _union = min(_union, union_links(
-                            links, _cli648, names, _clusters),
-                            key=lambda u: u[2])
-                links, _dropped648, _unseen648, _left648 = _union
+            _checked = links_of(board_file, project_from)
+            if _checked is not None:
+                links, _dropped648, _unseen648, _left648 = union_links(
+                    links, _checked, names, _clusters)
                 if _left648:
-                    print(f"  KiCad-oracle recheck: KiCad demands "
-                          f"{_left648} more link(s) on these nets than are "
-                          f"worked this round")
+                    print(f"  KiCad-oracle recheck: {_left648} more link(s) "
+                          f"missing on these nets than are worked this round")
                 _second = second_ways([l for l in links if l[0] in names],
                                       _clusters)
                 if _dropped648 or _unseen648:
                     print(f"  KiCad-oracle recheck: source union -- "
-                          f"{_dropped648} exact link(s) dropped (KiCad "
-                          f"does not demand them), {_unseen648} kicad-cli "
-                          f"link(s) added (unseen by the exact source)")
-        if links is None and kicad_cli:
-            links = kicad_unconnected(board_file, kicad_cli,
-                                       timed_out=_timed_out,
-                                       project_from=project_from)
+                          f"{_dropped648} exact link(s) dropped (the check "
+                          f"has the net whole), {_unseen648} link(s) of the "
+                          f"check added (unseen by the exact source)")
         if links is None and env_knobs.RASTER_ORACLE:
             # THIRD BRANCH (#648): our own fill-aware model, no KiCad at all.
             # OPT-IN, and deliberately not a silent fallback: making the leg
@@ -2959,9 +2660,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                 links = None
         if links is None:
             print("  KiCad-oracle recheck: no link source available "
-                  "(kicad-cli DRC failed or absent; KICAD_RASTER_ORACLE=1 "
+                  "(no KiCad that fills the pours; KICAD_RASTER_ORACLE=1 "
                   "enables the KiCad-free raster source), skipping")
-            _links_unavailable = True
+            _links_unavailable = _no_fill = True
             break
         ours = [l for l in links if l[0] in names]
         remaining = len(ours)
@@ -4418,11 +4119,7 @@ def oracle_reconnect(board_file: str, net_names, config,
             links = exact_unconnected(board_file, names,
                                       project_from=project_from)
         except Exception:
-            links = None
-        if links is None:
-            links = kicad_unconnected(board_file, kicad_cli,
-                                       timed_out=_timed_out,
-                                       project_from=project_from)
+            links = links_of(board_file, project_from)
         if links is not None:
             remaining = len([l for l in links if l[0] in names])
         else:
@@ -4434,7 +4131,7 @@ def oracle_reconnect(board_file: str, net_names, config,
             # hands-off for the final reconciliation on the strength of a
             # tool failure. The flag exists precisely to stop that; this is
             # the one exit that forgot to set it.
-            _links_unavailable = True
+            _links_unavailable = _no_fill = True
 
     # DEBRIS PASS (quickfeather XTAL_O class): remaining links on ANY net --
     # including nets outside this pass's scope -- whose cluster is pad-less
@@ -4552,13 +4249,12 @@ def oracle_reconnect(board_file: str, net_names, config,
         print(f"  KiCad-oracle recheck: {remaining} link(s) still "
               f"unconnected per KiCad after {rounds} round(s){_xb}")
     return {'available': True,
-            'reason': 'timed_out' if _timed_out else 'ok',
-            # A leg that RAN but lost its kicad-cli source to the clock part
-            # way through is not the same as one that ran clean, and the
-            # difference was previously invisible to every consumer.
-            'why': ('kicad-cli DRC timed out during this call; the remaining '
-                    'rounds used the exact-fill source only'
-                    if _timed_out else 'the oracle ran'),
+            # A leg that lost its link source part way through is not the same
+            # as one that ran clean, and the difference was previously
+            # invisible to every consumer.
+            'reason': 'no_fill' if _no_fill else 'ok',
+            'why': ('no KiCad filled the pours of the board as it stood'
+                    if _no_fill else 'the oracle ran'),
             'rounds': rounds, 'links_routed': routed,
             'links_failed': failed, 'remaining': remaining,
             # Duplicate work entries dropped before the link loop -- disclosed

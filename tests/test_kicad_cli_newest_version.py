@@ -5,11 +5,10 @@ Windows installs KiCad under a versioned directory (`Program Files/KiCad/10.0`),
 and a plain string sort ranks `9.0` ABOVE `10.0` ('9' > '1'). Two copies of
 that sort shipped:
 
-  * `py_tools/kicad_unconnected.find_kicad_cli` -- so converge's `--oracle`
-    ran KiCad 9's kicad-cli (no `--refill-zones`), and fill_for_delivery's
-    unconnected delta ran one that cannot read the KiCad-10 board it had just
-    filled. `kicad_oracle.find_kicad_cli` sorted numerically all along; the
-    copy now delegates to it.
+  * a finder of its own in py_tools/kicad_unconnected.py -- so converge's
+    `--oracle` ran KiCad 9's kicad-cli (no `--refill-zones`).
+    `kicad_oracle.find_kicad_cli` sorted numerically all along, and the tool
+    looks for no kicad-cli any more.
   * the lists of KiCad pythons in the gui_parity gates and measure_* scripts,
     so every one of them ran under KiCad 9's pcbnew. They have none any more
     (tests/test_gates_start_in_kicads_python.py). tests/stress/board_image.py,
@@ -19,7 +18,7 @@ Checks, none needing KiCad (the platform and filesystem are faked), over
 8.0 / 9.0 / 9.99 (a KiCad 10 nightly) / 10.0 / 11.0:
 
   1. kicad_oracle.find_kicad_cli picks the numerically newest install;
-  2. kicad_unconnected and board_image return that answer, not their own;
+  2. board_image returns that answer, not its own;
   3. nothing in the repo sorts a glob of KiCad install dirs without a key=
      -- with the old kicad_unconnected spelling as the scanner's own
      negative control, so a scanner that sees nothing cannot pass.
@@ -39,7 +38,6 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'py_tools'))
 
 import kicad_oracle as ko  # noqa: E402
-import kicad_unconnected as ku  # noqa: E402
 
 FAILS = []
 
@@ -97,11 +95,9 @@ def test_finders_delegate():
         del sys.path[0]
     sentinel = os.path.join(FAKE_ROOT, 'whatever-the-oracle-says')
     with mock.patch.object(ko, 'find_kicad_cli', lambda: sentinel):
-        got = {'kicad_unconnected': ku.find_kicad_cli(),
-               'board_image': bi.find_kicad_cli()}
-    for who, answer in got.items():
-        check(f"{who}.find_kicad_cli returns kicad_oracle's answer",
-              answer == sentinel, answer)
+        answer = bi.find_kicad_cli()
+    check("board_image.find_kicad_cli returns kicad_oracle's answer",
+          answer == sentinel, answer)
 
 
 # --- 3. no unkeyed sort of a KiCad install glob anywhere -------------------

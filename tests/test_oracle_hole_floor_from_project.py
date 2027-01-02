@@ -87,6 +87,7 @@ def _run(declared, explicit=0.0):
     whose project declares `declared` (None: declares nothing). Returns the
     (pcb_data, config) the link's obstacle map was built from, and the
     caller's config."""
+    import board_check
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -110,13 +111,13 @@ def _run(declared, explicit=0.0):
         return real_bbo(*a, **k)
 
     saved = (kicad_exact_fill.exact_unconnected,
-             kicad_oracle.kicad_unconnected,
+             board_check.links,
              kicad_exact_fill.refill_islands,
              plane_region_connector.build_base_obstacles,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld)
     kicad_exact_fill.exact_unconnected = fake_exact
-    kicad_oracle.kicad_unconnected = lambda *a, **k: None
+    board_check.links = lambda *a, **k: None
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     plane_region_connector.build_base_obstacles = spy_bbo
     plane_region_connector.route_plane_connection_wide = \
@@ -143,7 +144,7 @@ def _run(declared, explicit=0.0):
                     hole_to_hole_clearance=0.25, max_rounds=1,
                     project_from=src)
     finally:
-        (kicad_exact_fill.exact_unconnected, kicad_oracle.kicad_unconnected,
+        (kicad_exact_fill.exact_unconnected, board_check.links,
          kicad_exact_fill.refill_islands,
          plane_region_connector.build_base_obstacles,
          plane_region_connector.route_plane_connection_wide,

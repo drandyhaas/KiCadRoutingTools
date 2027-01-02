@@ -101,6 +101,7 @@ def _run_oracle(links_round1):
     """One stubbed oracle round over net A. The routers are stubbed to fail,
     so every link it takes is left flagged. Returns (oracle result, points
     the link loop clustered, stdout)."""
+    import board_check
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -121,13 +122,13 @@ def _run_oracle(links_round1):
         return real_cluster(pcb_data, net_id, x, y, layer, comps, *a, **k)
 
     saved = (kicad_exact_fill.exact_unconnected,
-             kicad_oracle.kicad_unconnected,
+             board_check.links,
              kicad_exact_fill.refill_islands,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._cluster_points,
              kicad_oracle._direct_sliver_weld)
     kicad_exact_fill.exact_unconnected = fake_exact
-    kicad_oracle.kicad_unconnected = lambda *a, **k: None
+    board_check.links = lambda *a, **k: None
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     plane_region_connector.route_plane_connection_wide = \
         lambda *a, **k: (None, 0)
@@ -152,7 +153,7 @@ def _run_oracle(links_round1):
                     board, ['A'], cfg, track_via_clearance=0.2,
                     hole_to_hole_clearance=0.2, max_rounds=1)
     finally:
-        (kicad_exact_fill.exact_unconnected, kicad_oracle.kicad_unconnected,
+        (kicad_exact_fill.exact_unconnected, board_check.links,
          kicad_exact_fill.refill_islands,
          plane_region_connector.route_plane_connection_wide,
          net_rescue._attempt_edge, kicad_oracle._cluster_points,

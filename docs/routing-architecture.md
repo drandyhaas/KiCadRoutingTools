@@ -195,7 +195,8 @@ happens on both fronts.
     `repair_planes` engine in-run for whatever the fill cannot reach (pad
     taps, region joins, with rip authority over unprotected blockers) and a
     KiCad-oracle pass against the exact fill (from pcbnew, or from kicad-cli
-    where no Python has it, as with KiCad 11). It runs even when the step had
+    where no Python has it, as with KiCad 11), on which our own check
+    (`board_check.links`) finds the links still missing. It runs even when the step had
     nothing else to route (#1112). `KICAD_PLANE_FINALIZE=0` is the kill
     switch.
 12. **Final reconciliation.** One lap that re-runs `batch_route` on the nets

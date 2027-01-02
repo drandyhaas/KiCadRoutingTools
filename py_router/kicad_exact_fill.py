@@ -95,14 +95,7 @@ filler.Fill(zones)
 # delivered board for fill_for_delivery (#1906: KiCad 10.0.7+ drops it)
 import tool_records
 tool_records.save_board(pcbnew.SaveBoard, dst, board, aSkipSettings=True)
-print("REFILL_OK", len(list(zones)), flush=True)   # (what follows may fail, the fill is there)
-# How many links are missing on the board as filled: KiCad's own count, a
-# hundredth of a second here and a whole check in a process of its own.
-try:
-    board.BuildConnectivity()
-    print("LINKS", board.GetConnectivity().GetUnconnectedCount(False))
-except Exception as e:
-    print("(links not counted:", e, ")")
+print("REFILL_OK", len(list(zones)), flush=True)
 """
 
 # A board that KiCad has filled before and that differs from then in some pours
@@ -558,7 +551,7 @@ def _polygon_area(poly) -> float:
     return abs(a) / 2.0
 
 
-#: {what the fill hangs on: (its islands, how many links it leaves missing or None)}
+#: {what the fill hangs on: its islands}
 _REFILL_MEMO: Dict[tuple, tuple] = {}
 _REFILL_MEMO_CAP = 8
 # Keys whose refill FAILED (audit finding): remember the "no" so N consumers
@@ -757,14 +750,7 @@ def memoized_refill_islands(board_file: str, project_from: str = None
     _mk = _refill_memo_key(board_file, project_from)
     if _mk is None or _mk not in _REFILL_MEMO:
         return None
-    return _own_islands(_REFILL_MEMO[_mk][0])
-
-
-def links_left(board_file: str, project_from: str = None) -> Optional[int]:
-    """How many links KiCad found missing on `board_file` as it filled its
-    pours in this process, every net counted; None where it has not filled
-    them, or did not say. Never a fill of its own."""
-    return _REFILL_MEMO.get(_refill_memo_key(board_file, project_from), (None, None))[1]
+    return _own_islands(_REFILL_MEMO[_mk])
 
 
 def _links_told(r, filled: str) -> Optional[int]:
@@ -924,15 +910,15 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None and _mk in _REFILL_FAILED:
         return None, RefillStatus('memoised_failure')
     if _mk is not None and _mk in _REFILL_MEMO:
-        return (mine(_REFILL_MEMO[_mk][0]),
-                _ok_status(_REFILL_MEMO[_mk][0], memo=True))
+        return (mine(_REFILL_MEMO[_mk]),
+                _ok_status(_REFILL_MEMO[_mk], memo=True))
     from kicad_parser import _file_sha1, kept
     anew = []
 
     def fill():
         anew.append(_fill_anew(board_file, timeout, verbose, project_from, _mk))
-        islands, _status, links = anew[0]
-        return None if islands is None else (_packed(islands), links)
+        islands, _status = anew[0]
+        return None if islands is None else _packed(islands)
     got = kept(lambda: ('fill', _file_sha1(board_file), *(_file_sha1(_effective_sibling(board_file, ext, project_from)) for ext in _FILL_SIBLINGS)),
                fill, good=lambda got: got is not None)
     if got is not None and _mk is not None:
@@ -940,12 +926,12 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
         _REFILL_MEMO[_mk] = got
     if packed and got is not None:
-        return got[0], anew[0][1] if anew else _ok_status(got[0], memo=True)
-    return anew[0][:2] if anew else (_own_islands(got[0]), _ok_status(got[0], memo=True))
+        return got, anew[0][1] if anew else _ok_status(got, memo=True)
+    return anew[0] if anew else (_own_islands(got), _ok_status(got, memo=True))
 
 
 def _fill_anew(board_file, timeout, verbose, project_from, _mk):
-    """(refill_islands_ex's islands and status, the links left: `_links_told`), of KiCad started on the board"""
+    """refill_islands_ex's islands and status, of KiCad started on the board"""
     tmpdir = tempfile.mkdtemp(prefix='exact_fill_')
     _t0 = time.monotonic()
     try:
@@ -967,22 +953,19 @@ def _fill_anew(board_file, timeout, verbose, project_from, _mk):
                 _REFILL_FAILED.add(_mk)
             return None, RefillStatus('refill_failed',
                                       f'rc={r.returncode} {_why}'.strip(),
-                                      time.monotonic() - _t0), None
+                                      time.monotonic() - _t0)
         doing("reading KiCad's fill")
         with open(filled, 'r', encoding='utf-8') as f:
             text = f.read()
-        links = _links_told(r, filled)
     except subprocess.TimeoutExpired:
         # A TIMEOUT is not remembered as a failure: it is a budget verdict,
         # not a property of the board, and a later step may legitimately have
-        # more headroom. (The kicad-cli twin used to keep a module-global
-        # _ORACLE_TIMED_OUT for that; #713 replaced it with a call-scoped
-        # set, for the same reason this arm records nothing.)
+        # more headroom.
         _dt = time.monotonic() - _t0
         if verbose:
             print(f"  (exact-fill refill timed out after {_dt:.0f}s)")
         return None, RefillStatus('timeout',
-                                  f'limit {timeout}s', _dt), None
+                                  f'limit {timeout}s', _dt)
     except Exception as e:
         if verbose:
             print(f"  (exact-fill unavailable: {e})")
@@ -991,11 +974,11 @@ def _fill_anew(board_file, timeout, verbose, project_from, _mk):
                 _REFILL_FAILED.clear()
             _REFILL_FAILED.add(_mk)
         return None, RefillStatus('error', f'{type(e).__name__}: {e}',
-                                  time.monotonic() - _t0), None
+                                  time.monotonic() - _t0)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     _out = parse_filled_islands(text)
-    return _out, _ok_status(_out, time.monotonic() - _t0), links
+    return _out, _ok_status(_out, time.monotonic() - _t0)
 
 
 #: whether the pcbnew at hand has refused `refill_changed` in this process: KiCad 9's
@@ -1639,8 +1622,8 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
                       verbose: bool = False, project_from: str = None,
                       clusters_out: Dict[str, list] = None,
                       islands_out: Dict[str, list] = None):
-    """Drop-in DETERMINISTIC replacement for kicad_oracle.kicad_unconnected:
-    [(net, (x, y, layer|None, kind), (x, y, layer|None, kind)), ...] --
+    """[(net, (x, y, layer|None, kind), (x, y, layer|None, kind)), ...], as
+    board_check.links has them --
     one link per secondary cluster, anchored at the true nearest-approach
     pair between that cluster and the net's primary cluster (real strap
     geometry, not ratsnest item names). A cluster of fill alone, no pad, via

@@ -4041,17 +4041,12 @@ run, and the classification table below reads BOTH. The *ledger* and the
   |---|---|---|---|
   | any main under a shell `timeout`, or any harness kill | the SHELL's clock, never the tool's | the process dies wherever it stood; nothing is flushed and no output board is written | shell `124`/`143`, no `JSON_SUMMARY`, no `JSON_SUMMARY_MIN` |
   | `EXACT_FILL_TIMEOUT` (`py_router/kicad_exact_fill.py`) | 300 s | returns `(None, RefillStatus('timeout'))`; the caller falls back to its own model but is TOLD which of the six causes fired (#713) | a named line saying TIMED OUT, with the elapsed |
-  | `ORACLE_DRC_TIMEOUT` (`py_router/kicad_oracle.py`) | 240 s | `None`; the memo of it is CALL-SCOPED, so later rounds of the SAME call stop re-paying the 240 s and no verdict crosses a call boundary (#713) | a WARNING naming the board, and `oracle_reconnect.reason` in `JSON_SUMMARY` |
   | `converge.py record` argv | the OS exec limit (~32 kB) | never execs | shell `126`, **no ledger row** |
 
-  The last two degrade to a fallback with no effect on the exit code -- but
-  since #713 they no longer do it with NO failure signal: the exact fill and
-  the oracle each name the cause, and the oracle's reaches `JSON_SUMMARY`. The
-  older description of this table ("memoises the board so every later step
-  skips the oracle too") was itself wrong: that memo's only read sat behind
-  an escape hatch nothing set, so it never fired and the real cost was the
-  240 s being RE-PAID every round. Two consequences you must
-  build into how you run:
+  The exact fill degrades to a fallback with no effect on the exit code, and
+  names the cause (#713): the links of the oracle are counted on that fill, so
+  a leg that had none says `no_fill` (`oracle_reconnect.reason` in
+  `JSON_SUMMARY`). Two consequences you must build into how you run:
 
   1. **NO MAIN TAKES A WALL-CLOCK BUDGET, AND THAT IS DELIBERATE — BOUND THE
      WORK BY SCOPE.** `--deadline` was removed from every tool by upstream #621

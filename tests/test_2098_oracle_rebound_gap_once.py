@@ -35,6 +35,7 @@ GAP_B = (20.0, 10.0, 'B.Cu')
 
 
 def _run():
+    import board_check
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -48,13 +49,13 @@ def _run():
         return Segment(ax, ay, bx, by, config.track_width, layer, net_id)
 
     saved = (kicad_exact_fill.exact_unconnected,
-             kicad_oracle.kicad_unconnected,
+             board_check.links,
              kicad_exact_fill.refill_islands,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld,
              kicad_oracle._exact_fill_endpoints)
     kicad_exact_fill.exact_unconnected = lambda *a, **k: list(LINKS)
-    kicad_oracle.kicad_unconnected = lambda *a, **k: None
+    board_check.links = lambda *a, **k: None
     kicad_exact_fill.refill_islands = \
         lambda *a, **k: {k_: [list(p) for p in v] for k_, v in ISLANDS.items()}
     plane_region_connector.route_plane_connection_wide = \
@@ -78,7 +79,7 @@ def _run():
                     board, ['A'], cfg, track_via_clearance=0.2,
                     hole_to_hole_clearance=0.2, max_rounds=1)
     finally:
-        (kicad_exact_fill.exact_unconnected, kicad_oracle.kicad_unconnected,
+        (kicad_exact_fill.exact_unconnected, board_check.links,
          kicad_exact_fill.refill_islands,
          plane_region_connector.route_plane_connection_wide,
          net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld,
