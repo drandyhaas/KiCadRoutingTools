@@ -965,7 +965,7 @@ impl Ground {
             let small = area < 0.0 && (bx[2] - bx[0]) < least * U && (bx[3] - bx[1]) < least * U;
             rings.push((m, !small));
         }
-        Ok(self.edge(&pieces, &next, &rings, least, twice))
+        self.edge(&pieces, &next, &rings, least, twice)
     }
 
     #[inline]
@@ -1004,11 +1004,19 @@ impl Ground {
     }
 
     /// The corners that lead through a neck from the end of the part `a` to the start of the part `b` on its other side: round the one
-    /// knock-out both stand off from, or along that of `a` to where that of `b` meets it.
-    fn way(&self, a: &Piece, b: &Piece) -> Option<Vec<Pt>> {
+    /// knock-out both stand off from, or along that of `a` to where that of `b` meets it. Never longer than `most`: the two tips of a neck
+    /// are nearer than the least width, and what is longer leads round the knock-out the other way.
+    fn way(&self, a: &Piece, b: &Piece, most: f64) -> Option<Vec<Pt>> {
+        let (from, to) = (self.sides[a.side as usize].kept(a.t1), self.sides[b.side as usize].kept(b.t0));
+        let short = |way: Vec<Pt>| {
+            let mut all = vec![from];
+            all.extend(&way);
+            all.push(to);
+            if all.windows(2).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum::<f64>() <= most { Some(way) } else { None }
+        };
         let (mut s, mut out) = (a.side, vec![]);
         for _ in 0..200 {
-            if s == b.side { return Some(out); }
+            if s == b.side { if let Some(way) = short(out) { return Some(way); } break; }
             s = self.onward(s, true);
             if s == NONE { break; }
             let d = &self.sides[s as usize];
@@ -1027,7 +1035,7 @@ impl Ground {
             let mut out = u[1..=i].to_vec();
             out.push(x);
             out.extend(v[1..=j].iter().rev());
-            return Some(out);
+            return short(out);
         } }
         None
     }
@@ -1043,7 +1051,7 @@ impl Ground {
     /// The fill's edge from that of D: along the knock-outs' own sides, an arc round each corner of D. Where two corners of D
     /// point at each other from less than `least` (nm) away, a neck a little too thin for D, KiCad joins them: the neck is fill from
     /// side to side, and the edge goes on along the one knock-out past it, and back along the other.
-    fn edge(&mut self, pieces: &[Piece], next: &[u32], rings: &[(u32, bool)], least: f64, twice: bool) -> Vec<Vec<Pt>> {
+    fn edge(&mut self, pieces: &[Piece], next: &[u32], rings: &[(u32, bool)], least: f64, twice: bool) -> Result<Vec<Vec<Pt>>, String> {
         // the parts that have a length, in order (between two that hardly touch lies a step of less than a hair's shift, no corner)
         let mut succ = vec![NONE; pieces.len()];
         let mut pred = vec![NONE; pieces.len()];
@@ -1081,7 +1089,7 @@ impl Ground {
         for i in 0..tips.len() {
             let j = tips[i].to as usize;
             if tips[i].to == NONE || j < i { continue; }
-            let way = |a: usize, b: usize| self.way(&pieces[tips[a].part as usize], &pieces[succ[tips[b].part as usize] as usize]);
+            let way = |a: usize, b: usize| self.way(&pieces[tips[a].part as usize], &pieces[succ[tips[b].part as usize] as usize], 4.0 * least);
             match (way(i, j), way(j, i)) {
                 (Some(v), Some(w)) => { ways[i] = v; ways[j] = w; }
                 _ => { tips[i].to = NONE; tips[j].to = NONE; }
@@ -1152,7 +1160,26 @@ impl Ground {
             let e = tidy(e);
             if e.len() > 2 { out.push(e); }
         }
-        out
+        // D grown by r is no larger than D, a strip of r along its edge, a sector at each corner and the necks. What is went a wrong way
+        // round somewhere, over another net's copper, and is not given out.
+        let (mut ground, mut round) = (0.0, 0.0);
+        for &(m, on) in rings {
+            if !on { continue; }
+            let mut k = m;
+            loop {
+                let p = &pieces[k as usize];
+                let (a, b) = (self.place(p.side, p.t0), self.place(p.side, p.t1));
+                ground -= (a.0 * b.1 - b.0 * a.1) / 2.0 / (U * U);
+                round += (b.0 - a.0).hypot(b.1 - a.1) / U;
+                k = next[k as usize];
+                if k == m { break; }
+            }
+        }
+        let made: f64 = out.iter().map(|q| (0..q.len()).map(|i| { let (a, b) = (q[i], q[(i + 1) % q.len()]); (a.0 - self.at.0) * (b.1 - self.at.1) - (b.0 - self.at.0) * (a.1 - self.at.1) }).sum::<f64>() / 2.0).sum();
+        let corners: f64 = tips.iter().map(|t| if t.to == NONE { self.r * self.r * t.turn / 2.0 } else { 2.0 * least * least }).sum();
+        let most = ground + self.r * round + corners + 1e9;
+        if made > most { return Err(format!("it came out {:.3} mm2 too large", (made - most) / 1e12)); }
+        Ok(out)
     }
 
     /// The corners between the ends of the arc of r round q that turns by `turn` and ends at the direction u (KiCad goes round the fill: they are counted from there).

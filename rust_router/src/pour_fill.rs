@@ -442,7 +442,7 @@ impl Board {
         let over: Vec<Contour> = friends.iter().filter(|&&j| self.zones[j].rank > z.rank).flat_map(|&j| turned(&self.zones[j].rings)).collect();
         if !over.is_empty() { s = overlay(&flat(&s), &over, OverlayRule::Difference, FillRule::NonZero); }
         // (without the slivers that two edges a nanometre apart leave)
-        Ok(Fill::new(s.into_iter().filter(|p| area(&p[0]) > SLIVER).flatten().filter(|r| area(r).abs() > SLIVER).map(|mut r| { r.reverse(); tidy(r) }).collect()))
+        Ok(Fill::new(s.into_iter().filter(|p| area(&p[0]) > SLIVER).flatten().filter(|r| area(r).abs() > SLIVER).map(|mut r| { r.reverse(); tidy(r) }).filter(|r| r.len() > 2).collect()))
     }
 
     /// Lays everything the pour keeps clear of, and round its own pads the reliefs, which it gives back: the pad, the ring. And
