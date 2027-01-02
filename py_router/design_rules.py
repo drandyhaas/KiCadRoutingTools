@@ -5184,22 +5184,23 @@ class PadEdgeRules:
         from net_keepouts import _layer_dependent
         return any(_layer_dependent(ast) for _r, ast, _v in self.copper_rules)
 
-    def for_zone(self, net_id: int, layer: str, base: float) -> Tuple[float, float, str]:
+    def for_zone(self, net_id: int, layer: str, base: float, type: str = 'zone') -> Tuple[float, float, str]:
         """The same range for a zone of `net_id` filling `layer`: the gap
         KiCad's filler keeps from Edge.Cuts there. Measured on kicad-cli
         10.0.6 (tests/test_1643_zone_edge_gap.py): that gap is the edge
         clearance alone -- the board's rule, replaced by a binding rule here,
         a lower one too -- whatever the zone's or its class's clearance. The
         filler asks both ways as the DRC does (#1690): `!(A.Type == 'Zone')`
-        binds, on the Edge.Cuts shape."""
+        binds, on the Edge.Cuts shape. A teardrop is a 'track' to its rules
+        (``type``)."""
         if not self.rules:
             return base, base, ''
-        key = ('zone', net_id, layer, base)
+        key = (type, net_id, layer, base)
         hit = self._cache.get(key)
         if hit is not None:
             return hit
         dr = self.dr
-        item = dr.item_for_net(net_id, type='zone', layer=layer)
+        item = dr.item_for_net(net_id, type=type, layer=layer)
         ctx = ('edge_clearance', dr._net_name_set())
         values, rule_name = {base}, ''
         for rule, ast, value in self.rules:

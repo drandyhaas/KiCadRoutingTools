@@ -53,6 +53,8 @@ pub(crate) struct Pad {
     pub(crate) size: Pt,
     pub(crate) at: Pt,
     pub(crate) plated: bool,
+    /// a via, as far as it concerns what hangs on a pad
+    pub(crate) via: bool,
     /// the layers on which other nets find its ring: those it has in any case, and (`flash`) those where it is used; its own net's
     /// pours see it on all its layers
     pub(crate) ring: u64,
@@ -652,7 +654,8 @@ impl Board {
         for &(q, n, ls, far) in &self.bans {
             // (a drawing that is kept off as the edge: its own round may be a chord's sagitta short)
             let w = if far { z.edge + MORE + self.e } else { 0.0 };
-            if ls & on == 0 || !near(&bounds(self.rings[q].iter()), w) { continue; }
+            // (and a teardrop goes into an area that lets no pour in)
+            if ls & on == 0 || !far && z.join == TEARDROP || !near(&bounds(self.rings[q].iter()), w) { continue; }
             id += 1;
             g.region(&simple(turned(&self.rings[q..q + n])), if far { Off::Outside(w, tangents_of(w, self.e)) } else { Off::Nothing }, false, KEEP, true, id);
         }
@@ -775,7 +778,7 @@ impl Board {
             }
         }
         let mut pad = vec![false; n as usize];
-        for it in &its { if it.pad { let r = l.find(it.id); pad[r as usize] = true; } }
+        for it in &its { if it.pad && !self.pads[it.id as usize].via { let r = l.find(it.id); pad[r as usize] = true; } }
         fills.iter().enumerate().map(|(i, f)| (0..f.as_ref().map_or(0, |f| f.n as u32)).map(|p| { let r = l.find(first[i] + p); pad[r as usize] }).collect()).collect()
     }
 
@@ -827,8 +830,9 @@ impl Board {
         let mut drawn: Vec<Option<Vec<bool>>> = vec![None; n];
         for &i in &rank { let f = self.fill(i, &fills, &mut drawn[i])?; fills[i] = Some(f); }
         let on = self.hang(&fills, None);
-        let mut lost = vec![false; n];
-        for i in 0..n { if let Some(f) = self.kept(&self.zones[i], fills[i].as_ref().unwrap(), &on[i]) { fills[i] = Some(f); lost[i] = true; } }
+        let (mut lost, mut anew) = (vec![false; n], vec![false; n]);
+        let mut before: Vec<Option<Fill>> = (0..n).map(|_| None).collect();
+        for i in 0..n { if let Some(f) = self.kept(&self.zones[i], fills[i].as_ref().unwrap(), &on[i]) { before[i] = fills[i].replace(f); lost[i] = true; } }
         // what lies under a pour that lost a piece is filled again beside what is left of it
         for &i in &rank {
             let z = &self.zones[i];
@@ -836,12 +840,21 @@ impl Board {
             let f = self.fill(i, &fills, &mut drawn[i])?;
             fills[i] = Some(f);
             let on = self.hang(&fills, Some(z.net));
-            if let Some(f) = self.kept(z, fills[i].as_ref().unwrap(), &on[i]) { fills[i] = Some(f); }
+            before[i] = None;
+            if let Some(f) = self.kept(z, fills[i].as_ref().unwrap(), &on[i]) { before[i] = fills[i].replace(f); }
             lost[i] = true;
+            anew[i] = true;
         }
-        // (of two pours of one net the first was settled beside what the second had before)
-        let twins: BTreeSet<i32> = (0..n).filter(|&i| lost[i] && self.zones.iter().enumerate().any(|(j, o)| j != i && o.net == self.zones[i].net && o.layer == self.zones[i].layer)).map(|i| self.zones[i].net).collect();
-        for net in twins {
+        // A piece that hung on nothing may hang on what another pour of its net has become since: it is judged again, where no pour has
+        // been filled into its place. So are the pieces of two pours of one net, the first of which was settled beside what the second
+        // had before.
+        let same = |i: usize, j: usize| self.zones[i].net == self.zones[j].net;
+        let under = |i: usize, j: usize| !same(i, j) && self.zones[i].layer == self.zones[j].layer && self.zones[j].rank < self.zones[i].rank;
+        let mut again: BTreeSet<i32> = (0..n).filter(|&i| lost[i] && (0..n).any(|j| j != i && same(i, j) && self.zones[i].layer == self.zones[j].layer)).map(|i| self.zones[i].net).collect();
+        for i in 0..n {
+            if before[i].is_some() && (0..n).any(|j| j != i && anew[j] && same(i, j)) && !(0..n).any(|j| anew[j] && under(i, j)) { fills[i] = before[i].take(); again.insert(self.zones[i].net); }
+        }
+        for net in again {
             let on = self.hang(&fills, Some(net));
             for i in 0..n { if lost[i] && self.zones[i].net == net { if let Some(f) = self.kept(&self.zones[i], fills[i].as_ref().unwrap(), &on[i]) { fills[i] = Some(f); } } }
         }
@@ -975,7 +988,7 @@ pub fn fill_pours<'py>(
     for r in pads.as_array().rows() {
         b.pads.push(Pad {
             net: r[0] as i32, own: r[1], hole: ((r[2], r[3]), (r[4], r[5]), r[6]), hole_gap: r[7], layers: r[8] as u64, ring: r[9] as u64, apart: 0, join: r[10] as i32,
-            gap: r[11], width: r[12], angle: r[13], turn: r[14], round: r[15] != 0.0, size: (r[16], r[17]), at: (r[18], r[19]), plated: r[20] != 0.0,
+            gap: r[11], width: r[12], angle: r[13], turn: r[14], round: r[15] != 0.0, size: (r[16], r[17]), at: (r[18], r[19]), plated: r[20] != 0.0, via: r[20] == 2.0,
         });
     }
     for r in forms.as_array().rows() {

@@ -1817,13 +1817,14 @@ def board_edge_rule(pcb_data) -> float:
 KICAD_FACTORY_EDGE_CLEARANCE = 0.5
 
 
-def zone_edge_gap(pcb_data, net_id, layer) -> float:
+def zone_edge_gap(pcb_data, net_id, layer, type='zone') -> float:
     """The gap KiCad's filler keeps a zone of `net_id` on `layer` from
     Edge.Cuts (#1643): `board_edge_rule`, replaced by each `.kicad_dru`
     `edge_clearance` rule that binds the zone there, in file order, the last
     winning (a rule below the board's minimum binds too). A rule whose
     condition cannot be decided for a zone may bind, and the larger value is
-    taken, so the model never pours where KiCad might not."""
+    taken, so the model never pours where KiCad might not. `type`: 'track' for
+    a teardrop, which is one to KiCad's rules."""
     base = board_edge_rule(pcb_data)
     rules = getattr(pcb_data, '_zone_edge_rules', None)
     if rules is None:
@@ -1838,7 +1839,7 @@ def zone_edge_gap(pcb_data, net_id, layer) -> float:
             pass
     if not rules or not rules.active:
         return base
-    return rules.for_zone(net_id, layer, base)[1]
+    return rules.for_zone(net_id, layer, base, type)[1]
 
 
 def board_net_clearances(pcb_data):
