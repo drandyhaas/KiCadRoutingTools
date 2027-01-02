@@ -369,9 +369,10 @@ Parameters:
 - `proximity_heuristic_cost`: as for GridRouter; Python passes a tenth of the single-ended value, the pose search being more constrained
 
 Methods:
-- `route_pose(obstacles, src_x, src_y, src_layer, src_theta_idx, tgt_x, tgt_y, tgt_layer, tgt_theta_idx, max_iterations, diff_pair_via_spacing=None)`
+- `route_pose(obstacles, src_x, src_y, src_layer, src_theta_idx, tgt_x, tgt_y, tgt_layer, tgt_theta_idx, max_iterations, diff_pair_via_spacing=None, guide=None)`
   - Headings are direction indices 0-7: 0 = East, 1 = NE, 2 = North, ... 7 = SE (y grows downward, so North is -y)
   - `diff_pair_via_spacing`: grid units; a via is placed only where the P and N via positions (perpendicular offsets from the centerline) are clear too
+  - `guide`: a `PoseGuide` of the same ends and the same map: the search goes by what the ground leaves to the target, times the guide's weight, where that is more than the curve through empty ground, and ends at once where the ground of the two ends is apart
   - Returns `(path, iterations, gnd_via_directions)`: `path` a list of (gx, gy, theta_idx, layer) or None; `gnd_via_directions` one entry per layer change, 1 = GND vias ahead, -1 = behind
 - `route_pose_with_frontier(...)`: the same arguments; returns `(path, iterations, blocked_cells, gnd_via_directions)`, `blocked_cells` filled only on failure
 - `set_proximity_heuristic_cost(cost)`: set before each route
@@ -381,11 +382,29 @@ The search's rules:
 - **Straight around vias**: a via needs at least 2 steps from the start and `straight_after_via` straight steps before it, and owes that many straight steps after it -- `max(ceil(min_radius_grid) + 1, 3)`, or `gnd_via_along_offset + 2` if larger -- so the P/N tracks clear the vias before turning
 - **Diff-pair via clearance**: with `diff_pair_via_spacing`, both P/N via sites must be via-legal; with GND vias on, the GND sites ahead of the via or, failing that, behind it must be too
 - **Cumulative turn**: for a pair, the turn summed over each of two staggered 100-step windows stays within `max_turn_units` x 45 degrees
+- **A pose is known by what it may do next**: go straight only, turn, or take a via. One met on the way out of a turn does not keep out the one that came there straight, which may do more
 - **Via proximity**: a via in a proximity zone is priced, never banned
 
 The Dubins heuristic is the shortest path length between the start and end
 poses under the minimum turning radius, which keeps routes smooth at the pads'
 entry and exit angles.
+
+### PoseGuide
+
+What the ground leaves to a pair's target: of a cell, about what the cheapest way from it to the target costs where no
+heading and no turn is asked, at a `PoseRouter`'s prices, with room for the pair's two vias and their ground vias.
+
+```python
+guide = PoseGuide(tgt_x, tgt_y, tgt_layer, src_x, src_y, src_layer, diff_pair_via_spacing=None, weight=1.2)
+guide.left(router, obstacles, x, y, layer)     # cost units, None: no way leads to the target from there
+guide.size()                                   # pieces of ground settled so far
+router.route_pose(obstacles, ..., guide=guide) # a search that goes by it
+```
+
+It holds the ground in pieces, blocks of 8 x 8 cells (4 x 4 where the ends are nearer than 400 cells) each in as many
+pieces as do not touch in it, and joins two pieces exactly where a cell of the one touches a cell of the other. It is
+found backwards from the target, towards the source, only as far as it is asked. Good for as long as the map is not
+changed, and for every heading at either end.
 
 ### identify_blocking_obstacles
 
@@ -512,6 +531,7 @@ src/
 ├── geometry_kernels.rs   # the cells near a segment or a polygon, a graph's connected pieces
 ├── dubins.rs             # Dubins path length, the PoseRouter heuristic
 ├── pose_router.rs        # PoseRouter: orientation-aware A* for diff-pair centerlines
+├── pose_guide.rs         # PoseGuide: what the ground leaves to a pair's target, in pieces of blocks
 ├── place_model.rs        # the placer's objective: one arrangement of the parts, its sums, and what a move changes
 ├── place_grid.rs         # its grid of routing demand, by cells and by blocks of them
 ├── place_tree.rs         # its trees of nets of many pads
@@ -523,6 +543,13 @@ src/
 ├── plan_search.rs        # the routes planned together: one net's way through the plan's tables
 ├── ground.rs             # the free ground of a map in pieces: whether two groups of cells have a way between them at all
 ├── copper_ways.rs        # CopperWays: the shortest ways over poured copper, for the ties between the ground's layers
+├── room.rs               # how far a piece of track stands from tracks, pads, drawn copper and the board's edge
+├── joins.rs              # NetJoins: what of a net's copper hangs together
+├── pour_ways.rs          # PourCopper: whether a track cuts a pour in two
+├── plan_ground.rs        # the ground that planned routes take from one another
+├── raster.rs             # regions drawn on the grid
+├── pour_fill.rs          # our own fill of the pours, as KiCad fills them
+├── drc/                  # BoardCheck: our own design rule check of a board file, with KiCad's answers
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
 ├── way_out.rs            # awx bus step: a pad's way, looked for point by point before those tests are asked
 ├── lattice_route.rs      # awx: an array's live state on its lattice, a lane's way out, the balls still unserved

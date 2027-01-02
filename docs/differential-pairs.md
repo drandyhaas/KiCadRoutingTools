@@ -401,6 +401,22 @@ Source stub                                              Target stub
 
 **Dubins Heuristic**: Instead of Euclidean distance, the heuristic uses Dubins path length - the shortest curve connecting two poses with prescribed headings and minimum turning radius.
 
+**What the ground leaves to the target** (`grid_router.PoseGuide`): that curve runs through empty ground, so where
+copper stands in the way it is far too low, and a search went through all the ground that looked nearer before it
+tried the way round. A whole search therefore goes by what the ground itself asks: the cost of the cheapest way from
+a cell to the target where no heading is asked, at the search's own prices, with room for the pair's two vias. It is
+found from the target, backwards and only as far as it is asked, over blocks of cells whose open parts are joined
+exactly where their cells touch; where it says that no way leads there, the search ends at once. Either end gets
+100,000 steps before one of them gets all (`FEW_STEPS`): what shuts a search in at one end is mostly soon passed from
+the other.
+
+**A pair at any price is none.** A search that finds every way there is also finds the one round the board. Between a
+pair's two terminals a way that asks for much more track than two single lines would -- a quarter more, or 6 mm, a mm
+where the two run side by side counting once for both -- is refused as if none had been found, with who stands in the
+way of a nearer one: those are taken up, the pair has its short way, and they have theirs (the log: `not laid at that
+price`). Where that helps nothing either, the hybrid escape lays it all the same if two single lines are no cheaper as
+the ground is; else its two lines are laid as single ones, and the pair's reason reads `longer-than-two-lines`.
+
 **Transitions**:
 - Move forward in current direction (cost = distance)
 - Turn in place by ±45° (cost based on arc length at min turning radius)
@@ -623,9 +639,11 @@ and it is listed in `JSON_SUMMARY.polarity_swap_denied_pairs`); in the second
 it is a `polarity-mismatch`, which allowing the swap would not fix.
 `no opposite-side option` is printed only when neither end can flip.
 
-The ladder's last rung, before it gives up, is the **polarity crossover**
+The ladder's last rung is the **polarity crossover**
 (#1055): the legs cross at a layer change, the way a designer does it, on a
-site along the centreline the rejected no-swap route found. Each leg keeps one
+site along the centreline the rejected no-swap route found. It is asked where no rung above has a way,
+and where the cheapest of them costs more than that centreline would with a layer there and back to cross at:
+led out by the back of its pads a pair can have a long way round to come. Each leg keeps one
 via; the two spans either side of the crossover are routed by the pair router
 itself. The rung tries every site along the path, through every layer the run
 may lay track on, and the pair crosses where that costs least: the length of its
@@ -903,8 +921,9 @@ from the terminal escapes (`_route_direct_coupled_middle`):
 1. **Direct coupled middle.** Route the centerline *straight* from the source
    via-midpoint to the target via-midpoint on the best open layer — no
    escape-direction setback, no connectors, no polarity stage. Candidate layers
-   are all routing layers (preferring those an existing via barrel spans, then
-   inner, then `F.Cu`/`B.Cu`). Offset the centerline into a clean parallel P/N
+   are all routing layers, in the order of what the ground says each comes to with
+   the vias its ends need (among those about as dear: the terminals' own layers, then
+   those an existing via barrel spans, inner, `F.Cu`/`B.Cu`). Offset the centerline into a clean parallel P/N
    pair. The pair runs the open corridor as close to each terminal as it can.
 
 2. **Polarity by the pads' sides.** There is no coupled polarity stage. Each end
@@ -957,9 +976,13 @@ from the terminal escapes (`_route_direct_coupled_middle`):
 
 4. **Seam re-ask (#444), never splitting the pair (#1303).** Each net's
    assembled copper (escape → middle → escape) is re-asked as ONE whole-connection
-   A* against its partner's copper, and the pair of replacements is taken when
-   it scores better: length + 2 per via + 3 per mm of copper farther than
-   1 mm from the partner. A candidate that SPLITS the pair is rejected
+   A*, and the cheapest pair of replacements is taken where it costs less
+   (`_both_lines_again`, `pair_way_costs`: the mm of both lines, a mm counting twice
+   where they do not run side by side, and a via what it costs any net). Each
+   line is asked for beside its partner as that lies, either first; and both AFRESH,
+   either first as though the pair were not laid, with room for the other, which then
+   goes beside it at the pair's pitch: beside a middle that is led round, the first
+   line would go round with it. A candidate that SPLITS the pair is rejected
    outright (`#444 seam re-ask rejected: it splits the pair (42% -> 0% of the
    route alongside its partner)`, `seam_splits_pair`): the share of its route
    that runs alongside the partner -- KiCad's coupling geometry, parallel
@@ -984,6 +1007,11 @@ from the terminal escapes (`_route_direct_coupled_middle`):
    leg already on the board, so its connectivity check leaves out the copper
    the candidate would replace: counting it let an EMPTY candidate "replace"
    daisy_pedal_board /USBCONN-D's leg, and the pair shipped disconnected.
+
+5. **Two lines side by side.** Where no coupled middle is found, or none that the
+   legs reach, the two lines are asked for afresh in the same way, from end to end
+   (the log: `TWO LINES SIDE BY SIDE`), and laid where they are no dearer so than each by itself. So a pair
+   passes two gaps that are each wide enough for one of its lines alone.
 
 The result is a fully-connected, DRC-clean pair: coupled where it matters (the
 parallel run) and single-ended only on the last millimetre at each terminal,
