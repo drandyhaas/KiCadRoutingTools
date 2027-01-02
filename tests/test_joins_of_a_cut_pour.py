@@ -99,7 +99,6 @@ def weld_between(apart, asked=0.2):
     """The oracle's weld of a 20 mm link on the back between two tracks of another net, `apart` to each side of it, for a
     net asked to be `asked` mm wide: (its rows: a track's layer, width and ends, a via's place; what was said)."""
     import test_oracle_links_repeatable as links
-    from kicad_parser import parse_kicad_pcb
     from routing_config import GridRouteConfig
     plain, of_net = links._board, GridRouteConfig.get_net_track_width
 
@@ -111,13 +110,9 @@ def weld_between(apart, asked=0.2):
                 f'  (segment (start 12 {20 + d}) (end 28 {20 + d}) (width 0.2) (layer "B.Cu") (net "B"))\n'
                 for d in (-apart, apart)) + ')\n')
 
-    def cli(path, *_a, **_k):
-        pcb = parse_kicad_pcb(path)
-        welded = sum(1 for g in pcb.segments if pcb.nets[g.net_id].name == 'A') > len(links.TRACKS)
-        return [] if welded else links.ANSWER_1[:1]
     links._board, GridRouteConfig.get_net_track_width = board, lambda _self, _net, _layer: asked
     try:
-        said, rows = links._run_oracle(cli, islands={})
+        said, rows = links._run_oracle(None, islands={})
     finally:
         links._board, GridRouteConfig.get_net_track_width = plain, of_net
     return rows, said
@@ -158,7 +153,7 @@ def main():
     print('3. the width is no reason for a detour')
     rows, said = weld_between(0.45)
     ok('past two tracks a wide weld does not fit between: straight on, narrow',
-       [r for r in rows if len(r) == 2] == [] and mm_of(rows) < 21 and widest(rows) < 0.4, f'{rows}\n{said[-900:]}')
+       [r for r in rows if len(r) == 2] == [] and 0 < mm_of(rows) < 21 and widest(rows) < 0.4, f'{rows}\n{said[-900:]}')
     rows, said = weld_between(3.0)
     ok('past two it does fit between: as wide as it goes', mm_of(rows) < 21 and widest(rows) >= 0.8, f'{rows}')
     rows, said = weld_between(0.45, asked=0.4)

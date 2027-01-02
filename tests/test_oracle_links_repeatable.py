@@ -74,7 +74,8 @@ def _board(path):
 
 def _run_oracle(answer, no_route=False, islands=ISLANDS):
     """One oracle run over net A, the check answering `answer` until copper is
-    laid and nothing after; (log, the new copper as sorted rows)."""
+    laid and nothing after, or for itself where `answer` is None (this board has
+    no pour to fill); (log, the new copper as sorted rows)."""
     import kicad_exact_fill
     import board_check
     import kicad_oracle
@@ -91,7 +92,8 @@ def _run_oracle(answer, no_route=False, islands=ISLANDS):
         laid = len(parse_kicad_pcb(board_file).segments) > len(TRACKS)
         return [] if laid else list(answer)
     kicad_oracle.find_kicad_cli = lambda *a, **k: 'kicad-cli'
-    board_check.links = links
+    if answer is not None:
+        board_check.links = links
     kicad_exact_fill.refill_islands = \
         lambda *a, **k: {k_: [list(p) for p in v] for k_, v in islands.items()}
     if no_route:

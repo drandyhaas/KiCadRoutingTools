@@ -70,7 +70,6 @@ def _weld_past_two_tracks(rule):
     """The rows of the oracle's weld of a 20 mm link on the back between two tracks of another net that let 0.2 mm through
     and no more, on a board with a rule for the net's width (a track: its layer, width, ends)"""
     import test_oracle_links_repeatable as links
-    from kicad_parser import parse_kicad_pcb
     plain = links._board
 
     def board(path):
@@ -82,13 +81,9 @@ def _weld_past_two_tracks(rule):
         with open(path[:-10] + '.kicad_dru', 'w', encoding='utf-8') as f:
             f.write(f'(version 1)\n(rule "wide" (condition "A.NetName == \'A\'") (constraint track_width (min {rule}mm)))\n')
 
-    def cli(path, *_a, **_k):
-        pcb = parse_kicad_pcb(path)
-        welded = sum(1 for g in pcb.segments if pcb.nets[g.net_id].name == 'A') > len(links.TRACKS)
-        return [] if welded else links.ANSWER_1[:1]
     links._board = board
     try:
-        return [r for r in links._run_oracle(cli, islands={})[1] if len(r) == 6]
+        return [r for r in links._run_oracle(None, islands={})[1] if len(r) == 6]
     finally:
         links._board = plain
 
