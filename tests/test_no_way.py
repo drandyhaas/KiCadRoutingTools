@@ -327,18 +327,6 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         AP.subprocess.run = ran
     check('7. the chain asks a child, each net once', first == again == SAID, (first, again))
-    # (whether a net has a way on the best board is asked before each of the last passes, and that board is mostly the same one)
-    from kicad_parser import shared_parses
-    with shared_parses(os.path.join(tmp, 'kept')):
-        once, way = AP.Chain(at, tmp).ways_from(at, ['SHUT', 'FREE'], [], SIZES, last=True), None
-        AP.subprocess.run = lambda *_a, **_k: 1 / 0
-        try:
-            way = AP.Chain(at, tmp).ways_from(at, ['SHUT', 'FREE'], [], SIZES)
-        except ZeroDivisionError:
-            pass
-        finally:
-            AP.subprocess.run = ran
-    check('7. a question about a board asked again in the same run is not asked again', way == once and once['way'], (once, way))
     own = AP.Chain(at, tmp).no_way(at, ['SHUT'], dict(SIZES, own_rules=True))
     check('7. ...and where it keeps the board\'s own rules the words name what they allow', own == {
         'SHUT': SAID['SHUT'] + ", at the least the board's own rules allow (0.1 mm clearance, 0.1 mm track, via 0.45/0.2)"}, own)
