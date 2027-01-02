@@ -73,6 +73,30 @@ impl Tile {
         }
     }
 
+    /// `x` more on each of the `m` cells from `k` on, side by side in a row
+    #[inline(always)]
+    fn add(&mut self, k: usize, m: usize, x: i32) {
+        let ends = |lo: i32, hi: i32, least: i32, most: i32| lo + x >= least && hi + x <= most;
+        match self {
+            Tile::Byte(t) => {
+                let its = &mut t[k..k + m];
+                let (lo, hi) = its.iter().fold((u8::MAX, 0), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+                if ends(lo as i32, hi as i32, 0, u8::MAX as i32) {
+                    return its.iter_mut().for_each(|v| *v = (*v as i32 + x) as u8);
+                }
+            }
+            Tile::Short(t) => {
+                let its = &mut t[k..k + m];
+                let (lo, hi) = its.iter().fold((i16::MAX, i16::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+                if ends(lo as i32, hi as i32, i16::MIN as i32, i16::MAX as i32) {
+                    return its.iter_mut().for_each(|v| *v = (*v as i32 + x) as i16);
+                }
+            }
+            _ => {}
+        }
+        (k..k + m).for_each(|k| self.put(k, self.at(k) + x));
+    }
+
     /// what it holds, in a width that holds `x` too
     #[cold]
     fn widen(&mut self, x: i32) {
@@ -143,6 +167,30 @@ impl Cells<'_> {
             Cells::List(a) => a.iter().try_for_each(|&u| f(u)),
         }
     }
+}
+
+/// THE CELLS `a` OF A BOARD IN RUNS, each as long as they stand side by side in a row of a tile: the tile, the number of the first in it, how many
+#[inline(always)]
+fn runs<I: Copy + Into<i64>>(a: &[I], at: Lie, mut f: impl FnMut(usize, usize, usize)) -> PyResult<()> {
+    let (n, all, mut q) = (at.h * at.w, at.h * at.w * at.nl, 0);
+    // (the row of the last one: its first cell, and its tile and place in that)
+    let (mut row, mut tile, mut k) = (i64::MIN / 2, 0, 0);
+    while q < a.len() {
+        let u: i64 = a[q].into();
+        if u < row || u >= row + at.w {
+            if u < 0 || u >= all {
+                return Err(PyIndexError::new_err(format!("cell {u} of {all}")));
+            }
+            let (li, j) = (u / n, u % n / at.w);
+            (row, tile, k) = (li * n + j * at.w, at.tile(li, j >> LOG, 0), (j & (WIDE - 1)) << LOG);
+        }
+        let i = u - row;
+        let most = ((WIDE - (i & (WIDE - 1))).min(at.w - i) as usize).min(a.len() - q);
+        let m = 1 + a[q + 1..q + most].iter().zip(u + 1..).take_while(|(&v, w)| v.into() == *w).count();
+        f(tile + (i >> LOG) as usize, (k | i & (WIDE - 1)) as usize, m);
+        q += m;
+    }
+    Ok(())
 }
 
 /// what is put there: one number for all, or one for each
@@ -218,6 +266,38 @@ impl Walk {
 pub struct CellTable {
     at: Lie,
     tiles: Vec<Tile>,
+    /// which table it is, of all there were; and of each of its tiles a sum of all it holds (0: zeros alone): who keeps what it made of a tile sees by them whether that holds (again)
+    id: u64,
+    sums: Vec<u64>,
+}
+
+static TABLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// what a cell of a tile counts in its sum: a number of its own, odd and drawn at random, so that two tiles that hold different numbers have different sums (but for one pair in 2^63)
+const COUNTS: [u64; TILE] = {
+    let (mut out, mut k) = ([0; TILE], 0);
+    while k < TILE {
+        let mut z = (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        out[k] = (z ^ (z >> 31)) | 1;
+        k += 1;
+    }
+    out
+};
+
+/// ...and the cells before it together
+const BEFORE: [u64; TILE + 1] = {
+    let (mut out, mut k) = ([0u64; TILE + 1], 0);
+    while k < TILE {
+        out[k + 1] = out[k].wrapping_add(COUNTS[k]);
+        k += 1;
+    }
+    out
+};
+
+fn sum_of(its: &[i32; TILE]) -> u64 {
+    its.iter().zip(&COUNTS).fold(0, |a, (&v, c)| a.wrapping_add(c.wrapping_mul(v as i64 as u64)))
 }
 
 impl CellTable {
@@ -244,6 +324,23 @@ impl CellTable {
         self.at(u / n, u % n / w, u % n % w)
     }
 
+    /// the sum of all a tile holds (one beyond the board: none), 0 where that is zeros
+    #[inline(always)]
+    pub(crate) fn sum(&self, li: i64, y: i64, x: i64) -> u64 {
+        if y < self.at.down && x < self.at.across { self.sums[self.at.tile(li, y, x)] } else { 0 }
+    }
+
+    #[inline(always)]
+    fn write(&mut self, t: usize, k: usize, x: i32) {
+        let more = x as i64 - self.tiles[t].at(k) as i64;
+        self.sums[t] = self.sums[t].wrapping_add(COUNTS[k].wrapping_mul(more as u64));
+        self.tiles[t].put(k, x);
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     fn settle(&mut self, mut touched: Vec<usize>) {
         touched.sort_unstable();
         touched.dedup();
@@ -260,7 +357,9 @@ impl CellTable {
     #[pyo3(signature = (layers, rows, columns, fill=0))]
     fn new(layers: i64, rows: i64, columns: i64, fill: i32) -> PyResult<Self> {
         let at = Lie::new(layers, rows, columns)?;
-        Ok(CellTable { at, tiles: (0..at.nl * at.down * at.across).map(|_| Tile::One(fill)).collect() })
+        let n = (at.nl * at.down * at.across) as usize;
+        let id = TABLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(CellTable { at, tiles: (0..n).map(|_| Tile::One(fill)).collect(), id, sums: vec![sum_of(&[fill; TILE]); n] })
     }
 
     /// the layer `li` as the array `a` (rows by columns) has it
@@ -283,6 +382,7 @@ impl CellTable {
                     }
                 }
                 let (lo, hi) = its.iter().fold((i32::MAX, i32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+                self.sums[self.at.tile(li, y, x)] = sum_of(&its);
                 self.tiles[self.at.tile(li, y, x)] = if lo == hi {
                     Tile::One(lo)
                 } else if lo >= 0 && hi <= u8::MAX as i32 {
@@ -338,7 +438,7 @@ impl CellTable {
                 last = t;
                 touched.push(t);
             }
-            self.tiles[t].put(k, many.as_ref().map_or(one, |a| a[q]));
+            self.write(t, k, many.as_ref().map_or(one, |a| a[q]));
             q += 1;
             Ok::<(), PyErr>(())
         });
@@ -355,7 +455,7 @@ impl CellTable {
             if touched.last() != Some(&t) {
                 touched.push(t);
             }
-            self.tiles[t].put(((j & (WIDE - 1)) << LOG | i & (WIDE - 1)) as usize, x);
+            self.write(t, ((j & (WIDE - 1)) << LOG | i & (WIDE - 1)) as usize, x);
         })?;
         self.settle(touched);
         Ok(())
@@ -363,17 +463,21 @@ impl CellTable {
 
     /// `x` more on each of the cells `cells` (each named once)
     fn add(&mut self, cells: Cells, x: i32) -> PyResult<()> {
-        let (mut walk, mut last, mut touched) = (self.at.walk(), usize::MAX, vec![]);
-        let done = cells.each(|u| {
-            let (t, k) = walk.to(u)?;
-            if t != last && x < 0 {
-                last = t;
+        let (at, mut touched) = (self.at, vec![]);
+        let more = |t: usize, k: usize, m: usize| {
+            if x < 0 && touched.last() != Some(&t) {
                 touched.push(t);
             }
-            let tile = &mut self.tiles[t];
-            tile.put(k, tile.at(k) + x);
-            Ok::<(), PyErr>(())
-        });
+            self.tiles[t].add(k, m, x);
+            self.sums[t] = self.sums[t].wrapping_add(BEFORE[k + m].wrapping_sub(BEFORE[k]).wrapping_mul(x as i64 as u64));
+        };
+        let done = match &cells {
+            Cells::Short(a) => match a.as_slice() {
+                Ok(a) => runs(a, at, more),
+                Err(_) => runs(&cells.numbers(), at, more),
+            },
+            _ => runs(&cells.numbers(), at, more),
+        };
         // (what is taken off again leaves tiles of nothing behind)
         self.settle(touched);
         done
@@ -386,7 +490,7 @@ impl CellTable {
 
     fn __setitem__(&mut self, u: i64, x: i32) -> PyResult<()> {
         let (t, k) = self.at.walk().to(u)?;
-        self.tiles[t].put(k, x);
+        self.write(t, k, x);
         Ok(())
     }
 

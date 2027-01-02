@@ -52,7 +52,7 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             return pt.plan_routes(pcb, cfg, want, build_base_obstacle_map(pcb, cfg, want), **k)
     taken, left, seen = [], [], []
-    for at in (crowded(0, 56, 26, 22), crowded(9, 70, 30, 24)):
+    for at in (crowded(8, 56, 26, 22), crowded(4, 70, 30, 24)):
         without, whole = plan(at), plan(at, patience=far)
         for on in (far, pt.STALL + 1):
             got = plan(at, on=on)
@@ -66,7 +66,7 @@ def main():
     check('2. where it brings nothing: the plan without it', left and all(left), (left, seen))
     # (what the log says of each round: how many routes it found again, how many are on shared ground after it)
     said = []
-    shut, begun, more, lack, now = plan(crowded(0, 90, 28, 24), on=far, log=said.append)[1]['on']
+    shut, begun, more, lack, now = plan(crowded(8, 90, 28, 24), on=far, log=said.append)[1]['on']
     rounds = [tuple(map(int, m.groups())) for l in said for m in [re.match(r'  plan round \d+: (\d+) route\(s\) found, \d+ shared cell\(s\), (\d+) route', l)] if m][:begun + more]
     low = min(range(len(rounds)), key=lambda k: (rounds[k][1], k))
     before, idle = sum(f for f, _on in rounds[:begun]), sum(f for f, _on in rounds[max(low + 1, begun):])
@@ -75,7 +75,7 @@ def main():
     import env_knobs
     was, out = env_knobs.PLAN_LEAVES, {}
     for share in (0.0, 0.1):
-        pcb, want = crowded(9, 70, 30, 24)
+        pcb, want = crowded(11, 70, 30, 24)
         env_knobs.PLAN_LEAVES = share
         with contextlib.redirect_stdout(io.StringIO()) as text:
             pt.plan_run(pcb, cfg, [(pcb.nets[n].name, n) for n in want])

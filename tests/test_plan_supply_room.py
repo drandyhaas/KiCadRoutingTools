@@ -90,10 +90,10 @@ def length(segs, thin=False):
 with tempfile.TemporaryDirectory() as tmp:
     f = os.path.join(tmp, 'b.kicad_pcb')
     print('1. room for the width or for both, between two walls')
-    for what, end, round_ in (('a short way round is taken', 11.0, True), ('a long one is not', 19.5, False)):
-        # (walls over and under the lane at y 10, 0.9 mm apart, from x 6 to 18: a supply 0.5 wide and a track beside it want 1.0;
-        # the upper wall ends at y `end`)
-        wall = [(12, (10.6 + end) / 2, 'W', 12, end - 10.6, 'F.Cu'), (12, 9.7 - 4.85, 'W2', 12, 9.7, 'F.Cu')]
+    for what, round_ in (('a short way round is taken', True), ('a long one is not', False)):
+        # (walls over and under the lane at y 10, 0.9 mm apart, from x 10.5 to 13.5: a supply 0.5 wide and a track beside it want 1.0;
+        # over the upper one the way is free, or shut by a block nearly as wide as the board and as high)
+        wall = [(12, 10.8, 'W', 3, 0.4, 'F.Cu'), (12, 4.85, 'W2', 3, 9.7, 'F.Cu')] + ([] if round_ else [(12, 15.25, 'W', 14.8, 8.5, 'F.Cu')])
         ends = [(4, 10, 'V', 0.6, 0.6, 'F.Cu'), (20, 10, 'V', 0.6, 0.6, 'F.Cu'), (3, 10.3, 'A', 0.2, 0.2, 'F.Cu'), (21, 10.3, 'A', 0.2, 0.2, 'F.Cu')]
         board(f, wall + ends)
         got = plan(f, ['V', 'A'], costs=(1.0, -1.0))
@@ -103,11 +103,11 @@ with tempfile.TemporaryDirectory() as tmp:
               f'the signal goes {far:.1f} mm aside, {length(v, thin=True):.1f} of {length(v):.1f} mm of the supply thin')
 
     print('2. a via beside a supply')
-    # (a wall under the supply's line: the signal cannot pass to that side on the front)
+    # (a wall under the supply's line: the signal cannot pass to that side on the front; the back is a little cheaper, so it goes down as soon as it may)
     board(f, [(1, 10, 'V', 0.6, 0.6, 'F.Cu'), (23, 10, 'V', 0.6, 0.6, 'F.Cu'), (12, 10.5, 'A', 0.2, 0.2, 'F.Cu'), (12, 4, 'A', 0.2, 0.2, 'B.Cu'),
               (12, 7, 'W', 21, 4.2, 'F.Cu'), (3, 17, 'B', 0.3, 0.3, 'F.Cu'), (6, 17, 'B', 0.3, 0.3, 'F.Cu')])
     for what, wide in (('it stands clear of the supply\'s width', ('V',)), ('(control: with no width asked for, nearer)', ())):
-        got = plan(f, ['V', 'A', 'B'], wide=wide)
+        got = plan(f, ['V', 'A', 'B'], wide=wide, costs=(1.1, 1.0))
         vias, v = got['A']['new_vias'], got['V']['new_segments']
         off = min((abs(q.y - s.start_y) for q in vias for s in v if min(s.start_x, s.end_x) <= q.x <= max(s.start_x, s.end_x)), default=0)
         check(what, len(vias) == 1 and (off >= WIDE / 2 + CLEAR + VIA / 2 - 1e-6) == bool(wide) and (not wide or length(v, thin=True) < 0.2),

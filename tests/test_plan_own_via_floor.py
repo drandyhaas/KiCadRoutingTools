@@ -14,12 +14,11 @@ tracks drawn on both outer layers, so that its route reaches them on the inner l
 layer. Net T lies clear of it (a plan is made of two nets or more). The board's drill hole-to-hole floor is 0.35 mm,
 so a pair the old plan laid there is two grid cells short of it, as in the field.
 
-1. the plan, by the crate's search and by the module's own: S's route reaches every pad, its vias keep the floor
-   from one another, and its second leg rides the via of its first (two vias, not three);
-2. the crate's search and the module's own return the same routes;
-3. a route whose ONE leg lays two vias closer than the floor (a search made to return such a leg) is not kept: it is
+1. the plan: S's route reaches every pad, its vias keep the floor from one another, and its second leg rides the
+   via of its first (two vias, not three);
+2. a route whose ONE leg lays two vias closer than the floor (a search made to return such a leg) is not kept: it is
    named among the routes too close as drawn, and left to the router's search;
-4. route.py with the knob, a pour of a third net over the ring on F.Cu and B.Cu: S routed by the plan with two vias,
+3. route.py with the knob, a pour of a third net over the ring on F.Cu and B.Cu: S routed by the plan with two vias,
    every pad joined, no warning of a close via pair, and check_drc finds nothing (no VIA-DRILL-HOLE).
 """
 import contextlib
@@ -119,23 +118,17 @@ with tempfile.TemporaryDirectory() as td:
         routes, rep = pt.plan_routes(pcb, cfg, nets, base, **kw)
         return routes, rep, pt.route_results(cfg, routes)
 
-    got = {}
-    for how in ('crate', 'py'):
-        routes, rep, res = plan(search=None if how == 'crate' else 'py')
-        got[how] = routes
-        legs = routes.get(ids['S'], [])
-        vias = [(v.x, v.y) for v in (res.get(ids['S']) or {}).get('new_vias', [])]
-        ends = [(way[k][0] * STEP, way[k][1] * STEP) for way, *_e in legs for k in (0, -1)]
-        reached = all(any(math.dist(e_, q) <= STEP for e_ in ends) for q in s_pads)
-        d = closest(vias)
-        check(f'1. ({how}) the route reaches every pad, its vias the floor apart, the second leg on the first\'s via',
-              len(legs) == 2 and reached and len(vias) == 2 and d is not None and d >= FLOOR - 1e-6,
-              f'{len(legs)} leg(s), vias {vias}, closest {d if d is None else round(d, 3)} mm (floor {FLOOR} mm)')
-    check('2. the crate\'s search and the module\'s own return the same routes',
-          hasattr(grid_router, 'plan_search') and got['crate'] == got['py'] and len(got['crate']) == 2,
-          f'{len(got["crate"])} net(s)')
+    routes, rep, res = plan()
+    legs = routes.get(ids['S'], [])
+    vias = [(v.x, v.y) for v in (res.get(ids['S']) or {}).get('new_vias', [])]
+    ends = [(way[k][0] * STEP, way[k][1] * STEP) for way, *_e in legs for k in (0, -1)]
+    reached = all(any(math.dist(e_, q) <= STEP for e_ in ends) for q in s_pads)
+    d = closest(vias)
+    check('1. the route reaches every pad, its vias the floor apart, the second leg on the first\'s via',
+          len(legs) == 2 and reached and len(vias) == 2 and d is not None and d >= FLOOR - 1e-6 and len(routes) == 2,
+          f'{len(legs)} leg(s), vias {vias}, closest {d if d is None else round(d, 3)} mm (floor {FLOOR} mm)')
 
-    # 3. a search made to lay two vias one cell apart in ONE leg of S: (i, a) -> (i, b) becomes
+    # 2. a search made to lay two vias one cell apart in ONE leg of S: (i, a) -> (i, b) becomes
     #    (i, a) -> (i, m) -> (i + 1, m) -> (i + 1, b) -> (i, b)
     real = grid_router.plan_search
 
@@ -156,11 +149,11 @@ with tempfile.TemporaryDirectory() as td:
         routes, rep, _res = plan()
     finally:
         grid_router.plan_search = real
-    check('3. a route whose one leg lays two vias closer than the floor is not kept: too close as drawn',
+    check('2. a route whose one leg lays two vias closer than the floor is not kept: too close as drawn',
           ids['S'] not in routes and 'S' in rep['close'] and ids['T'] in routes,
           f"kept {sorted(pcb.nets[k].name for k in routes)}, too close as drawn {rep['close']}")
 
-    # 4. the run, the pour over the ring on both outer layers
+    # 3. the run, the pour over the ring on both outer layers
     b_in = os.path.join(td, 'poured.kicad_pcb')
     board(b_in, pour=True)
     out = os.path.join(td, 'out.kicad_pcb')
@@ -190,7 +183,7 @@ with tempfile.TemporaryDirectory() as td:
         except (OSError, ValueError, KeyError, TypeError) as ex:
             types = f'(check_drc gave no report: {ex})'
     by_plan = sum(1 for k, line in enumerate(log.splitlines()) if 'Routed by the plan' in line)
-    check('4. route.py with the knob, a pour on both outer layers: S by the plan with two vias, joined, check_drc '
+    check('3. route.py with the knob, a pour on both outer layers: S by the plan with two vias, joined, check_drc '
           'clean',
           made and by_plan == 2 and joined is True and len(vias) == 2 and types == {}
           and 'same-net via pair(s) closer than' not in log,

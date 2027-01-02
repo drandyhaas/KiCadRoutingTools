@@ -58,7 +58,7 @@ Placement: the placer's whole anneal. One arrangement of the parts with every su
 a move is priced against (`place_model.rs`), and the moves, drawn, weighed and
 taken or refused, on one thread (`place_anneal.rs`).
 
-All nets planned together (`plan_search.rs`): the search behind the route step's
+All nets planned together (`plan_search.rs`, `tile_map.rs`): the search behind the route step's
 [joint plan](../docs/configuration.md#planning-the-nets-together), which gives every
 net a way before one is laid.
 
@@ -502,7 +502,7 @@ are refused.
 
 | Function | Computes | Called by |
 |---|---|---|
-| `plan_search` | One net's way through the tables of the [joint plan](../docs/configuration.md#planning-the-nets-together): the layers' costs, the places' history and the other nets' ways standing on them | `py_router/plan_together.py` (searches in Python where the binary lacks it) |
+| `plan_search` | One net's way through the tables of the [joint plan](../docs/configuration.md#planning-the-nets-together) -- the layers' costs, the places' history and the other nets' ways standing on them --, read off a map of what it costs to go to its targets | `py_router/plan_together.py` |
 | `plan_search_over` | Nothing: it gives back the tables `plan_search` keeps from one search to the next, once a plan is made | `py_router/plan_together.py` |
 | `CellTable`, `CellMask` | What `plan_search` reads: a table of numbers of every cell of every layer, in tiles of 32 x 32, a tile of one number that number alone and any other in the least width that holds its numbers; and a set of cells, a bit each | `py_router/plan_together.py` |
 | `CopperWays` | The poured copper of a part of a board, and the shortest way over it between two groups of cells: from cell to cell of one net, through what joins the layers, and through the places where a tie could stand, at its price | `py_router/ground_ties.py` |
@@ -541,6 +541,7 @@ src/
 ├── pair_search.rs        # awx whole-route snap: a pair's grid search, and whether it has any way at all
 ├── cell_table.rs         # CellTable, CellMask: the tables of the routes planned together, in tiles
 ├── plan_search.rs        # the routes planned together: one net's way through the plan's tables
+├── tile_map.rs           # ...and the map of costs it is read off, made a tile at a time from both ends
 ├── ground.rs             # the free ground of a map in pieces: whether two groups of cells have a way between them at all
 ├── copper_ways.rs        # CopperWays: the shortest ways over poured copper, for the ties between the ground's layers
 ├── room.rs               # how far a piece of track stands from tracks, pads, drawn copper and the board's edge
@@ -572,7 +573,7 @@ src/
 - **State keys**: packed into u64 for fast hashing (grid: 20 bits x, 20 bits y, 8 bits layer; pose: 19 bits x, 19 bits y, 3 bits heading, 8 bits layer)
 - **Hash function**: Uses rustc-hash (FxHash) for faster integer hashing than default SipHash
 - **Costs**: ORTHO_COST=1000, DIAG_COST=1414 (sqrt(2) * 1000), DEFAULT_TURN_COST=1000
-- **lane_search / pair_search / plan_search**: each orders its queue as Python's tuples order, so the states are expanded in the order the Python they were ported from had
+- **lane_search / pair_search**: each orders its queue as Python's tuples order, so the states are expanded in the order the Python they were ported from had
 - **Placement**: a move pays for what it changes. The grid of routing demand is held in whole numbers, so that what a move adds and another takes away leaves nothing behind, and a block of cells wholly inside a net's box is reckoned from five numbers kept for it; a rail's length with one pad moved comes from the tree it had, its whole tree (a Prim eight points at a time) only for a move that is taken; the matching of decaps to pins goes on from the last one's prices
 
 ## Version History

@@ -6,7 +6,7 @@ search lets the net out across that pad (PCBData.overlaid_pads: test_pad_on_a_fo
 whose tie draws its bridge). The plan read the pad as any other net's: the net had "no way", was routed after all the others, and took
 what ground they had left it.
 
-1. The plan has a whole way for each such net, by the crate's search and by its own.
+1. The plan has a whole way for each such net.
 2. A way leaves the foreign pad across its nearest side, though another is the shorter way, and has no via on it.
 3. It keeps its clearance from every other pad.
 4. The shunt's own net leaves beside the small pad on it, not across that.
@@ -65,7 +65,7 @@ def main():
     ids = {n.name: i for i, n in pcb.nets.items() if n.name}
     names = ['LINE', 'SIG', 'KELVIN', 'POWER', 'OTHER']
     planned = [ids[n] for n in names]
-    got, tables = {}, []
+    got, tables = [], []
     # (how many cells of the table are a net's own, while it is searched itself and while another is)
     owned, search = collections.defaultdict(set), grid_router.plan_search
 
@@ -78,15 +78,14 @@ def main():
     with contextlib.redirect_stdout(io.StringIO()):
         base = pt.plan_base(pcb, cfg, planned, {})
         built = base.content_digest()
-        for how in (None, 'py'):
+        for _again in range(2):
             dbg = {}
-            routes, rep = pt.plan_routes(pcb, cfg, planned, base, search=how, dbg=dbg, net_clearances={})
-            got[how] = pt.route_results(cfg, routes), rep
+            routes, rep = pt.plan_routes(pcb, cfg, planned, base, dbg=dbg, net_clearances={})
+            got.append((pt.route_results(cfg, routes), rep))
             tables.append(list(dbg['OWN']))
-    results, rep = got[None]
+    results, rep = got[0]
     whole = {n for n in names if ids[n] in results and n not in rep['part']}
     check('1. a whole way for each net whose pad lies on another part\'s', set(OVER) <= whole, f'whole: {sorted(whole)}; no way: {rep["boxed"]}')
-    check('1. ...by the plan\'s own search too', {ids[n] for n in OVER} <= set(got['py'][0]), f'no way: {got["py"][1]["boxed"]}')
     pads = {B.name(p): p for f in pcb.footprints.values() for p in f.pads}
     for net, foreign in OVER.items():
         its = results.get(ids[net]) or dict(new_segments=[], new_vias=[])
@@ -112,7 +111,7 @@ def main():
     check('5. the ground is the net\'s while it is searched, and no longer', all(
         len(owned[n, False]) == 1 and min(owned[n, True], default=0) > max(owned[n, False]) for n in OVER),
         {n: (owned[n, True], owned[n, False]) for n in OVER})
-    check('5. the map is as it was built, and the table of the plan\'s own search', base.content_digest() == built and tables[0] == tables[1])
+    check('5. the map is as it was built, and the next plan on it has the same table', base.content_digest() == built and tables[0] == tables[1])
     print(f'{N[0] - len(BAD)} of {N[0]} checks hold')
     return 1 if BAD else 0
 

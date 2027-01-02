@@ -25,6 +25,7 @@ mod placement_kernels;
 mod pair_search;
 mod cell_table;
 mod plan_search;
+mod tile_map;
 mod cage;
 mod lattice_route;
 mod ends_kernels;

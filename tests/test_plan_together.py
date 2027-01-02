@@ -12,11 +12,10 @@ with each to one side. A third net, of three pads, lies clear of the walls.
    goes, so two routes a pitch apart have each given way);
 2. the two nets planned together both pass the corridor, a pitch apart;
 3. the three-pad net's route reaches every pad: two legs, the second from the first;
-4. the crate's search (grid_router.plan_search) and the module's own return the same routes;
+4. the plan says how far it is: a progress callback is told of its rounds, one rising fraction;
 5. route.py routes the three nets by the plan, every net joined, and check_drc finds nothing; no search map is made ready for any of them, and the
    run's map holds their routes when it ends;
 6. ...with KICAD_PLAN_TOGETHER=0 there is no plan, and a run cancelled while its nets are planned stops there, with none;
-   The plan says how far it is: the run's progress_callback is told of its rounds, one rising fraction;
 7. the hooks of a step that runs the plan for its own ends: KICAD_PLAN_ONLY=<file> has the plan's report written
    there and the run ended before it routes anything; KICAD_PLAN_ROUNDS and KICAD_PLAN_MAX_PADS are the plan's rounds
    and the most pads a planned net may have.
@@ -176,16 +175,11 @@ with tempfile.TemporaryDirectory() as td:
     c_pads = {(p.global_x, p.global_y) for p in pcb.nets[ids['C']].pads}
     check('3. the three-pad net\'s route reaches every pad, in two legs',
           len(legs) == 2 and len(ends) == 2 and ends <= c_pads, f'{len(legs)} leg(s), ending at {sorted(ends)}')
-    import grid_router
-    own, _r = plan(['A', 'B', 'C'], search='py')
     told = []
     plan(['A', 'B', 'C'], progress=lambda i, n, label='': told.append((i / n if n else None, label)))
     part = [f for f, _l in told if f is not None]
     check('4. the plan says how far it is, a fraction that never falls', bool(part) and part == sorted(part) and part[-1] <= 1.0
           and 'Planning the nets together, round 1' in told[0][1], f'{told[:2]} .. {told[-1:]}')
-    check('4. the crate\'s search and the module\'s own return the same routes',
-          hasattr(grid_router, 'plan_search') and own == both and len(both) == 3,
-          'the crate has no plan_search' if not hasattr(grid_router, 'plan_search') else f'{len(both)} net(s)')
 
     def route(tag, env):
         out = os.path.join(td, f'{tag}.kicad_pcb')
