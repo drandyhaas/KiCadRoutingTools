@@ -10,6 +10,7 @@ use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::collections::HashMap;
 
 /// A side of the outline: x and y of its two ends
 type Side = (f64, f64, f64, f64);
@@ -197,7 +198,25 @@ pub fn ring_columns<'py>(py: Python<'py>, rings: Vec<PyReadonlyArray2<f64>>, ste
             }
         }
         crossed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        within.extend(crossed.chunks_exact(2).map(|p| (p[0].0, (p[0].1 / step).ceil() as i64, (p[1].1 / step).floor() as i64)));
+        // (a cell on the line itself is in or out as its row has it, `inside_rows`: a box on the grid has its corners so. {a row: where the line crosses it})
+        let mut rows: HashMap<i64, Vec<f64>> = HashMap::new();
+        let mut on_the_line = |i: i64, j: i64| {
+            let its = rows.entry(j).or_insert_with(|| {
+                let y = j as f64 * step;
+                let mut its: Vec<f64> = (0..at.len()).map(|k| (at[k], at[(k + 1) % at.len()])).filter(|(a, b)| (a.1 > y) != (b.1 > y))
+                    .map(|(a, b)| (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0).collect();
+                its.sort_unstable_by(f64::total_cmp);
+                its
+            });
+            (its.len() - its.partition_point(|&c| c <= i as f64 * step)) % 2 == 1
+        };
+        for p in crossed.chunks_exact(2) {
+            let (i, low, high) = (p[0].0, p[0].1 / step, p[1].1 / step);
+            let (from, to) = (low.round(), high.round());
+            let first = if (low - from).abs() > 1e-6 { low.ceil() as i64 } else { from as i64 + !on_the_line(i, from as i64) as i64 };
+            let last = if (high - to).abs() > 1e-6 { high.floor() as i64 } else { to as i64 - !on_the_line(i, to as i64) as i64 };
+            within.push((i, first, last));
+        }
     }
     if fill > 0 {
         shut.append(&mut within);

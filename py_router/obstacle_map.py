@@ -1167,8 +1167,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             _stamp_target.add_blocked_vias_batch(_band)
     # Add board edge clearance
     _report("board edge", 0, 0, force=True)
-    add_board_edge_obstacles(obstacles, pcb_data, config, extra_clearance,
-                             progress=_report)
+    add_board_edge_obstacles(obstacles, pcb_data, config, extra_clearance)
 
     # Add user-drawn User-layer keepout polygons (issue #27) - block all copper layers.
     # Both keep-out passes take the map's extra clearance like every other
@@ -2406,8 +2405,7 @@ def add_pour_barrier_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
 def add_board_edge_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
                               config: GridRouteConfig, extra_clearance: float = 0.0,
                               layers: Optional[List[str]] = None,
-                              track_width: Optional[float] = None,
-                              progress=None):
+                              track_width: Optional[float] = None):
     """Block tracks and vias near the board edge.
 
     Supports both rectangular and non-rectangular board outlines. For non-rectangular
@@ -2492,10 +2490,10 @@ def add_board_edge_obstacles(obstacles: GridObstacleMap, pcb_data: PCBData,
 
     if board_outlines:
         # Use polygon-based blocking for non-rectangular boards
-        _add_polygon_edge_obstacles(obstacles, board_outlines, coord, num_layers,
+        _add_polygon_edge_obstacles(obstacles, board_outlines, coord,
                                      track_groups, via_edge_clearance,
                                      gmin_x, gmin_y, gmax_x, gmax_y, track_expand, via_expand,
-                                     layer_exempt=layer_exempt, progress=progress)
+                                     layer_exempt=layer_exempt)
     else:
         # Use simple rectangular blocking
         for _gi, (_t, _idxs) in enumerate(track_groups):
@@ -2643,15 +2641,6 @@ def _edge_band_pad_layer_exemption(pcb_data, coord: GridCoord, edge_clearance: f
     return exempt
 
 
-# #423: max grid cells rasterized at once in the banded board-geometry keep-out
-# passes (edge/off-board and cutouts). Bounds the transient numpy temporaries
-# (px/py float64 + inside/edge_dist + where-index arrays) to roughly this many
-# cells per band instead of the whole board, which on a large sparse board at a
-# fine grid was ~2 GB. ~2M cells ≈ a few hundred MB of transient arrays per band;
-# the whole bbox is covered in ceil(area/this) bands with byte-identical results.
-_EDGE_BAND_CELLS = 2_000_000
-
-
 def edge_ring_columns(ring, coord: GridCoord, reach: float, inside: bool = True, clip_bounds=None) -> np.ndarray:
     """The cells that a closed RING of the board's edge closes, as columns (x, y from, y to): those whose centre is nearer to it than REACH mm (one just
     at it is open), and with INSIDE those within it; of CLIP_BOUNDS (min x, min y, max x, max y in mm) alone where given. Found column by column by the compiled router (raster.rs)."""
@@ -2669,6 +2658,7 @@ def _add_cutout_obstacles(obstacles: GridObstacleMap, cutout: List[Tuple[float, 
     the reach differs by layer. #422: cutouts are permanent board geometry, so
     they go into the static keep-out bitmap. WITHIN: of these bounds (mm) alone.
     """
+    cutout = np.array(cutout, dtype=np.float64)
     for track_edge_clearance, layer_idxs in track_groups:
         _close_for_good(obstacles, edge_ring_columns(cutout, coord, track_edge_clearance, clip_bounds=within), layer_idxs)
     _close_for_good(obstacles, edge_ring_columns(cutout, coord, via_edge_clearance, clip_bounds=within), vias=True)
@@ -2687,6 +2677,7 @@ def _add_edge_contour_obstacles(obstacles: GridObstacleMap, contour: List[Tuple[
     from EITHER side. `_points_edge_distance` is unsigned, so one distance test
     covers both sides. `track_groups` as `_add_cutout_obstacles`'.
     """
+    contour = np.array(contour, dtype=np.float64)
     for track_edge_clearance, layer_idxs in track_groups:
         _close_for_good(obstacles, edge_ring_columns(contour, coord, track_edge_clearance, inside=False, clip_bounds=within), layer_idxs)
     _close_for_good(obstacles, edge_ring_columns(contour, coord, via_edge_clearance, inside=False, clip_bounds=within), vias=True)
@@ -2809,113 +2800,33 @@ def _add_rectangular_edge_obstacles(obstacles: GridObstacleMap, coord: GridCoord
 
 
 def _add_polygon_edge_obstacles(obstacles: GridObstacleMap, polygons,
-                                 coord: GridCoord, num_layers: int,
+                                 coord: GridCoord,
                                  track_groups, via_edge_clearance: float,
                                  gmin_x: int, gmin_y: int, gmax_x: int, gmax_y: int,
-                                 track_expand: int, via_expand: int, layer_exempt=None,
-                                 progress=None):
-    """Add obstacles for non-rectangular board outline using polygon testing.
+                                 track_expand: int, via_expand: int, layer_exempt=None):
+    """Add obstacles for a non-rectangular board outline.
 
     ``polygons`` is one outer ring or a LIST of outer rings (#304): a cell is
     on-board if inside ANY ring, and the edge distance is the minimum over all
-    rings. For each grid cell in the bounding box area, checks if it's outside
-    the board or too close to an edge (within clearance distance). Uses numpy
-    vectorization for all geometry computations.
+    rings. Of the cells of the bounds and of a margin round them: those outside
+    the board or too close to an edge (within clearance distance).
     """
     if polygons and isinstance(polygons[0], tuple):
         polygons = [polygons]
     grid_margin = max(track_expand, via_expand) + 5
-
-    gx_lo = gmin_x - grid_margin
-    gx_hi = gmax_x + grid_margin
-    gy_lo = gmin_y - grid_margin
-    gy_hi = gmax_y + grid_margin
-    if gx_hi < gx_lo or gy_hi < gy_lo:
+    window = gmin_x - grid_margin, gmin_y - grid_margin, gmax_x + grid_margin, gmax_y + grid_margin
+    if window[2] < window[0] or window[3] < window[1]:
         return
+    rings = [np.array(polygon, dtype=np.float64) for polygon in polygons]
 
-    # Per-ring edge arrays (computed once). on-board = inside ANY ring; edge
-    # distance is the min over all rings' edges concatenated.
-    ring_edges = []
-    for polygon in polygons:
-        poly_arr = np.array(polygon, dtype=np.float64)
-        ring_edges.append((poly_arr[:, 0], poly_arr[:, 1],
-                           np.roll(poly_arr[:, 0], -1), np.roll(poly_arr[:, 1], -1)))
-    x1, y1, x2, y2 = (np.concatenate([e[i] for e in ring_edges]) for i in range(4))
-
-    # (a window well inside the board: no edge within reach of it, and one cell on the board as all the others are)
-    away = max(max(t for t, _ in track_groups), via_edge_clearance) + coord.grid_step
-    if not np.any((np.maximum(x1, x2) >= gx_lo * coord.grid_step - away) & (np.minimum(x1, x2) <= gx_hi * coord.grid_step + away)
-                  & (np.maximum(y1, y2) >= gy_lo * coord.grid_step - away) & (np.minimum(y1, y2) <= gy_hi * coord.grid_step + away)):
-        at = np.array([gx_lo * coord.grid_step]), np.array([gy_lo * coord.grid_step])
-        if any(_scanline_inside_rows(*at, *edges).any() for edges in ring_edges):
-            return
-
-    off, near, far = _edge_cells(ring_edges, coord.grid_step, (gmin_x, gmin_y, gmax_x, gmax_y), grid_margin,
-                                 max(max(t for t, _ in track_groups), via_edge_clearance), progress)
-    # Block all outside (off-board) points (all layers + vias). #422: board geometry is PERMANENT, so stamp it into the
-    # static keep-out bitmap (1 bit/cell). (A band-only variant that skips the deep off-board was measured net-negative --
-    # and it perturbed a few routes -- so the full off-board fill is kept.)
-    _close_for_good(obstacles, off, range(num_layers), vias=True)
-    # Block tracks if too close to edge (one band per track reach). #441: less a pad's own copper on its layer (see
-    # _edge_band_pad_layer_exemption). And vias
+    def shut(reach):
+        """the cells off the board -- outside every ring -- and those on it nearer to an edge than REACH, found column by column (raster.rs)"""
+        return _kernels().ring_columns(rings, coord.grid_step, reach, -1, window)
+    # #422: board geometry is PERMANENT, so it goes into the static keep-out bitmap (1 bit/cell), all that is off the board included. Tracks one band per
+    # reach, less a pad's own copper on its layer (#441, _edge_band_pad_layer_exemption: cells on the board, all of them)
     for track_edge_clearance, layer_idxs in track_groups:
-        _close_for_good(obstacles, columns_of(near[far < track_edge_clearance]), layer_idxs, layer_exempt)
-    _close_for_good(obstacles, columns_of(near[far < via_edge_clearance]), vias=True)
-
-
-_EDGE_KEPT: "OrderedDict" = OrderedDict()       # (_edge_cells) {the grid, a window, the outline: (margin, reach, what was found)}
-_EDGE_KEPT_CELLS = 500_000                      # (8 MB)
-
-
-def _edge_cells(ring_edges, step, window, margin, reach, progress=None):
-    """Of the cells of a WINDOW (x from, y from, x to, y to) and of MARGIN round it: the columns of those off the board (outside every ring of
-    RING_EDGES); those on it nearer an edge than REACH, column after column; and how far off each of these is.
-
-    KEPT for the last four windows. One gap is asked for at half a dozen sizes of track and via, and again when other copper stands
-    round it: the outline is the same each time. It is made anew where a wider margin or a longer reach is asked of it. (With sixteen
-    windows a process held 60 MB more, for a hundredth of its work.)"""
-    x0, y0, x1, y1 = window
-    key = (step, window, b''.join(a.tobytes() for e in ring_edges for a in e[:2]))
-    had = _EDGE_KEPT.pop(key, None)
-    if had is None or had[0] < margin or had[1] < reach:
-        wide, long = (margin, reach) if had is None else (max(margin, had[0]), max(reach, had[1]))
-        xs = np.arange(x0 - wide, x1 + wide + 1, dtype=np.int32)
-        px = xs.astype(np.float64) * step
-        edges = [np.concatenate([e[i] for e in ring_edges]) for i in range(4)]
-        # #423: in horizontal ROW BANDS instead of one whole-board array. On a large sparse board (split keyboard) the
-        # off-board keep-out spans nearly the whole bbox, so the full-board temporaries were ~2 GB of numpy at grid_step
-        # 0.025 -- the dominant peak of the entire route. #556: per-band progress (the edge pass is the long pole on
-        # complex outlines; the band index gives the GUI a real percentage).
-        rows = max(1, _EDGE_BAND_CELLS // xs.size)
-        bands, off, near, far = range(y0 - wide, y1 + wide + 1, rows), [], [], []
-        for k, lo in enumerate(bands):
-            if progress is not None:
-                progress("board edge", k, len(bands))
-            py = np.arange(lo, min(lo + rows - 1, y1 + wide) + 1, dtype=np.int32).astype(np.float64) * step
-            inside = np.zeros((py.size, px.size), dtype=bool)               # (a row for each y of the band)
-            for e in ring_edges:
-                inside |= _scanline_inside_rows(px, py, *e)
-            off.append(_columns_of_mask(~inside, x0 - wide, lo))
-            if inside.any():
-                # (#546: banded kernel -- exact below its threshold, a cell past what is asked)
-                d = _banded_edge_distance_rows(px, py, *edges, long + step)
-                at = np.nonzero(inside & (d < long))
-                near.append(np.column_stack([at[1] + x0 - wide, at[0] + lo]).astype(np.int32))
-                far.append(d[at])
-        off, near, far = (np.concatenate(a) if a else np.zeros(n) for a, n in ((off, (0, 3)), (near, (0, 2)), (far, 0)))
-        order = np.lexsort((near[:, 1], near[:, 0]))
-        had = wide, long, off, near[order], far[order]
-    _EDGE_KEPT[key] = had
-    while len(_EDGE_KEPT) > 1 and (len(_EDGE_KEPT) > 4 or sum(len(it[3]) for it in _EDGE_KEPT.values()) > _EDGE_KEPT_CELLS):
-        _EDGE_KEPT.popitem(last=False)
-    wide, _long, off, near, far = had
-    if wide > margin:
-        x0, y0, x1, y1 = x0 - margin, y0 - margin, x1 + margin, y1 + margin
-        off = np.column_stack([off[:, 0], np.maximum(off[:, 1], y0), np.minimum(off[:, 2], y1)])
-        off = off[(off[:, 0] >= x0) & (off[:, 0] <= x1) & (off[:, 1] <= off[:, 2])]
-        on = (near[:, 0] >= x0) & (near[:, 0] <= x1) & (near[:, 1] >= y0) & (near[:, 1] <= y1)
-        near, far = near[on], far[on]
-    return off, near, far
+        _close_for_good(obstacles, shut(track_edge_clearance), layer_idxs, layer_exempt)
+    _close_for_good(obstacles, shut(via_edge_clearance), vias=True)
 
 
 def _shape_near_drill(hx: float, hy: float, required_dist: float, grid_step: float, axis_steps: bool = False) -> np.ndarray:

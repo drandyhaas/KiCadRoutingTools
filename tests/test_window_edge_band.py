@@ -13,8 +13,8 @@ window is looked at. So, for windows anywhere on a board of two outlines, one an
    on the board, asked pad by pad of all the board's;
 3. a map that takes whole columns is given columns, one that keeps cells cells: with the pads' cells left open, the outline's band and the
    rim of a window shut the same cells on both, and the rim is what lies at its clearance from the window's four sides;
-4. what is found of the outline is kept for the next map of the same window: at other clearances, in any order, it shuts the cells that a
-   map with nothing kept does.
+4. a cell on the outline itself, as on a grid many are, is on the board or off it as the rows of cells have it by which a pad's cells are
+   told to lie on the board: the pad at the edge that stays open would else be open past it.
 """
 import os
 import random
@@ -30,7 +30,7 @@ from types import SimpleNamespace                                               
 import obstacle_map as OM                                                                       # noqa: E402
 from grid_router import GridObstacleMap                                                         # noqa: E402
 from routing_config import GridCoord                                                            # noqa: E402
-from routing_utils import pad_blocked_cells_array                                               # noqa: E402
+from routing_utils import _kernels, pad_blocked_cells_array                                     # noqa: E402
 from synth import make_pad                                                                      # noqa: E402
 
 BAD, N = [], [0]
@@ -96,7 +96,7 @@ def main():
         bounds = (x, y, x + w, y + h)
         g0, g1 = coord.to_grid(x, y), coord.to_grid(x + w, y + h)
         got = Shut()
-        OM._add_polygon_edge_obstacles(got, RINGS, coord, 2, TRACKS, VIA, *g0, *g1, max(coord.to_grid_dist(t) for t, _l in TRACKS), expand)
+        OM._add_polygon_edge_obstacles(got, RINGS, coord, TRACKS, VIA, *g0, *g1, max(coord.to_grid_dist(t) for t, _l in TRACKS), expand)
         m = expand + 5
         shape = (g1[0] - g0[0] + 2 * m + 1, g1[1] - g0[1] + 2 * m + 1)
         X, Y = np.meshgrid(np.arange(shape[0]) + g0[0] - m, np.arange(shape[1]) + g0[1] - m, indexing='ij')
@@ -126,7 +126,7 @@ def main():
                 open_wrong.append((k, layer))
         real = GridObstacleMap(2)
         for to in (real, both := Shut()):
-            OM._add_polygon_edge_obstacles(to, RINGS, coord, 2, TRACKS, VIA, *g0, *g1, max(coord.to_grid_dist(t) for t, _l in TRACKS), expand, layer_exempt=kept)
+            OM._add_polygon_edge_obstacles(to, RINGS, coord, TRACKS, VIA, *g0, *g1, max(coord.to_grid_dist(t) for t, _l in TRACKS), expand, layer_exempt=kept)
             OM._add_rectangular_edge_obstacles(to, coord, 2, bounds, TRACKS[0][0], VIA, layer_exempt=kept)
         cells = [mask(its, g0[0] - m, g0[1] - m, shape) for its in (both.cells[0], both.cells[1], both.vias)]
         for i, j in zip(rnd.choices(range(shape[0]), k=400), rnd.choices(range(shape[1]), k=400)):
@@ -141,31 +141,20 @@ def main():
     check('1. off the board or too near its outline, and nowhere else, in 120 windows', not wrong and min(kinds.values()) >= 5, wrong[:4] or kinds)
     check('2. the cells of the pads in the band stay open, of all the board\'s pads', not open_wrong and near > 300, open_wrong[:4] or f'{near} cells')
     check('3. by columns and by cells the same are shut, and the whole rim', not other and opened_there > 1000, other[:4] or f'{opened_there} cells left open')
-    wrong, made, find = [], [0], OM._banded_edge_distance_rows
-
-    def counted(*a, **k):
-        made[0] += 1
-        return find(*a, **k)
-    OM._banded_edge_distance_rows = counted
-    for turn in range(150):
-        x, y = ((1.0, 1.0), (10.0, 7.0), (27.0, 6.0), (31.0, 8.0), (12.5, 9.5))[rnd.randrange(5)]
-        g0, g1 = coord.to_grid(x, y), coord.to_grid(x + 4.0, y + 3.0)
-        tracks, via = [(rnd.choice((0.2, 0.35, 0.6)), [0]), (rnd.choice((0.2, 0.5, 0.9)), [1])], rnd.choice((0.3, 0.7, 1.1))
-        maps = []
-        for kept in (True, False):
-            was, n = OM._EDGE_KEPT.copy(), made[0]
-            if not kept:
-                OM._EDGE_KEPT.clear()
-            OM._add_polygon_edge_obstacles(got := Shut(), RINGS, coord, 2, tracks, via, *g0, *g1, max(coord.to_grid_dist(t) for t, _l in tracks), coord.to_grid_dist_safe(via))
-            maps.append([sorted(map(tuple, np.concatenate([np.asarray(a).reshape(-1, 2) for a in its] or [np.zeros((0, 2))]).tolist())) for its in (got.cells[0], got.cells[1], got.vias)])
-            if not kept:
-                OM._EDGE_KEPT.clear()
-                OM._EDGE_KEPT.update(was)
-                made[0] = n
-        if [set(m) for m in maps[0]] != [set(m) for m in maps[1]]:
-            wrong.append((turn, x, y, tracks, via))
-    OM._banded_edge_distance_rows = find
-    check('4. a window asked for again at other clearances is what it is with nothing kept, 150 times', not wrong and made[0] < 60, wrong[:2] or f'the distances taken {made[0]} times')
+    wrong, on_it = [], 0
+    for rings in (RINGS, [[(0.1, 0.1), (3.0, 0.1), (4.5, 1.6), (3.0, 3.1), (0.1, 3.1)]], [[(-2.0, 1.0), (1.0, -2.0), (4.0, 1.0), (1.0, 4.0)], [(1.0, 1.0), (6.0, 1.0), (6.0, 2.0), (1.0, 2.0)]]):
+        for step in (0.1, 0.05, 0.025):
+            x0, y0, x1, y1 = (int(round(v / step)) for v in (-3.0, -3.0, 7.0, 6.0))
+            off = np.zeros((x1 - x0 + 1, y1 - y0 + 1), dtype=bool)
+            for x, a, b in _kernels().ring_columns([np.array(r, dtype=float) for r in rings], step, 0.0, -1, (x0, y0, x1, y1)).tolist():
+                off[x - x0, a - y0:b - y0 + 1] = True
+            xs, ys = np.arange(x0, x1 + 1) * step, np.arange(y0, y1 + 1) * step
+            on = np.any([OM._scanline_inside_rows(xs, ys, *np.array(r, dtype=float).T, *np.roll(np.array(r, dtype=float), -1, 0).T) for r in rings], axis=0).T
+            lines = shapely.union_all([shapely.LinearRing(r) for r in rings])
+            on_it += int((shapely.distance(lines, shapely.points(*np.meshgrid(xs, ys, indexing='ij'))) < 1e-9).sum())
+            if (off == on).any():
+                wrong.append((len(rings), step, int((off == on).sum())))
+    check('4. a cell on the outline itself is on the board or off it as a row of cells is told', not wrong and on_it > 1000, wrong or f'{on_it} cells on an outline')
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
