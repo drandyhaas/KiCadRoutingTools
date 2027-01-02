@@ -36,7 +36,7 @@ from progress_stages import tick
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 
 try:
-    from grid_router import GridObstacleMap, GridRouter, PoseRouter
+    from grid_router import GridObstacleMap, GridRouter, PoseGuide, PoseRouter
 except ImportError:
     GridObstacleMap = None
     GridRouter = None
@@ -3222,11 +3222,14 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         t_theta = direction_to_theta_idx(-t_dx, -t_dy)
 
         tick()
+        # (a whole search goes by what the ground leaves to the target, a probe only looks whether the ends open)
+        guide = None if is_probe_attempt else PoseGuide(t_gx, t_gy, tgt_layer, s_gx, s_gy, src_layer, via_spacing_grid, GUIDE_WEIGHT)
         path, iters, blocked, gnd_via_dirs = pose_router.route_pose_with_frontier(
             obstacles, s_gx, s_gy, src_layer, s_theta,
             t_gx, t_gy, tgt_layer, t_theta,
-            max_iters, diff_pair_via_spacing=via_spacing_grid
+            max_iters, diff_pair_via_spacing=via_spacing_grid, guide=guide
         )
+        iters += guide.size() if guide is not None else 0           # (its steps cost what the search's do)
         return path, iters, blocked, (s_dx, s_dy), (t_dx, t_dy), s_ang, t_ang, gnd_via_dirs
 
     # Select best angles - during probe, try angles sequentially until one works
@@ -4025,14 +4028,39 @@ def _pad_obstacle_segments(pad, layer_names):
 
 
 #: #1542: how many times a layer combination whose coupled middle crossed its
-#: own partner's pad is retried with that end's launch one step further in.
+#: own partner's pad or via is retried with that end's launch one step further in.
 LAUNCH_RETRIES_PARTNER_PAD = 4
+
+#: How far a pair's search trusts what the ground leaves to the target (PoseGuide): a third more than it says, so that of ways about
+#: as good it follows one and does not open them all.
+GUIDE_WEIGHT = 1.3
 
 
 # Net-filtered keep-outs: the hybrid's coupled middle is laid for BOTH members,
 # so a region binding either is stamped into its map at the centreline
 # geometry, as for the standard route (its legs stamp their own net, above).
 _LEGS_UNATTACHED = "terminal legs could not attach to the coupled middle"
+
+
+def pose_router_of(config, spacing_mm):
+    """the router of a pair's middle line, its two lines SPACING_MM either side of it, with no ground vias to find room for"""
+    min_radius_grid = config.min_turning_radius / config.grid_step
+    turn_cost = int(min_radius_grid * math.pi / 4 * 1000)
+    diff_pair_spacing_grid = max(1, int(2 * spacing_mm / config.grid_step + 0.5))
+    max_turn_units = max(int(config.max_turn_angle / 45.0 + 0.5), 1)
+    pose_kwargs = dict(
+        via_cost=config.via_cost_units() * 2, h_weight=config.heuristic_weight,
+        turn_cost=turn_cost, min_radius_grid=min_radius_grid,
+        via_proximity_cost=config.via_proximity_cost_int(),
+        diff_pair_spacing=diff_pair_spacing_grid, max_turn_units=max_turn_units)
+    _lc = config.get_layer_costs()
+    if any(c != 1000 for c in _lc):
+        pose_kwargs['layer_costs'] = _lc
+    _dirs2 = config.get_layer_direction_preferences()
+    if _dirs2 and config.direction_preference_cost > 0:
+        pose_kwargs['layer_direction_preferences'] = _dirs2
+        pose_kwargs['direction_preference_cost'] = config.direction_preference_cost
+    return PoseRouter(**pose_kwargs)
 
 
 @_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
@@ -4169,23 +4197,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     for _L in single_order:             # 4. every remaining single layer
         _add_pair(_L, _L)
 
-    min_radius_grid = config.min_turning_radius / config.grid_step
-    turn_cost = int(min_radius_grid * math.pi / 4 * 1000)
-    diff_pair_spacing_grid = max(1, int(2 * spacing_mm / config.grid_step + 0.5))
-    max_turn_units = max(int(config.max_turn_angle / 45.0 + 0.5), 1)
-    pose_kwargs = dict(
-        via_cost=config.via_cost_units() * 2, h_weight=config.heuristic_weight,
-        turn_cost=turn_cost, min_radius_grid=min_radius_grid,
-        via_proximity_cost=config.via_proximity_cost_int(),
-        diff_pair_spacing=diff_pair_spacing_grid, max_turn_units=max_turn_units)
-    _lc = config.get_layer_costs()
-    if any(c != 1000 for c in _lc):
-        pose_kwargs['layer_costs'] = _lc
-    _dirs2 = config.get_layer_direction_preferences()
-    if _dirs2 and config.direction_preference_cost > 0:
-        pose_kwargs['layer_direction_preferences'] = _dirs2
-        pose_kwargs['direction_preference_cost'] =             config.direction_preference_cost
-    pr = PoseRouter(**pose_kwargs)
+    pr = pose_router_of(config, spacing_mm)
     via_spacing_grid = max(1, int(max(spacing_mm, (config.via_size + _own_via_clearance(
         config, p_net_id, n_net_id)) / 2) / config.grid_step + 0.5))
     max_iters = config.max_iterations * 8
@@ -4228,7 +4240,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     # The coupled pair occupies a swath ~diff_pair_spacing_grid wide; a launch point
     # must have that swath clear or the A* dead-ends between the tightly-spaced stub
     # ends. Search inward from the terminal for the CLOSEST cell whose swath is clear.
-    _swath_r = max(1, diff_pair_spacing_grid)
+    _swath_r = max(1, int(2 * spacing_mm / config.grid_step + 0.5))
 
     def _closest_launch(gx0, gy0, ox, oy, layer, k0=0):
         """Closest cell to (gx0,gy0), stepping toward (ox,oy), whose
@@ -4317,8 +4329,6 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     # #1542: (layers, source / target launch steps skipped, retries so far).
     _attempts = [(a, b, 0, 0, 0) for a, b in layer_pairs]
     _partner_pad_graze = [None]
-    _pair_rule_governs = bool((getattr(config, 'coupled_pair_clearances', None) or {})
-                              .get(frozenset((p_net_id, n_net_id))))
     while _attempts:
         a_layer, b_layer, _sk0, _tk0, _tries = _attempts.pop(0)
         _partner_pad_graze[0] = None
@@ -4355,6 +4365,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         # cap (a bad launch dead-ended D1 for 1.6M iters), then the first "promising"
         # combo (hit the probe cap still searching) is re-run at full budget.
         straight_t = direction_to_theta_idx(_slx, _sly)
+        guide = PoseGuide(t_gx, t_gy, b_layer, s_gx, s_gy, a_layer, via_spacing_grid, GUIDE_WEIGHT)      # (one for all headings: the map stays as it is)
 
         def _pose(st, tt, budget):
             # S4 (#385): this theta-fan never reads the blocked-cell frontier,
@@ -4364,7 +4375,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             tick()
             return pr.route_pose(
                 obstacles, s_gx, s_gy, a_layer, st, t_gx, t_gy, b_layer, tt,
-                budget, diff_pair_via_spacing=via_spacing_grid)
+                budget, diff_pair_via_spacing=via_spacing_grid, guide=guide)
         path, iters, _g = _pose(straight_t, straight_t, max_iters)
         iters = iters or 0
         if path is None:
@@ -4499,7 +4510,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                 return None, "coupled middle P/N tracks cross"
             _gz = _connector_grazes_foreign_copper(mid_segs, pcb_data, p_net_id, n_net_id, config)
             if _gz:
-                if _gz[0] == 'pad' and getattr(_gz[1], 'net_id', None) in (p_net_id, n_net_id):
+                if _gz[0] in ('pad', 'via') and getattr(_gz[1], 'net_id', None) in (p_net_id, n_net_id):
                     _partner_pad_graze[0] = _gz[2]
                 return None, "coupled middle " + _graze_reason(_gz)
 
@@ -4733,7 +4744,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                     _nl = [s for s in _segs if s.net_id == n_net_id]
                     _len = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
                                for s in _segs)
-                    return _len + 2.0 * len(_vias) + 3.0 * _split_len(_pl, _nl)
+                    return _len + config.via_cost * REFERENCE_GRID_STEP * len(_vias) + 3.0 * _split_len(_pl, _nl)
 
                 # JOINT re-ask: each net re-asked in turn, the second against
                 # the first's NEW copper -- then the pair result is accepted or
@@ -4830,12 +4841,11 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         if not cands:
             _rej(a_layer, b_layer, _reject_reason or "hybrid assembly failed")
             _gseg = _partner_pad_graze[0]
-            if (_gseg is not None and _pair_rule_governs
-                    and _tries < LAUNCH_RETRIES_PARTNER_PAD):
-                # #1542: under a pair rule the pair is narrow enough for its
-                # swath to clear BETWEEN its own two pads, where the middle
-                # then crosses its partner's pad. Launch that end a step
-                # further in and try the same layers again.
+            if _gseg is not None and _tries < LAUNCH_RETRIES_PARTNER_PAD:
+                # #1542: the swath may be clear BETWEEN the pair's own two
+                # pads, or beside their vias, where the middle then crosses
+                # its partner's pad or comes too near its via. Launch that
+                # end a step further in and try the same layers again.
                 _gx = (_gseg.start_x + _gseg.end_x) / 2
                 _gy = (_gseg.start_y + _gseg.end_y) / 2
                 if math.hypot(_gx - csx, _gy - csy) <= math.hypot(_gx - ctx, _gy - cty):
@@ -6052,7 +6062,7 @@ def seam_reask_chain_leg(pcb_data, pair, config, leg_obstacles, layer_names,
         _nl = [s for s in segs if s.net_id == n_id]
         _len = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
                    for s in segs)
-        return _len + 2.0 * len(vias) + 3.0 * _split_len(_pl, _nl)
+        return _len + config.via_cost * REFERENCE_GRID_STEP * len(vias) + 3.0 * _split_len(_pl, _nl)
 
     def _reask(net, cur_segs, cur_vias):
         partner = n_id if net == p_id else p_id

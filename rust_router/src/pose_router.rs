@@ -8,6 +8,7 @@ use crate::open_set::OpenSet;
 
 use crate::dubins::DubinsCalculator;
 use crate::obstacle_map::GridObstacleMap;
+use crate::pose_guide::PoseGuide;
 use crate::types::{PoseState, SearchSink, NullSink, FrontierSink, DIRECTIONS, ORTHO_COST, DIAG_COST};
 
 /// ONE NODE A POSE: its cost, the node it was reached from, whether it is closed, and what the straight and turn rules count
@@ -91,12 +92,17 @@ impl PoseNodes {
         }
         i
     }
-    /// Best-known g for a pose and whether it is closed; i32::MAX if unexplored
+    /// The key and the node of a pose of a kind that is come to at the cost g, None where it, or one that may do more, is as cheap already
     #[inline]
-    fn known(&self, found: &Result<u32, usize>) -> (i32, bool) {
+    fn cheaper(&self, key: u64, kind: u64, g: i32) -> Option<(u64, Result<u32, usize>)> {
+        if (kind + 1..KINDS).any(|k| self.find(of_kind(key, k)).is_ok_and(|i| self.at(i).g <= g)) {
+            return None;
+        }
+        let key = of_kind(key, kind);
+        let found = self.find(key);
         match found {
-            Ok(i) => { let n = self.at(*i); (n.g, n.parent & CLOSED != 0) }
-            Err(_) => (i32::MAX, false),
+            Ok(i) if self.at(i).g <= g || self.at(i).parent & CLOSED != 0 => None,
+            _ => Some((key, found)),
         }
     }
     #[inline]
@@ -122,7 +128,16 @@ impl PoseNodes {
     }
 }
 
-/// a pose from its key: 19 bits x, 19 bits y, 3 bits theta, 8 bits layer
+/// WHAT A POSE MAY DO NEXT, by what the straight rules count: 0 on straight only, 1 turn as well, 2 take a via as well. The same place and heading is a pose of
+/// its own for each. Taken for one it was closed as soon as it was met on the way out of a turn, and kept out the way that came to it straight and could have
+/// turned there: a search of a pair's three millimetres round a corner went through all its steps and found nothing.
+const KINDS: u64 = 3;
+#[inline]
+fn of_kind(key: u64, kind: u64) -> u64 {
+    key | kind << 49
+}
+
+/// a pose from its key: 2 bits its kind, 19 bits x, 19 bits y, 3 bits theta, 8 bits layer
 #[inline]
 fn pose_of(key: [u32; 2]) -> PoseState {
     let k = (key[0] as u64) << 32 | key[1] as u64;
@@ -196,7 +211,7 @@ impl PoseRouter {
     ///     - gnd_via_directions is list of i8 (1=ahead, -1=behind) for each layer change
     ///
     /// C1: thin wrapper over the shared pose_search core with a NullSink.
-    #[pyo3(signature = (obstacles, src_x, src_y, src_layer, src_theta_idx, tgt_x, tgt_y, tgt_layer, tgt_theta_idx, max_iterations, diff_pair_via_spacing=None))]
+    #[pyo3(signature = (obstacles, src_x, src_y, src_layer, src_theta_idx, tgt_x, tgt_y, tgt_layer, tgt_theta_idx, max_iterations, diff_pair_via_spacing=None, guide=None))]
     #[allow(clippy::too_many_arguments)]
     pub fn route_pose(
         &self,
@@ -205,12 +220,13 @@ impl PoseRouter {
         tgt_x: i32, tgt_y: i32, tgt_layer: u8, tgt_theta_idx: u8,
         max_iterations: u32,
         diff_pair_via_spacing: Option<i32>,
+        guide: Option<PyRefMut<'_, PoseGuide>>,
     ) -> (Option<Vec<(i32, i32, u8, u8)>>, u32, Vec<i8>) {
         let mut sink = NullSink;
         self.pose_search(obstacles,
                          src_x, src_y, src_layer, src_theta_idx,
                          tgt_x, tgt_y, tgt_layer, tgt_theta_idx,
-                         max_iterations, diff_pair_via_spacing, &mut sink)
+                         max_iterations, diff_pair_via_spacing, guide, &mut sink)
     }
 
     /// Route with frontier analysis - returns blocked cells on failure.
@@ -223,7 +239,7 @@ impl PoseRouter {
     /// - On failure: path is None, blocked_cells contains cells that blocked expansion
     ///
     /// C1: thin wrapper over the shared pose_search core with a FrontierSink.
-    #[pyo3(signature = (obstacles, src_x, src_y, src_layer, src_theta_idx, tgt_x, tgt_y, tgt_layer, tgt_theta_idx, max_iterations, diff_pair_via_spacing=None))]
+    #[pyo3(signature = (obstacles, src_x, src_y, src_layer, src_theta_idx, tgt_x, tgt_y, tgt_layer, tgt_theta_idx, max_iterations, diff_pair_via_spacing=None, guide=None))]
     #[allow(clippy::too_many_arguments)]
     pub fn route_pose_with_frontier(
         &self,
@@ -232,13 +248,14 @@ impl PoseRouter {
         tgt_x: i32, tgt_y: i32, tgt_layer: u8, tgt_theta_idx: u8,
         max_iterations: u32,
         diff_pair_via_spacing: Option<i32>,
+        guide: Option<PyRefMut<'_, PoseGuide>>,
     ) -> (Option<Vec<(i32, i32, u8, u8)>>, u32, Vec<(i32, i32, u8)>, Vec<i8>) {
         let mut sink = FrontierSink::new();
         let (path, iterations, gnd_via_dirs) = self.pose_search(
             obstacles,
             src_x, src_y, src_layer, src_theta_idx,
             tgt_x, tgt_y, tgt_layer, tgt_theta_idx,
-            max_iterations, diff_pair_via_spacing, &mut sink);
+            max_iterations, diff_pair_via_spacing, guide, &mut sink);
         if path.is_some() {
             (path, iterations, Vec::new(), gnd_via_dirs)
         } else {
@@ -252,7 +269,7 @@ impl PoseRouter {
     /// the router never places a track on, nor ends a via on, such a layer. It
     /// still acts as an obstacle and through-vias may SPAN it.
     #[inline]
-    fn layer_forbidden(&self, layer: usize) -> bool {
+    pub(crate) fn layer_forbidden(&self, layer: usize) -> bool {
         self.layer_costs.get(layer).map_or(false, |&c| c < 0)
     }
 
@@ -277,6 +294,59 @@ impl PoseRouter {
             Some(c) if c >= 0 => c,
             _ => 1000,
         }
+    }
+
+    /// A step (dx, dy) on `layer`
+    #[inline]
+    pub(crate) fn step_price(&self, dx: i32, dy: i32, layer: usize) -> i32 {
+        ((if dx != 0 && dy != 0 { DIAG_COST } else { ORTHO_COST }) as i64 * self.layer_cost_or_default(layer) as i64 / 1000) as i32 + self.direction_penalty(dx, dy, layer)
+    }
+
+    /// What a pose may do next (KINDS)
+    #[inline]
+    fn kind(&self, remaining: i32, taken: u16) -> u64 {
+        if remaining > 0 { 0 } else { 1 + (taken as i32 >= self.straight_after_via) as u64 }
+    }
+
+    /// A via from one layer to another, without what its place costs
+    #[inline]
+    pub(crate) fn via_price(&self, from: usize, to: usize) -> i32 {
+        (self.via_cost + self.layer_cost_or_default(to) - self.layer_cost_or_default(from)).max(0)
+    }
+
+    #[inline]
+    pub(crate) fn via_proximity(&self) -> i32 {
+        self.via_proximity_cost
+    }
+
+    #[inline]
+    pub(crate) fn attraction(&self, obstacles: &GridObstacleMap, x: i32, y: i32, layer: usize) -> i32 {
+        obstacles.get_cross_layer_attraction(x, y, layer, self.vertical_attraction_radius, self.vertical_attraction_bonus)
+    }
+
+    /// (the least price of a step, in thousandths of one; the least of a via)
+    #[inline]
+    pub(crate) fn least_prices(&self) -> (i32, i32) {
+        let own = || self.layer_costs.iter().copied().filter(|&c| c >= 0);
+        let (least, most) = (own().min().unwrap_or(1000), own().max().unwrap_or(1000));
+        (if self.vertical_attraction_bonus > 0 { least / 10 } else { least }, (self.via_cost + least - most).max(0))
+    }
+
+    /// Whether the pair's two vias, and its ground vias where it has any, fit round a place at one heading at the least
+    pub(crate) fn via_fits_somehow(&self, obstacles: &GridObstacleMap, x: i32, y: i32, spacing: Option<i32>) -> bool {
+        if obstacles.is_via_blocked(x, y) {
+            return false;
+        }
+        let Some(spacing) = spacing else { return true };
+        DIRECTIONS.iter().any(|&(dx, dy)| {
+            let (px, py) = (-dy, dx);
+            !obstacles.is_via_blocked(x + px * spacing, y + py * spacing)
+                && !obstacles.is_via_blocked(x - px * spacing, y - py * spacing)
+                && (self.gnd_via_perp_offset <= 0 || {
+                    let (_sites, ahead, behind) = self.gnd_via_sites(obstacles, x, y, dx, dy, px, py);
+                    ahead || behind
+                })
+        })
     }
 
     /// Dubins heuristic: estimate shortest path considering orientation
@@ -323,6 +393,7 @@ impl PoseRouter {
         tgt_x: i32, tgt_y: i32, tgt_layer: u8, tgt_theta_idx: u8,
         max_iterations: u32,
         diff_pair_via_spacing: Option<i32>,
+        mut guide: Option<PyRefMut<'_, PoseGuide>>,
         sink: &mut S,
     ) -> (Option<Vec<(i32, i32, u8, u8)>>, u32, Vec<i8>) {
         let dubins = DubinsCalculator::new(self.min_radius_grid);
@@ -335,11 +406,26 @@ impl PoseRouter {
         let mut nodes = PoseNodes::new();
         let mut counter: u32 = 0;
 
+        // (what is left from a pose: the curve to the target through empty ground, and what the ground asks where a guide knows it; None: no way from there)
+        let mut left = |state: &PoseState| -> Option<i32> {
+            match guide.as_deref_mut() {
+                None => Some(self.dubins_heuristic(&dubins, state, &goal)),
+                Some(g) => {
+                    let ground = g.ask(self, obstacles, state.gx, state.gy, state.layer)?;
+                    let curve = dubins.path_length(state.gx as f64, state.gy as f64, state.theta_radians(), goal.gx as f64, goal.gy as f64, goal.theta_radians());
+                    Some((ground.max(curve) as f32 * g.weight) as i32)
+                }
+            }
+        };
+
         // Initialize with start pose
         let start_key = start.as_key();
-        let h = self.dubins_heuristic(&dubins, &start, &goal);
-        let found = nodes.find(start_key);
-        let node = nodes.relax_move(start_key, found, 0, NO_NODE, 0, 0, 0, 0, 0);
+        let Some(h) = left(&start) else {
+            return (None, 0, Vec::new());
+        };
+        let key = of_kind(start_key, 1);
+        let node = nodes.add(key, nodes.find(key).unwrap_err());
+        nodes.at_mut(node).g = 0;
         open_set.push(h, counter, 0, node);
         counter += 1;
         sink.on_push();
@@ -393,33 +479,23 @@ impl PoseRouter {
                     sink.on_blocked(nx, ny, current.layer);
                 } else {
                     let neighbor = PoseState::new(nx, ny, current.theta_idx, current.layer);
-                    let neighbor_key = neighbor.as_key();
-
-                    let found = nodes.find(neighbor_key);
-                    let (known_g, closed) = nodes.known(&found);
-                    if !closed {
-                        let move_cost = ((if dx != 0 && dy != 0 { DIAG_COST } else { ORTHO_COST }) as i64 * self.layer_cost_or_default(current.layer as usize) as i64 / 1000) as i32  // layer-cost scaled (issue #193; default 1.0x)
-                            + self.direction_penalty(dx, dy, current.layer as usize);
-                        let proximity_cost = obstacles.get_stub_proximity_cost(nx, ny)
-                            + obstacles.get_layer_proximity_cost(nx, ny, current.layer as usize);
-                        let attraction_bonus = obstacles.get_cross_layer_attraction(
-                            nx, ny, current.layer as usize,
-                            self.vertical_attraction_radius, self.vertical_attraction_bonus);
-                        // Floor: attraction must not make a move free/negative
-                        // (soft-knobs review; same invariant as router.rs).
-                        let new_g = g + (move_cost + proximity_cost - attraction_bonus)
-                            .max(move_cost / 10);
-
-                        if new_g < known_g {
-                            // Update constraint tracking for straight move;
-                            // reset counters at their respective intervals
-                            // (no turn delta for a straight move)
-                            let new_steps = current_steps + 1;
-                            let new_turn_1 = if new_steps % 100 == 0 { 0 } else { current_turn_1 };
-                            let new_turn_2 = if new_steps % 100 == 50 { 0 } else { current_turn_2 };
-                            let node = nodes.relax_move(neighbor_key, found, new_g, current_i, new_steps,
-                                (current_straight_remaining - 1).max(0), on.taken.saturating_add(1), new_turn_1, new_turn_2);
-                            let h = self.dubins_heuristic(&dubins, &neighbor, &goal);
+                    let move_cost = self.step_price(dx, dy, current.layer as usize);  // layer-cost scaled (issue #193; default 1.0x)
+                    let proximity_cost = obstacles.get_stub_proximity_cost(nx, ny)
+                        + obstacles.get_layer_proximity_cost(nx, ny, current.layer as usize);
+                    // Floor: attraction must not make a move free/negative
+                    // (soft-knobs review; same invariant as router.rs).
+                    let new_g = g + (move_cost + proximity_cost - self.attraction(obstacles, nx, ny, current.layer as usize))
+                        .max(move_cost / 10);
+                    let (remaining, taken) = ((current_straight_remaining - 1).max(0), on.taken.saturating_add(1));
+                    if let Some((key, found)) = nodes.cheaper(neighbor.as_key(), self.kind(remaining, taken), new_g) {
+                        // Update constraint tracking for straight move;
+                        // reset counters at their respective intervals
+                        // (no turn delta for a straight move)
+                        let new_steps = current_steps + 1;
+                        let new_turn_1 = if new_steps % 100 == 0 { 0 } else { current_turn_1 };
+                        let new_turn_2 = if new_steps % 100 == 50 { 0 } else { current_turn_2 };
+                        if let Some(h) = left(&neighbor) {
+                            let node = nodes.relax_move(key, found, new_g, current_i, new_steps, remaining, taken, new_turn_1, new_turn_2);
                             open_set.push(new_g + h, counter, new_g, node);
                             counter += 1;
                             sink.on_push();
@@ -457,29 +533,19 @@ impl PoseRouter {
                     }
 
                     let neighbor = PoseState::new(nx, ny, new_theta, current.layer);
-                    let neighbor_key = neighbor.as_key();
-
-                    let found = nodes.find(neighbor_key);
-                    let (known_g, closed) = nodes.known(&found);
-                    if !closed {
-                        // Cost = movement + turn arc cost
-                        let move_cost = ((if dx != 0 && dy != 0 { DIAG_COST } else { ORTHO_COST }) as i64 * self.layer_cost_or_default(current.layer as usize) as i64 / 1000) as i32  // layer-cost scaled (issue #193; default 1.0x)
-                            + self.direction_penalty(dx, dy, current.layer as usize);
-                        let proximity_cost = obstacles.get_stub_proximity_cost(nx, ny)
-                            + obstacles.get_layer_proximity_cost(nx, ny, current.layer as usize);
-                        let attraction_bonus = obstacles.get_cross_layer_attraction(
-                            nx, ny, current.layer as usize,
-                            self.vertical_attraction_radius, self.vertical_attraction_bonus);
-                        let new_g = g + (move_cost + self.turn_cost + proximity_cost
-                            - attraction_bonus).max(move_cost / 10);
-
-                        if new_g < known_g {
-                            // After a turn, require min_radius_grid straight steps
-                            // before the next turn; reset taken to 1 (first step in
-                            // the new direction).
-                            let node = nodes.relax_move(neighbor_key, found, new_g, current_i, new_steps,
-                                self.min_radius_grid.ceil() as i32, 1, new_turn_1, new_turn_2);
-                            let h = self.dubins_heuristic(&dubins, &neighbor, &goal);
+                    // Cost = movement + turn arc cost
+                    let move_cost = self.step_price(dx, dy, current.layer as usize);  // layer-cost scaled (issue #193; default 1.0x)
+                    let proximity_cost = obstacles.get_stub_proximity_cost(nx, ny)
+                        + obstacles.get_layer_proximity_cost(nx, ny, current.layer as usize);
+                    let new_g = g + (move_cost + self.turn_cost + proximity_cost
+                        - self.attraction(obstacles, nx, ny, current.layer as usize)).max(move_cost / 10);
+                    // After a turn, require min_radius_grid straight steps
+                    // before the next turn; reset taken to 1 (first step in
+                    // the new direction).
+                    let (remaining, taken) = (self.min_radius_grid.ceil() as i32, 1);
+                    if let Some((key, found)) = nodes.cheaper(neighbor.as_key(), self.kind(remaining, taken), new_g) {
+                        if let Some(h) = left(&neighbor) {
+                            let node = nodes.relax_move(key, found, new_g, current_i, new_steps, remaining, taken, new_turn_1, new_turn_2);
                             open_set.push(new_g + h, counter, new_g, node);
                             counter += 1;
                             sink.on_push();
@@ -574,25 +640,17 @@ impl PoseRouter {
                     }
 
                     let neighbor = PoseState::new(current.gx, current.gy, current.theta_idx, layer);
-                    let neighbor_key = neighbor.as_key();
-
-                    let found = nodes.find(neighbor_key);
-                    let (known_g, closed) = nodes.known(&found);
-                    if !closed {
-                        let proximity_penalty = (stub_prox_at_via
-                            + obstacles.get_layer_proximity_cost(current.gx, current.gy, layer as usize))
-                            * self.via_proximity_cost;
-                        // Layer transition: penalize a via INTO a costlier layer, discount into a cheaper one (issue #193)
-                        let layer_transition = self.layer_cost_or_default(layer as usize)
-                            - self.layer_cost_or_default(current.layer as usize);
-                        let new_g = g + (self.via_cost + layer_transition).max(0) + proximity_penalty;
-
-                        if new_g < known_g {
-                            // Via doesn't count as a step, but sets the straight
-                            // requirement. straight_taken/turn counters are
-                            // intentionally left untouched.
-                            let node = nodes.relax_via(neighbor_key, found, new_g, current_i, current_steps, self.straight_after_via);
-                            let h = self.dubins_heuristic(&dubins, &neighbor, &goal);
+                    let proximity_penalty = (stub_prox_at_via
+                        + obstacles.get_layer_proximity_cost(current.gx, current.gy, layer as usize))
+                        * self.via_proximity_cost;
+                    // Layer transition: penalize a via INTO a costlier layer, discount into a cheaper one (issue #193)
+                    let new_g = g + self.via_price(current.layer as usize, layer as usize) + proximity_penalty;
+                    if let Some((key, found)) = nodes.cheaper(neighbor.as_key(), self.kind(self.straight_after_via, 0), new_g) {
+                        // Via doesn't count as a step, but sets the straight
+                        // requirement. straight_taken/turn counters are
+                        // intentionally left untouched.
+                        if let Some(h) = left(&neighbor) {
+                            let node = nodes.relax_via(key, found, new_g, current_i, current_steps, self.straight_after_via);
                             open_set.push(new_g + h, counter, new_g, node);
                             counter += 1;
                             sink.on_push();

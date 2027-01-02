@@ -27,12 +27,10 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import itertools
 import math
 from typing import List, Optional, Sequence, Tuple
 
 from kicad_parser import Segment, Via
-from routing_config import REFERENCE_GRID_STEP
 
 Pt = Tuple[float, float]
 
@@ -289,8 +287,8 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     from routing_utils import build_layer_map
     from routing_config import GridCoord
     from obstacle_map import add_segments_list_as_obstacles, add_vias_list_as_obstacles, check_line_clearance
-    from diff_pair_routing import (_leg_width, _pair_via_offset, _min_via_center_distance, _own_hole_floor, layer_pair_spacing,
-                                   centreline_extra_clearance, _pn_tracks_cross_full, _neck_pair_partner_grazes)
+    from diff_pair_routing import (PoseGuide, _leg_width, _pair_via_offset, _min_via_center_distance, _own_hole_floor, layer_pair_spacing,
+                                   centreline_extra_clearance, pose_router_of, _pn_tracks_cross_full, _neck_pair_partner_grazes)
     from via_span import via_layer_pair as _via_layer_pair, via_kind as _via_kind
 
     centerline = natural.get('centerline') or []
@@ -342,14 +340,18 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     track_layers = config.routable_layers()
 
     tried = 0
+    pr, ends = pose_router_of(config, half), [(*coord.to_grid(*q[:2]), int(q[2])) for q in (centerline[0], centerline[-1])]
+    ground = [PoseGuide(*a, *b, None, 1.0) for a, b in (ends, ends[::-1])]
 
     def options(site):
-        """A site's geometry options that clear the pre-routing checks, in
-        order: each other layer the run may lay track on for the crossover's
-        far side (a dive's own layer only), each leg diving first."""
-        nonlocal tried
+        """[(cost, site, option)] of a site's geometries: each other layer the
+        run may lay track on for the crossover's far side (a dive's own layer
+        only), each leg diving first. `cost`: what the ground leaves from the
+        entry to the one end of the pair and from the exit to the other
+        (PoseGuide); where it says none, for it rounds, such a site comes last."""
         kind, V, u, L1i, L2i_fixed, at = site
         L2s = [L2i_fixed] if L2i_fixed is not None else [i for i, l in enumerate(names) if i != L1i and l in track_layers]
+        out = []
         for L2i in L2s:
             for first in ('P', 'N'):
                 L1, L2 = names[L1i], names[L2i]
@@ -358,50 +360,27 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                 track = tuple(max(_leg_width(config, n, l) for n in (p_id, n_id)) for l in (L1, L2))
                 geo = crossover_geometry(V, u, s_in, (halves[L1i], halves[L2i]), via_half, config.via_size,
                                          config.via_drill, max(track), max(clr, hole), h2h, config.grid_step, first=first)
-                segs, vias = crossover_copper(geo, L1, L2, p_id, n_id, track,
-                                              config.via_size, config.via_drill, via_layers,
-                                              via_type=_via_kind(config))
-                tried += 1
-                if not _intra_clear(segs, vias, p_id, n_id, config.via_size, clr, via_pitch, hole):
-                    continue
-                # the crossover's own copper against the board: the single-track
-                # map first (cheap; it holds the static obstacles, rule areas
-                # and edge), then every other net's copper exactly
-                if not all(check_line_clearance(single, s.start_x, s.start_y, s.end_x, s.end_y,
-                                                layer_map[s.layer], config) for s in segs):
-                    continue
-                if any(single.is_via_blocked(*coord.to_grid(v.x, v.y)) for v in vias):
-                    continue
-                if _board_clear(segs, vias, pcb_data, config):
-                    continue
-                yield L2i, first, geo, segs, vias
+                left = [ground[e].left(pr, obstacles, *coord.to_grid(*((a + b) / 2 for a, b in zip(geo[q]['P'], geo[q]['N']))), L)
+                        for e, (q, L) in enumerate((('entry', L1i), ('exit', L2i)))]
+                out.append((math.inf if None in left else sum(left), site, (L2i, first, geo, track)))
+        return out
 
-    def in_turn(approach):
-        """(site, its options through one other layer) of every site along the
-        path through one layer, then of every site through the next. `approach`:
-        the straight line of its run that a run site keeps before its entry and
-        after its exit."""
-        sites = [(site, itertools.groupby(options(site), key=lambda opt: opt[0]))
-                 for site in _sites(centerline, span_in, span_out, margin, margin, config.grid_step, approach=approach)]
-        while sites:
-            turn = [(site, layers, list(next(layers, (None, ()))[1])) for site, layers in sites]
-            sites = [(site, layers) for site, layers, opts in turn if opts]
-            yield from ((site, opts) for site, _layers, opts in turn if opts)
-
-    via_mm = config.via_cost * REFERENCE_GRID_STEP
-    layer_price = [cost / 1000 for cost in config.get_layer_costs()]
-    path_price = 2 * sum(math.hypot(b[0] - a[0], b[1] - a[1]) * layer_price[int(a[2])] for a, b in zip(centerline, centerline[1:]))
-
-    def price(res):
-        """What the router's own prices make of a result: the mm of the pair's
-        two lines, each at its layer's, and their vias. (Of a pair that others
-        are timed to, a strobe or a clock, that is what its group is drawn out
-        by as well: such a pair is asked for once more with its vias as much
-        cheaper, route_diff_pair_with_obstacles.)"""
-        own = (p_id, n_id)
-        return (sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) * layer_price[layer_map[s.layer]]
-                    for s in res['new_segments'] if s.net_id in own)
-                + sum(v.net_id in own for v in res['new_vias']) * via_mm)
+    def copper_of(site, opt):
+        """(tracks, vias) of an option that clears the checks before any routing, else None"""
+        nonlocal tried
+        L2i, first, geo, track = opt
+        segs, vias = crossover_copper(geo, names[site[3]], names[L2i], p_id, n_id, track, config.via_size, config.via_drill, via_layers, via_type=_via_kind(config))
+        tried += 1
+        if not _intra_clear(segs, vias, p_id, n_id, config.via_size, clr, via_pitch, hole):
+            return None
+        # the crossover's own copper against the board: the single-track
+        # map first (cheap; it holds the static obstacles, rule areas
+        # and edge), then every other net's copper exactly
+        if not all(check_line_clearance(single, s.start_x, s.start_y, s.end_x, s.end_y, layer_map[s.layer], config) for s in segs):
+            return None
+        if any(single.is_via_blocked(*coord.to_grid(v.x, v.y)) for v in vias) or _board_clear(segs, vias, pcb_data, config):
+            return None
+        return segs, vias
 
     steps = []
 
@@ -410,10 +389,15 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
         steps.append((res or {}).get('iterations') or 0)
         return res
 
-    def attempt(site, opt, n):
+    def attempt(site, opt):
         kind, V, u, L1i, _L2i_fixed, at = site
-        L2i, first, geo, segs, vias = opt
+        L2i, first, geo, _track = opt
         L1, L2 = names[L1i], names[L2i]
+        copper = copper_of(site, opt)
+        if copper is None:
+            return None
+        segs, vias = copper
+        done.add((round(V[0], 6), round(V[1], 6), L1i, L2i, first))
         if verbose:
             print(f"  Crossover: trying a {kind} site at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2}, "
                   f"{first} dives first ({at:.1f} mm along the path)")
@@ -450,53 +434,39 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
             return None
         if verbose:
             print(f"  Crossover: routed at ({V[0]:.2f},{V[1]:.2f}) {L1}->{L2} "
-                  f"after {n} attempt(s)")
+                  f"after {len(done)} attempt(s)")
         res['crossover'] = {'at': (round(V[0], 4), round(V[1], 4)), 'layers': (L1, L2),
                             'first': first, 'kind': kind}
         return res
 
     done = set()
 
-    def crossings(approach):
-        """[(price, result)] of the crossings that route, one of a site and
-        layer. THE PAIR CROSSES WHERE THAT COSTS LEAST, not at the first site
-        that routes: that is one next to an end, where a pair may have to turn
-        round once to arrive at its pads in the other order. One laid that loop
-        round the pin between its own two pads, 7 mm a line longer than its
-        crossing at the far end.
-
-        The rest are left once one costs no more than the path itself with as
-        many vias and a crossing's length, for none can be much cheaper; and
-        once they have taken the steps of one search of the pair, for some
-        spans take long to fail."""
-        found, before = [], sum(steps)
-        for site, opts in in_turn(approach):
-            for opt in opts:
-                key = (round(site[1][0], 6), round(site[1][1], 6), site[3], opt[0], opt[1])
-                if key in done:
-                    continue
-                if sum(steps) - before > SEARCH_STEPS * config.max_iterations:
-                    return found
-                done.add(key)
-                res = attempt(site, opt, len(done))
+    def crossing(approach):
+        """The first that routes of all crossings along the path, THE ONE THAT
+        COSTS LEAST first, and not the one nearest an end: there a pair may
+        have to turn round once to arrive at its pads in the other order. One
+        laid that loop round the pin between its own two pads, 7 mm a line
+        longer than its crossing at the far end. The rest are left once they
+        have taken the steps of one search of the pair, for some spans take
+        long to fail. `approach`: the straight line of its run that a run
+        site keeps before its entry and after its exit."""
+        before = sum(steps)
+        sites = _sites(centerline, span_in, span_out, margin, margin, config.grid_step, approach=approach)
+        for _cost, site, opt in sorted((o for site in sites for o in options(site)), key=lambda o: o[0]):
+            if sum(steps) - before > SEARCH_STEPS * config.max_iterations:
+                return None
+            if (round(site[1][0], 6), round(site[1][1], 6), site[3], opt[0], opt[1]) not in done:
+                res = attempt(site, opt)
                 if res is not None:
-                    found.append((round(price(res), 1), res))
-                    vias = sum(v.net_id in (p_id, n_id) for v in res['new_vias'])
-                    if found[-1][0] <= path_price + vias * via_mm + span_in + span_out:
-                        return found
-                    break
-        return found
+                    return res
+        return None
 
     # The second search runs only under `second_search` (a pair the hybrid escape
     # left uncoupled), after the first, with steps of its own.
     for approach in (0.0, router_setback + config.grid_step) if second else (0.0,):
-        found = crossings(approach)
-        if found:
-            cost, best = min(found, key=lambda f: f[0])
-            if verbose and len(found) > 1:
-                print("  Crossover: of {} that route the cheapest taken, at ({:.2f},{:.2f}) {}->{}: {} mm with its vias, the first {}".format(
-                    len(found), *best['crossover']['at'], *best['crossover']['layers'], cost, found[0][0]))
-            return best
+        res = crossing(approach)
+        if res is not None:
+            return res
     if verbose:
         print(f"  Crossover: no site routed ({tried} geometry option(s), {len(done)} routed attempt(s))")
     return None
