@@ -41,6 +41,8 @@ mod raster;
 mod tie_sites;
 mod standing;
 mod lane_ways;
+mod ends_tables;
+mod pair_walk;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -216,5 +218,7 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tie_sites::register(m)?;
     m.add_class::<standing::Standing>()?;
     lane_ways::add(m)?;
+    ends_tables::add(m)?;
+    pair_walk::add(m)?;
     Ok(())
 }

@@ -1114,6 +1114,25 @@ impl Marks {
         Ok(())
     }
 
+    /// every point from a to b, b itself not
+    pub fn stretch(&mut self, a: i64, b: i64) -> PyResult<()> {
+        if a < 0 || b as u64 > self.n as u64 || a >= b {
+            return Err(PyValueError::new_err("a stretch past the last point"));
+        }
+        let (i, j) = (a as usize / 64, (b - 1) as usize / 64);
+        for w in i..=j {
+            let (lo, hi) = (if w == i { a % 64 } else { 0 }, if w == j { (b - 1) % 64 } else { 63 });
+            self.on[w] |= u64::MAX << lo & u64::MAX >> (63 - hi);
+        }
+        self.low = self.low.min(i);
+        self.high = self.high.max(j);
+        Ok(())
+    }
+
+    pub fn has(&self, c: i64) -> bool {
+        c >= 0 && (c as usize) < self.n && self.on[c as usize / 64] >> (c % 64) & 1 != 0
+    }
+
     /// those marked, in their order, none of them marked any more
     pub fn take(&mut self) -> Vec<i64> {
         if self.low == usize::MAX {

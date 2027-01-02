@@ -16,6 +16,7 @@ import time
 
 import numpy as np
 
+import compiled
 import ends_kernels
 import one_matched as OM
 from ends_kernels import SomeRows
@@ -30,25 +31,6 @@ from one_parties import NONE, OUT, SHUT, Hang, On, Out, Pad, Parties, Tie, seg_n
 WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 DIAG = ((1, 1), (1, -1), (-1, 1), (-1, -1))
 CASTS, CAST = 1 << 25, 800            # (the bytes the shadows of the ways past one edge are kept in, and what one takes beside its points: held.Held)
-
-
-def round_points(X, Y, at, r):
-    """[c] the points of the lattice of lines `X` by `Y` (c = i * len(Y) + j) nearer than `r` to one of `at` [m, 2], some twice: each of these against the few lines
-    within reach of it, all at once -- a way between two parts is hundreds of them, and one at a time against every line they were half the search"""
-    got, few = [], []
-    for V, v in ((X, at[:, 0]), (Y, at[:, 1])):
-        o = np.argsort(V, kind='stable')
-        a, b = np.searchsorted(V[o], v - r, 'left'), np.searchsorted(V[o], v + r, 'right')
-        w = int((b - a).max(initial=0))
-        if not w:
-            return np.zeros(0, np.int64)
-        k = a[:, None] + np.arange(w)
-        on = k < b[:, None]
-        k = o[np.minimum(k, len(V) - 1)]
-        got.append(k)
-        few.append(np.where(on, V[k] - v[:, None], np.inf))
-    near = np.hypot(few[0][:, :, None], few[1][:, None, :]) < r - 1e-9
-    return (got[0][:, :, None] * len(Y) + got[1][:, None, :])[near].astype(np.int64)
 
 
 class Side:
@@ -95,7 +77,7 @@ class Side:
         self.Cw, self.Pw = np.zeros(self.n, np.int32), np.zeros(self.n)
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
         self._in, self._entered, self._taken = np.zeros(self.na * self.n, bool), {}, {}
-        self._via_shuts = {}        # {a via's place: what it shuts, to a track and to a via (shadow)}
+        self._foot = None           # (footing)
         self._xy = None             # (points)
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
@@ -124,7 +106,7 @@ class Side:
         self.rim = {int(c): self.edge[near[i]].astype(np.int64) for i, c in enumerate(self.edge) if near[i].any()}
         # A VIA STANDS `via_bar` mm OFF ONE THAT LEAVES THERE: the lane goes on from that point at its own width, more perhaps than the track
         # inside, by which the lattice says what clears what
-        self.rim_v, self.v_rim, self._via_shuts = {}, collections.defaultdict(list), {}
+        self.rim_v, self.v_rim, self._foot = {}, collections.defaultdict(list), None
         at = self.points()
         for c in self.edge.tolist() if via_bar else ():
             near = np.flatnonzero(np.hypot(*(at - at[c]).T) < via_bar - 1e-6)
@@ -224,47 +206,22 @@ class Side:
             had = self._taken[id(st), row] = st, hole, (sv, h, st[st < m], st[st < self.n], [e[e < m] for e in en], ev)
         return had[2]
 
+    def footing(self):
+        """what may not stand beside what here, as the compiled shadows read it (ends_tables.rs's Footing): made once"""
+        if self._foot is None:
+            lists = lambda tabs: [[list(map(tuple, o.tolist())) for o in k] for k in tabs]          # noqa: E731
+            near = lambda at: {int(c): np.asarray(v, np.int64).tolist() for c, v in at.items()}     # noqa: E731
+            self._foot = compiled.Footing(self.ni, self.nj, np.asarray(self.cls, np.int64), lists(self.tt), lists(self.tv), lists([self.vv])[0],
+                                          {r: np.asarray(v, np.int64).tolist() for r, v in self.push.items()}, near(self.rim), near(self.rim_v), near(self.v_rim))
+        return self._foot
+
     def shadow(self, tracks, via):
         """(the points [row * n + c] shut to a foreign track, the points [c] shut to a foreign via) by `tracks` [(row, c)] and `via`"""
-        st, sv = self.shut_by(tracks, via)
-        return distinct(st, self.na * self.n), distinct(sv, self.n)
+        return self.footing().shadow(tracks, via)
 
     def in_shadow(self, tracks, via, its, v):
         """whether a point of the track `its` [(row, c)], or a via at `v`, stands in the shadow of `tracks` and `via`"""
-        st, sv = self.shut_by(tracks, via)
-        for p in st:
-            self._in[p] = True
-        hit = bool(self._in[[r * self.n + c for r, c in its]].any()) if its else False
-        for p in st:
-            self._in[p] = False
-        return hit or v is not None and any((p == v).any() for p in sv)
-
-    def shut_by(self, tracks, via):
-        """`shadow`'s two, each a list of points, some more than once"""
-        st, sv = [], []
-        by = collections.defaultdict(list)
-        for r, c in tracks:
-            by[r].append(c)
-        for r, cs in by.items():
-            st.append(r * self.n + self._off(cs, self.tt[r]))
-            if self.rim:
-                st.extend(r * self.n + self.rim[c] for c in cs if c in self.rim)
-            sv.extend(self.rim_v[c] for c in cs if c in self.rim_v)
-            sv.append(self._off(cs, self.tv[r]))
-            if r in self.push:
-                bits = self.push[r]
-                sv.append(np.array([q - WAYS[b][0] * self.nj - WAYS[b][1] for q in cs for b in range(4) if bits[q] >> b & 1], np.int64))
-        if via is not None:
-            if via not in self._via_shuts:
-                st_ = [r * self.n + self._off([via], self.tv[r]) for r in range(self.na)]
-                st_.extend(r * self.n + np.array(self.v_rim[via], np.int64) for r in range(self.na) if via in self.v_rim)
-                for r, bits in self.push.items():
-                    qs = [(b, via + WAYS[b][0] * self.nj + WAYS[b][1]) for b in range(4)]
-                    st_.append(r * self.n + np.array([q for b, q in qs if 0 <= q < self.n and bits[q] >> b & 1], np.int64))
-                self._via_shuts[via] = distinct(st_, self.na * self.n), self._off([via], self.vv)
-            for its, more in zip((st, sv), self._via_shuts[via]):
-                its.append(more)
-        return st, sv
+        return self.footing().in_shadow(tracks, via, its, v)
 
     def lie_over(self, S2, bars, X2, Y2):
         """side S2's points lie among this one's: `bars` mm (another's track off a track; another's via off a track of the pads' row of
@@ -278,22 +235,15 @@ class Side:
         other's -- the same answer cast from there to here (`free`: it is of no part's lattice, a lane's between two parts, and takes the wider).
         NO STEP OVER IT: where the points of either stand farther apart than twice the bar, a track that passes between two of them is far enough from
         both, and the step from the one to the other lies across it: two tracks are held apart by half the longer step then, from either side alike"""
-        st, sv, n = [], [], S2.n
         pts, by = np.array(xy, float).reshape(-1, 2), collections.defaultdict(list)
         if isinstance(names, str):
             by[names] = slice(None)
         else:
             for k, L in enumerate(names):
                 by[L].append(k)
-        for L, ks in by.items():
-            for bar, off, out, base in ((bars[0], min(half, S2.pitch), st, S2.row[L] * n), (bars[1] if self.row[L] == 0 and not free else bars[2], half, sv, 0)):
-                out.append(base + round_points(X2, Y2, pts[ks], math.hypot(max(bar, half / 2, S2.pitch / 2) if out is st else bar, off / 2)))
-        if via is not None:
-            at = np.array([via], float)
-            for r in range(S2.na):
-                st.append(r * n + round_points(X2, Y2, at, math.hypot(bars[1] if r == 0 else bars[2], S2.pitch / 2)))
-            sv.append(round_points(X2, Y2, at, bars[3]))
-        return distinct(st, S2.na * n), distinct(sv, n)
+        track = math.hypot(max(bars[0], half / 2, S2.pitch / 2), min(half, S2.pitch) / 2)
+        runs = [(S2.row[L], track, math.hypot(bars[1] if self.row[L] == 0 and not free else bars[2], half / 2), pts[ks]) for L, ks in by.items()]
+        return compiled.cast(X2, Y2, S2.na, runs, None if via is None else (*map(float, via), [math.hypot(bars[1] if r == 0 else bars[2], S2.pitch / 2) for r in range(S2.na)], bars[3]))
 
     def shadows(self, tr, v, net):
         """[(side, (tracks, via, net, shadow))] of copper on this side: here, and on every side that lies over this one"""
