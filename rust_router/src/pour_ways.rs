@@ -25,7 +25,9 @@ const SPARE: f64 = 0.002;
 /// of a circle's radius what a polygon of 16 corners in it holds at the least
 const INNER: f64 = 0.98;
 /// how many cells are flooded at the most, before the question is left to the one who asks
-const CELLS: usize = 400_000;
+const CELLS: usize = 200_000;
+/// ...and of a part that may hold nothing of the net: a pocket is small, and the flood of any other soon meets some
+const POCKET: usize = 30_000;
 
 /// A rectangle with round corners: its middle, half its sides less the corners' radius, the cosine and sine of its turn, and that radius
 #[derive(Clone, Copy)]
@@ -453,7 +455,7 @@ impl PourGround {
         while let Some((t, c)) = stack.pop() {
             let (t, c) = (t as usize, c as usize);
             seen += 1;
-            if flood.tiles[t].as_ref().unwrap().touches[c] || seen > CELLS {
+            if flood.tiles[t].as_ref().unwrap().touches[c] || seen > POCKET {
                 return false;
             }
             for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {

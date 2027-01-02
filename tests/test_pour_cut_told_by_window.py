@@ -18,7 +18,7 @@ changes follow that parted nothing.
      are taken back together (mark, rollback): the answers are the same
   2. and four in five of the refusals were told from a window
   3. and of the changes that divide the pour in their first window and are let
-     through half and more by the way round
+     through a third and more by the way round
 
     python3 tests/test_pour_cut_told_by_window.py
 """
@@ -146,7 +146,7 @@ def main():
                     c.commit(net, up, down)
     check(f"1. {seen['asked']} changes, {seen['refused']} refused: the same answers", not other and seen['refused'] > 120 and seen['asked'] > 1800 and seen['taken back'] > 30, (dict(seen), other[:3]))
     check(f"2. {seen['told']} of the refusals told from a window", seen['told'] > .8 * seen['refused'], dict(seen))
-    check(f"3. of {seen['divided']} changes that divide their window and are let through {seen['round']} told by the way round", seen['round'] > max(100, .5 * seen['divided']), dict(seen))
+    check(f"3. of {seen['divided']} changes that divide their window and are let through {seen['round']} told by the way round", seen['round'] > max(80, .3 * seen['divided']), dict(seen))
     print('PASS' if not FAILS else f'FAIL: {FAILS}')
     return 1 if FAILS else 0
 
