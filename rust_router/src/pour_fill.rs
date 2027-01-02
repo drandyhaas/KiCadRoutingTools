@@ -317,39 +317,45 @@ impl Fill {
 
     /// Each piece as one ring, its holes cut open to its outline, as KiCad stores a fill.
     pub(crate) fn islands(&self) -> Vec<Ring> {
+        let cuts = self.cuts_by_side();
+        (0..self.rings.len()).filter(|&q| self.of[q] != NONE && area(&self.rings[q]) > 0.0).map(|q| self.opened(&cuts, q, 0).into_iter().map(|p| p.0).collect()).collect()
+    }
+
+    /// For each ring the holes that are cut open to it, as they are come to round it.
+    fn cuts_by_side(&self) -> Vec<Vec<&Cut>> {
         let mut cuts: Vec<Vec<&Cut>> = vec![vec![]; self.rings.len()];
         for c in &self.cuts { cuts[c.ring as usize].push(c); }
         for (q, v) in cuts.iter_mut().enumerate() {
             let far = |c: &Cut| { let a = self.rings[q][c.side as usize]; (c.at.0 - a.0).hypot(c.at.1 - a.1) };
             v.sort_by(|a, b| a.side.cmp(&b.side).then(far(a).partial_cmp(&far(b)).unwrap()));
         }
-        // round a ring from one of its corners, and where a hole is cut open to a side, over to it, round it and back
+        cuts
+    }
+
+    /// Round the ring `q` from its corner `from` on, and where a hole is cut open to a side, over to it, round it and back. With each
+    /// point the ring and the corner it is, none where it is the end of a cut.
+    fn opened(&self, cuts: &[Vec<&Cut>], q: usize, from: usize) -> Vec<(Pt, Option<(usize, usize)>)> {
         struct Walk { ring: usize, from: usize, gone: usize, cut: usize, last: usize, back: Option<Pt> }
-        let mut out = vec![];
-        for (q, r) in self.rings.iter().enumerate() {
-            if self.of[q] == NONE || area(r) <= 0.0 { continue; }
-            let mut e: Ring = vec![];
-            let mut way = vec![Walk { ring: q, from: 0, gone: 0, cut: 0, last: 0, back: None }];
-            while let Some(w) = way.last_mut() {
-                let (r, c) = (&self.rings[w.ring], &cuts[w.ring]);
-                if w.cut < w.last {
-                    let c = c[w.cut];
-                    w.cut += 1;
-                    e.push(c.at);
-                    way.push(Walk { ring: c.hole as usize, from: c.corner as usize, gone: 0, cut: 0, last: 0, back: Some(c.at) });
-                } else if w.gone < r.len() {
-                    let i = (w.from + w.gone) % r.len();
-                    w.gone += 1;
-                    e.push(r[i]);
-                    (w.cut, w.last) = (c.partition_point(|c| (c.side as usize) < i), c.partition_point(|c| c.side as usize <= i));
-                } else {
-                    if let Some(at) = w.back { e.push(r[w.from]); e.push(at); }
-                    way.pop();
-                }
+        let mut e = vec![];
+        let mut way = vec![Walk { ring: q, from, gone: 0, cut: 0, last: 0, back: None }];
+        while let Some(w) = way.last_mut() {
+            let (r, c) = (&self.rings[w.ring], &cuts[w.ring]);
+            if w.cut < w.last {
+                let c = c[w.cut];
+                w.cut += 1;
+                e.push((c.at, None));
+                way.push(Walk { ring: c.hole as usize, from: c.corner as usize, gone: 0, cut: 0, last: 0, back: Some(c.at) });
+            } else if w.gone < r.len() {
+                let i = (w.from + w.gone) % r.len();
+                w.gone += 1;
+                e.push((r[i], Some((w.ring, i))));
+                (w.cut, w.last) = (c.partition_point(|c| (c.side as usize) < i), c.partition_point(|c| c.side as usize <= i));
+            } else {
+                if let Some(at) = w.back { e.push((r[w.from], None)); e.push((at, None)); }
+                way.pop();
             }
-            out.push(e);
         }
-        out
+        e
     }
 
     /// The fill without what `bad` covers.
@@ -362,6 +368,16 @@ impl Fill {
     fn only(&self, keep: &[bool]) -> Fill {
         Fill { mended: self.mended, ..Fill::new(self.rings.iter().zip(&self.of).filter(|(_, &k)| k != NONE && keep[k as usize]).map(|(r, _)| r.clone()).collect()) }
     }
+}
+
+/// A pad's, a via's or a track's copper: its net, on which layers, whether it is a pad (`id` is its place among them), the box round it.
+struct Item { net: i32, layers: u64, form: Form, pad: bool, id: u32, bx: Box4 }
+
+/// The copper of the nets that have a pour, sorted by net, and what of it touches.
+struct Copper { its: Vec<Item>, touch: Links }
+
+impl Copper {
+    fn of(&self, net: i32) -> &[Item] { &self.its[self.its.partition_point(|i| i.net < net)..self.its.partition_point(|i| i.net <= net)] }
 }
 
 /// What hangs together.
@@ -439,7 +455,8 @@ impl Board {
     fn meets(&self, a: &Form, b: &Form) -> bool {
         let ((oa, ra), (ob, rb)) = (self.sides_of(a), self.sides_of(b));
         let ring = |o: &[(Pt, Pt)]| o.iter().map(|s| s.0).collect::<Vec<_>>();
-        oa.iter().any(|s| ob.iter().any(|t| onto(seg_far(s.0, s.1, t.0, t.1), ra + rb))) || (oa.len() > 1 && inside(&ring(&oa), ob[0].0)) || (ob.len() > 1 && inside(&ring(&ob), oa[0].0))
+        // (most sides of an outline lie far off: told by their boxes)
+        oa.iter().any(|s| { let b = box_of(s.0, s.1, ra + rb + 100.0); ob.iter().any(|t| meet(&box_of(t.0, t.1, 0.0), &b, 0.0) && onto(seg_far(s.0, s.1, t.0, t.1), ra + rb)) }) || (oa.len() > 1 && inside(&ring(&oa), ob[0].0)) || (ob.len() > 1 && inside(&ring(&ob), oa[0].0))
     }
 
     /// The fill of the pour `i` beside the fills `above` of the higher pours, its islands still in it. `drawn`: which of its
@@ -466,6 +483,14 @@ impl Board {
         }).collect();
         let ground = simple(std::iter::once(i).chain(friends.iter().copied()).flat_map(|j| turned(&self.zones[j].rings)).collect());
         if ground.is_empty() { return Ok(Fill::new(vec![])); }
+        // (of a ground far larger than the pour, a teardrop's on a plane, what lies round the pour)
+        let (b, near) = (bounds(z.rings[0].iter()), 10.0 * z.mw);
+        let b = [b[0] - near, b[1] - near, b[2] + near, b[3] + near];
+        let (all, size) = (bounds(ground.iter().flatten()), |b: &Box4| (b[2] - b[0]) * (b[3] - b[1]));
+        let ground = if friends.is_empty() || size(&all) < 4.0 * size(&b) { ground } else {
+            let window = vec![(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])];
+            overlay(&ground.iter().map(|q| whole(q)).collect::<Vec<_>>(), &[whole(&ccw(&window))], OverlayRule::Intersect, FillRule::NonZero).into_iter().flatten().collect()
+        };
         let b = bounds(ground.iter().flatten());
         let bx = [b[0] - 1e4, b[1] - 1e4, b[2] + 1e4, b[3] + 1e4];
         let big = ((bx[2] - bx[0]) * (bx[3] - bx[1])).sqrt();
@@ -727,10 +752,9 @@ impl Board {
 
     // ---- all pours ---------------------------------------------------------------------------------------------------
 
-    /// Which pieces of the fills hang on a pad, by their net's copper and by other pieces (of the net `net` alone, where one is given).
-    fn hang(&self, fills: &[Option<Fill>], net: Option<i32>) -> Vec<Vec<bool>> {
-        let poured: FxHashSet<i32> = self.zones.iter().map(|z| z.net).filter(|&n| n > 0 && net.map_or(true, |m| m == n)).collect();
-        struct Item { net: i32, layers: u64, form: Form, pad: bool, id: u32, bx: Box4 }
+    /// The copper of the nets that have a pour, net after net and from left to right, and what of it touches.
+    fn copper(&self) -> Copper {
+        let poured: FxHashSet<i32> = self.zones.iter().map(|z| z.net).filter(|&n| n > 0).collect();
         let mut its: Vec<Item> = vec![];
         let mut n = self.pads.len() as u32;
         let mut add = |net: i32, layers: u64, form: Form, pad: Option<u32>| {
@@ -741,7 +765,6 @@ impl Board {
         for (pi, ls, f) in &self.forms { let p = &self.pads[*pi as usize]; if poured.contains(&p.net) { add(p.net, *ls, f.clone(), Some(*pi)); } }
         for v in &self.vias { if poured.contains(&v.net) { add(v.net, v.layers, Form::Cap(v.at, v.at, v.r), None); } }
         for t in &self.tracks { if poured.contains(&t.net) { add(t.net, 1 << t.layer, Form::Cap(t.a, t.b, t.h), None); } }
-        let first: Vec<u32> = fills.iter().map(|f| { let k = n; n += f.as_ref().map_or(0, |f| f.n as u32); k }).collect();
         let mut l = Links((0..n).collect());
         its.sort_by(|a, b| a.net.cmp(&b.net).then(a.bx[0].partial_cmp(&b.bx[0]).unwrap()));
         for (i, a) in its.iter().enumerate() {
@@ -750,17 +773,26 @@ impl Board {
                 if a.layers & b.layers != 0 && b.bx[1] <= a.bx[3] && b.bx[3] >= a.bx[1] && a.id != b.id && self.meets(&a.form, &b.form) { l.join(a.id, b.id); }
             }
         }
+        Copper { its, touch: l }
+    }
+
+    /// Which pieces of the fills hang on a pad, by their net's copper and by other pieces (of the net `net` alone, where one is given).
+    fn hang(&self, copper: &Copper, fills: &[Option<Fill>], net: Option<i32>) -> Vec<Vec<bool>> {
+        let mut l = Links(copper.touch.0.clone());
+        let mut n = l.0.len() as u32;
+        let first: Vec<u32> = fills.iter().map(|f| { let k = n; n += f.as_ref().map_or(0, |f| f.n as u32); k }).collect();
+        l.0.extend(l.0.len() as u32..n);
         for (i, z) in self.zones.iter().enumerate() {
-            let Some(f) = fills[i].as_ref().filter(|f| f.n > 0 && poured.contains(&z.net)) else { continue };
+            let Some(f) = fills[i].as_ref().filter(|f| f.n > 0 && z.net > 0 && net.map_or(true, |m| m == z.net)) else { continue };
             let b = bounds(f.rings.iter().flatten());
             // the pieces and the copper they lie on
-            for it in &its {
-                if it.net != z.net || it.layers >> z.layer & 1 == 0 || !meet(&it.bx, &b, 0.0) { continue; }
+            for it in copper.of(z.net) {
+                if it.layers >> z.layer & 1 == 0 || !meet(&it.bx, &b, 0.0) { continue; }
                 // (a pad without its ring here holds nothing here)
                 if it.pad && self.pads[it.id as usize].ring >> z.layer & 1 == 0 { continue; }
                 let mid = match &it.form { Form::Cap(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), Form::Box(c, ..) => *c, Form::Poly(q) => self.rings[*q][0] };
                 if let Some(p) = f.at(mid) { l.join(first[i] + p, it.id); }
-                f.near(&it.bx, |a, c, p| if self.meets(&Form::Cap(a, c, 0.0), &it.form) { l.join(first[i] + p, it.id); });
+                f.near(&it.bx, |a, c, p| if l.find(first[i] + p) != l.find(it.id) && self.meets(&Form::Cap(a, c, 0.0), &it.form) { l.join(first[i] + p, it.id); });
             }
             // the pieces of two pours of one net that touch
             for (j, o) in self.zones.iter().enumerate().skip(i + 1) {
@@ -776,7 +808,7 @@ impl Board {
             }
         }
         let mut pad = vec![false; n as usize];
-        for it in &its { if it.pad && !self.pads[it.id as usize].via { let r = l.find(it.id); pad[r as usize] = true; } }
+        for it in &copper.its { if it.pad && !self.pads[it.id as usize].via { let r = l.find(it.id); pad[r as usize] = true; } }
         fills.iter().enumerate().map(|(i, f)| (0..f.as_ref().map_or(0, |f| f.n as u32)).map(|p| { let r = l.find(first[i] + p); pad[r as usize] }).collect()).collect()
     }
 
@@ -851,7 +883,8 @@ impl Board {
         let mut fills: Vec<Option<Fill>> = (0..n).map(|_| None).collect();
         let mut drawn: Vec<Option<Vec<bool>>> = vec![None; n];
         for &i in &rank { let f = self.fill(i, &fills, &mut drawn[i])?; fills[i] = Some(f); }
-        let on = self.hang(&fills, None);
+        let copper = self.copper();
+        let on = self.hang(&copper, &fills, None);
         let (mut lost, mut anew) = (vec![false; n], vec![false; n]);
         let mut whole: Vec<Option<(Fill, Vec<bool>)>> = (0..n).map(|_| None).collect();
         for i in 0..n { lost[i] = !self.zones[i].hold && self.settle(i, &on[i], &mut fills, &mut whole); }
@@ -861,7 +894,7 @@ impl Board {
             if !(0..n).any(|j| { let o = &self.zones[j]; lost[j] && o.layer == z.layer && o.net != z.net && o.rank > z.rank }) { continue; }
             let f = self.fill(i, &fills, &mut drawn[i])?;
             fills[i] = Some(f);
-            let on = self.hang(&fills, Some(z.net));
+            let on = self.hang(&copper, &fills, Some(z.net));
             whole[i] = None;
             if !z.hold { self.settle(i, &on[i], &mut fills, &mut whole); }
             lost[i] = true;
@@ -877,7 +910,7 @@ impl Board {
             if whole[i].is_some() && (0..n).any(|j| j != i && anew[j] && same(i, j)) && !(0..n).any(|j| anew[j] && under(i, j)) { fills[i] = whole[i].take().map(|w| w.0); again.insert(self.zones[i].net); }
         }
         for net in again {
-            let on = self.hang(&fills, Some(net));
+            let on = self.hang(&copper, &fills, Some(net));
             for i in 0..n { if lost[i] && !self.zones[i].hold && self.zones[i].net == net { self.settle(i, &on[i], &mut fills, &mut whole); } }
         }
         // whatever became of a fill since it was made, no copper of another net lies in it or nearer than it may
@@ -890,7 +923,7 @@ impl Board {
             }
         }
         if self.zones.iter().any(|z| z.hold) {
-            let on = self.hang(&fills, None);
+            let on = self.hang(&copper, &fills, None);
             for i in 0..n { if self.zones[i].hold { self.settle(i, &on[i], &mut fills, &mut whole); } }
         }
         let gone = whole.into_iter().map(|w| w.map_or(Fill::new(vec![]), |(f, left)| f.only(&left.iter().map(|b| !b).collect::<Vec<_>>()))).collect();
@@ -934,6 +967,49 @@ fn bored(f: Vec<Ring>, drills: &[Ring]) -> Vec<Ring> {
         }
     }
     out.into_iter().filter(|r| r.len() > 2 && area(r).abs() > SLIVER).collect()
+}
+
+/// The rings of a ground as KiCad has them in a row: its pieces from the bottom up, of those as low from left to right, and before each what
+/// lies in its holes, hole after hole in the same order. Each piece begins after its topmost corner (of several as high the leftmost, and of a
+/// flat top its right end), its holes cut open into it. With each point the ring and the corner it is, none where it is the end of a cut.
+pub(crate) fn in_a_row(rings: &[Ring]) -> Vec<Vec<(Pt, Option<(usize, usize)>)>> {
+    // (whole nm: each side has been shifted by a hair of its own, and what is as high or as far left as another has to be so to the letter)
+    let f = Fill::new(rings.iter().map(|r| r.iter().map(|p| (p.0.round(), p.1.round())).collect()).collect());
+    let n = f.rings.len();
+    let low: Vec<(f64, f64)> = f.rings.iter().map(|r| {
+        let y = r.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p.1));
+        (-y, r.iter().filter(|p| p.1 == y).fold(f64::INFINITY, |m, p| m.min(p.0)))
+    }).collect();
+    let mut by: Vec<usize> = (0..n).filter(|&q| f.of[q] != NONE).collect();
+    by.sort_by(|&a, &b| low[a].partial_cmp(&low[b]).unwrap());
+    // the hole that a piece lies in, n where in none: left of its leftmost corner comes that hole's edge, or another piece in it
+    let piece = |q: usize| area(&f.rings[q]) > 0.0;
+    let left = |q: usize| { let p = f.rings[q].iter().copied().min_by(|a, b| a.partial_cmp(b).unwrap()).unwrap(); f.rows.left(p, q as u32).map_or(n, |h| h.1 as usize) };
+    let mut inside: Vec<Vec<usize>> = vec![vec![]; n + 1];
+    for &q in by.iter().filter(|&&q| piece(q)) {
+        let mut h = left(q);
+        for _ in 0..n { if h == n || !piece(h) { break; } h = left(h); }
+        inside[h].push(q);
+    }
+    let mut holes: Vec<Vec<usize>> = vec![vec![]; f.n];
+    for &q in by.iter().filter(|&&q| !piece(q)) { holes[f.of[q] as usize].push(q); }
+    // (each after what lies in its holes: the last of those first onto the pile)
+    let cuts = f.cuts_by_side();
+    let (mut out, mut pile) = (vec![], inside[n].iter().rev().map(|&q| (q, false)).collect::<Vec<_>>());
+    while let Some((q, ready)) = pile.pop() {
+        if ready {
+            let r = &f.rings[q];
+            let m = r.len();
+            let high = r.iter().fold(f64::INFINITY, |m, p| m.min(p.1));
+            // (the right end of a flat top is where the outline goes down from it)
+            let top = (0..m).filter(|&i| r[i].1 == high && r[(i + 1) % m].1 != high).min_by(|&a, &b| r[a].0.partial_cmp(&r[b].0).unwrap()).unwrap_or(0);
+            out.push(f.opened(&cuts, q, (top + 1) % m));
+            continue;
+        }
+        pile.push((q, true));
+        for &h in holes[f.of[q] as usize].iter().rev() { pile.extend(inside[h].iter().rev().map(|&q| (q, false))); }
+    }
+    out
 }
 
 /// Half the sides of the rectangle that a rounded one is drawn round (2 nm at least: a side has a direction).

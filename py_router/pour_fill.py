@@ -7,11 +7,13 @@ out the pieces that hang on no pad. Whoever wants a board filled asks `kicad_exa
 holds something that is not read here (`unread`).
 
 What a pour keeps clear of, and by how much, how its pads are joined and which pieces stay was measured on KiCad 10.0.6,
-question by question, on boards made for it. Over 1251 boards routed by the chain one pour in four hundred comes out with other
+question by question, on boards made for it. Over 1251 boards routed by the chain one pour in 477 comes out with other
 pieces than KiCad's, the links that are missing are the same on every board, and none has a clearance fault that KiCad's fill has not.
 
 Where the two differ:
-- a neck a little thinner than the least width, which KiCad joins or not by an order of its own: a few in a thousand of them;
+- a neck a little thinner than the least width KiCad joins or not by an order of its own, and ours by the same; but a pour near a higher one
+  KiCad opens twice, the first time without the higher ones, and there ours has the order of the second time for both, and draws a neck whole
+  where KiCad's has a waist;
 - a piece or a strip within a micrometre or so of the least width may stay in the one and go in the other, and so may a piece that
   touches a via or a track by that much;
 - two pours of one net that overlap grow together here also where a pour of another net comes between them in priority.
