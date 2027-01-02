@@ -412,6 +412,12 @@ impl<'a> Checks<'a> {
             if on >> l & 1 == 0 || through >> l & 1 == 0 {
                 return None;
             }
+            // (KiCad measures from a round hole to the middle of a drawn circle's line)
+            if let Some((r, filled)) = (c.kind == Kind::Drawn && hole.round()).then(|| b.drawn[c.of as usize].circle).flatten() {
+                let d = hole.a.to(c.pos) - r as f64;
+                let g = ((if filled { d } else { d.abs() }) - hole.r as f64).max(0.0).round();
+                return (g <= most).then_some(g);
+            }
             gaps(&b.pool, Self::plain(b, c, l, hole), &[hole.prim()], most).map(|g| g.round())
         };
         let on = (x.cu | y.cu) & (x.cu | x.hole.map_or(0, |h| h.cu)) & (y.cu | y.hole.map_or(0, |h| h.cu)) & !told;
@@ -763,20 +769,19 @@ impl<'a> Checks<'a> {
                     Kind::Pad => q.pads && i.fp != z.fp,
                     Kind::Drawn => false,
                 };
-                let on = i.cu & z.on;
+                // (a bare hole goes by the layers its pad says it is on)
+                let bare = i.cu == 0 && i.hole.is_some();
+                let on = if bare { i.on & b.all_cu() } else { i.cu } & z.on;
                 if !asked || on == 0 || !i.bx.meets(&bx) {
                     continue;
                 }
                 let l = on.trailing_zeros() as u8;
-                // (touching is allowed)
-                let inside = b.shape_on(i, l).iter().any(|s| {
-                    if ring.holds(r, s.a) {
-                        return true;
-                    }
-                    let less = Prim { r: (s.r - 1).max(0), ..*s };
-                    if s.r == 0 { ring.gap(r, &b.pool, s, 0.0).is_some() && overlaps(&b.pool, s, r) } else { ring.gap(r, &b.pool, &less, 0.0).is_some() }
-                });
-                if inside && !holes.iter().any(|h| lies_in(b, b.shape_on(i, l), h)) {
+                let hole = [i.hole.map_or(Prim::disc(i.pos, 0), |h| h.prim())];
+                let shape = if bare { &hole[..] } else { b.shape_on(i, l) };
+                // (a track may touch it, anything else come into it by the play)
+                let by = if matches!(i.kind, Kind::Track | Kind::Arc) { 0.0 } else { PLAY };
+                let inside = shape.iter().any(|s| if s.r as f64 > by { ring.meets(r, &b.pool, &Prim { r: s.r - by as i32, ..*s }) } else { comes_in(&b.pool, s, r, by) });
+                if inside && !holes.iter().any(|h| lies_in(b, shape, h)) {
                     let words = if matches!(i.kind, Kind::Track | Kind::Arc) { "Items not allowed".into() } else { area.clone() };
                     self.say("items_not_allowed", words, vec![Who::Item(j)], i.pos, l, From::Board);
                 }
@@ -1011,7 +1016,8 @@ impl<'a> Checks<'a> {
                     if x.net == 0 && y.net == 0 && x.kind == Kind::Drawn && y.kind == Kind::Drawn || me.tied(x, y) || pads && me.tie_allows(x, y, cu) {
                         return;
                     }
-                    let least = (m + other.unwrap_or(margin(y))) as f64 + if other.is_some() { s.mask_web as f64 } else { cover };
+                    // (round a bare hole no web is asked for)
+                    let least = (m + other.unwrap_or(margin(y))) as f64 + if bare(x) || bare(y) { 0.0 } else if other.is_some() { s.mask_web as f64 } else { cover };
                     if bares(&b.pool, shape, b.shape_on(y, cu), least, looks) {
                         hits.push((j, y.pos));
                     }
@@ -1036,18 +1042,22 @@ impl<'a> Checks<'a> {
                     }
                 }
             }
-            // an opening with no copper of its own -- drawn, or a pad on the mask alone -- lays bare whatever lies in it: two nets are
-            // one too many
-            let lone = b.lines.iter().enumerate().filter(|(_, e)| e.on >> bit & 1 == 1 && e.on >> cu & 1 == 0 && e.what != "text").map(|(k, e)| (Who::Line(k as u32), e.fp, b.line_shape(e), 0, e.bx));
+            // an opening with no copper of its own lays bare whatever lies in it or near it, as another opening does: two nets are one
+            // too many. One that is drawn has the board's margin, a pad on the mask alone none
+            let lone = b.lines.iter().enumerate().filter(|(_, e)| e.on >> bit & 1 == 1 && e.on >> cu & 1 == 0 && e.what != "text").map(|(k, e)| (Who::Line(k as u32), e.fp, b.line_shape(e), s.mask_margin, e.bx));
             let pads = b.items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Pad && i.on >> bit & 1 == 1 && i.on >> cu & 1 == 0);
-            let pads = pads.map(|(k, i)| (Who::Item(k as u32), i.fp, b.shape_on(i, cu), margin(i), i.bx));
+            let pads = pads.map(|(k, i)| (Who::Item(k as u32), i.fp, b.shape_on(i, cu), 0, i.bx));
             let all: Vec<_> = lone.chain(pads).filter(|l| l.1 == NONE || !b.fps[l.1 as usize].may_bridge).collect();
             for (who, fp, shape, m, bx) in all {
                 let mut first: Option<u32> = None;
-                for j in self.in_box(&bx.grown(m.max(0))) {
+                for j in self.in_box(&bx.grown(looks.ceil() as i32)) {
                     let y = &b.items[j as usize];
                     // (what is drawn between tied pads is of their nets)
-                    if y.cu >> cu & 1 == 0 || s.parts_may_bridge && fp != NONE && fp == y.fp || y.kind == Kind::Drawn && self.netless(y) || gaps(&b.pool, shape, b.shape_on(y, cu), m.max(0) as f64).is_none() {
+                    if y.cu >> cu & 1 == 0 || s.parts_may_bridge && fp != NONE && fp == y.fp || y.kind == Kind::Drawn && self.netless(y) {
+                        continue;
+                    }
+                    let least = m as f64 + open[j as usize].map_or(margin(y) as f64 + cover, |o| (o + s.mask_web) as f64);
+                    if !bares(&b.pool, shape, b.shape_on(y, cu), least, looks) {
                         continue;
                     }
                     match first {
@@ -1100,22 +1110,6 @@ fn within(pool: &[P], pad: &[Prim], line: &[Prim]) -> Option<f64> {
         least = least.min(d);
     }
     Some(least)
-}
-
-/// does the polygon of S come into the ring, not only to its border
-fn overlaps(pool: &[P], s: &Prim, ring: &[P]) -> bool {
-    let q = s.ring(pool);
-    if q.iter().any(|&c| in_ring(c, ring)) || ring.iter().any(|&c| in_ring(c, q)) {
-        return true;
-    }
-    let n = q.len();
-    (0..n).any(|i| {
-        let (a, b) = (q[i], q[(i + 1) % n]);
-        (0..ring.len()).any(|k| {
-            let (c, d) = (ring[k], ring[(k + 1) % ring.len()]);
-            cross(a, b, c).signum() * cross(a, b, d).signum() < 0 && cross(c, d, a).signum() * cross(c, d, b).signum() < 0
-        })
-    })
 }
 
 /// Does an opening round S lay bare copper of T: nearer than LEAST, and than LOOKS. An opening smaller than what it opens

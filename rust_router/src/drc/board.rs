@@ -149,6 +149,8 @@ pub struct Track {
 pub struct DrawnX {
     pub what: &'static str,
     pub mask: Option<i32>,
+    /// of a circle: the radius its line is drawn at, and whether it is filled
+    pub circle: Option<(i32, bool)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -828,7 +830,7 @@ impl Board {
             let v = self.prims_of(chains.clone());
             if !v.is_empty() {
                 let shape = self.put(v);
-                self.drawn.push(DrawnX { what, mask: f.mask });
+                self.drawn.push(DrawnX { what, mask: f.mask, circle: (what == "circle").then_some((f.centre.to(f.end).round() as i32, f.fill)) });
                 let of = self.drawn.len() as u32 - 1;
                 let own_clr = (fp != NONE).then(|| self.fps[fp as usize].clr).flatten();
                 self.add(Item { kind: Kind::Drawn, net: f.net, fp, id: f.id, cu, on: f.on, pos: at, shape, stack: NONE, hole: None, of, bx: Bx::NONE, own_clr, bare: 0 });

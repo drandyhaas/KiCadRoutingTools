@@ -175,10 +175,10 @@ impl Checks<'_> {
                         let q = &b.items[o as usize];
                         let shape = b.shape_on(q, t.layer);
                         let hit = [touch(&b.pool, &caps[..1], shape), touch(&b.pool, &caps[1..], shape)];
-                        if hit == [true, true] && matches!(q.kind, Kind::Track | Kind::Arc) {
-                            // (a track holds one end alone, the one its own ends are nearer to)
-                            let u = &b.tracks[q.of as usize];
-                            let off = |e: P| e.to2(u.a).min(e.to2(u.b));
+                        if hit == [true, true] && matches!(q.kind, Kind::Track | Kind::Arc | Kind::Drawn) {
+                            // (a track holds one end alone, the one its own ends are nearer to, and drawn copper the one nearer to where it stands)
+                            let (c, d) = if q.kind == Kind::Drawn { (q.pos, q.pos) } else { (b.tracks[q.of as usize].a, b.tracks[q.of as usize].b) };
+                            let off = |e: P| e.to2(c).min(e.to2(d));
                             held[if off(t.a) < off(t.b) { 0 } else { 1 }] = true;
                         } else {
                             held[0] |= hit[0];
@@ -189,7 +189,8 @@ impl Checks<'_> {
                         self.note("track_dangling", "Track has unconnected end", vec![Who::Item(k as u32)], [t.a, t.b][e], t.layer);
                     }
                 }
-                Kind::Via if i.net != 0 => {
+                // (one without a net is asked only where something touches it)
+                Kind::Via if i.net != 0 || !j.with(k as u32).is_empty() => {
                     let mut on: Layers = 0;
                     for &o in j.with(k as u32) {
                         on |= if o >= n {

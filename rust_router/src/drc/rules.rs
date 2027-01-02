@@ -6,7 +6,8 @@
 use super::board::*;
 use super::expr::{self, Cond, Term};
 use super::geom::*;
-use super::index::Grid;
+use super::checks::PLAY;
+use super::index::{Area, Grid, Ring};
 use super::sexpr::*;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -211,6 +212,9 @@ pub struct Rules {
     yards_at: Grid,
     pub unread: Vec<(String, String)>,
 }
+
+/// so far (nm) a thing has to come into a courtyard to count as in it
+const YARD: f64 = 5_000.0;
 
 /// The name of a net's partner in a pair and what the two have in common: the last letter but for digits and lines underneath decides
 fn partner_name(n: &str) -> Option<(String, String)> {
@@ -846,19 +850,33 @@ impl Rules {
         }
         let mut is = false;
         for z in b.zones.iter().filter(|z| expr::fits(name.as_bytes(), z.name.as_bytes()) || b.uuid(z.id) == name) {
-            let Thing::Item(_, i) = q else { return None };
-            let on = z.on & b.all_cu() & if i.cu != 0 { i.cu } else { b.all_cu() };
-            let on = match layer {
-                Some(l) if !whole => on & 1 << l,
-                _ => on,
-            };
-            if on == 0 {
-                continue;
-            }
-            let shape = b.shape_on(i, on.trailing_zeros() as u8);
-            if let Some((r, holes)) = z.rings.split_first() {
-                let met = shape.iter().any(|s| gap_ring(&b.pool, s, r, 0.0).is_some()) && !holes.iter().any(|h| lies_in(b, shape, h));
-                is |= met && (!whole || lies_in(b, shape, r));
+            let Some((r, holes)) = z.rings.split_first() else { continue };
+            match q {
+                Thing::Item(_, i) => {
+                    let on = z.on & b.all_cu() & if i.cu != 0 { i.cu } else { b.all_cu() };
+                    let on = match layer {
+                        Some(l) if !whole => on & 1 << l,
+                        _ => on,
+                    };
+                    if on == 0 {
+                        continue;
+                    }
+                    let shape = b.shape_on(i, on.trailing_zeros() as u8);
+                    let met = shape.iter().any(|s| comes_in(&b.pool, s, r, PLAY)) && !holes.iter().any(|h| lies_in(b, shape, h));
+                    is |= met && (!whole || lies_in(b, shape, r));
+                }
+                // (a pour by what is filled of it on the layer)
+                Thing::Zone(k, _) => {
+                    let Some(l) = layer.filter(|l| z.on >> l & 1 == 1) else { continue };
+                    let mut its = b.fills.iter().filter(|f| f.zone == *k && f.layer == l).peekable();
+                    let area = Area::of(&z.rings, PLAY);
+                    is |= its.peek().is_some() && if whole {
+                        its.all(|f| f.ring.iter().all(|&c| in_ring(c, r)))
+                    } else {
+                        its.any(|f| area.entered(&Ring::of(&f.ring, f.bx), &f.ring))
+                    };
+                }
+                _ => return None,
             }
         }
         self.areas.borrow_mut().insert(key, is);
@@ -870,16 +888,36 @@ impl Rules {
         if let Some(&v) = self.areas.borrow().get(&key) {
             return Some(v);
         }
-        let Thing::Item(_, i) = q else { return None };
-        let l = if i.cu != 0 { i.cu.trailing_zeros() as u8 } else { 0 };
-        let shape = b.shape_on(i, l);
-        let mut is = false;
-        self.yards_at.cells_of_box(&i.bx, |c| {
-            for &y in self.yards_at.at(c) {
-                let (part, side, bx, r) = &self.yards[y as usize];
-                is = is || sides >> side & 1 == 1 && bx.meets(&i.bx) && self.part_named(b, *part, name) && shape.iter().any(|s| gap_ring(&b.pool, s, r, 0.0).is_some());
+        let bx = match q {
+            Thing::Item(_, i) => i.bx,
+            // (a pour by its outline, filled or not)
+            Thing::Zone(_, z) => {
+                let mut bx = Bx::NONE;
+                z.rings.iter().take(1).flatten().for_each(|&c| bx.add(c));
+                bx
             }
-        });
+            _ => return None,
+        };
+        let meets = |r: &Vec<P>| match q {
+            Thing::Item(_, i) => {
+                let l = if i.cu != 0 { i.cu.trailing_zeros() as u8 } else { 0 };
+                b.shape_on(i, l).iter().any(|s| comes_in(&b.pool, s, r, YARD))
+            }
+            Thing::Zone(_, z) => {
+                let held = z.rings[1..].iter().any(|h| r.iter().all(|&c| in_ring(c, h)));
+                !held && Area::of(std::slice::from_ref(r), YARD).entered(&Ring::of(&z.rings[0], bx), &z.rings[0])
+            }
+            _ => false,
+        };
+        let mut is = false;
+        if !bx.is_none() {
+            self.yards_at.cells_of_box(&bx, |c| {
+                for &y in self.yards_at.at(c) {
+                    let (part, side, at, r) = &self.yards[y as usize];
+                    is = is || sides >> side & 1 == 1 && at.meets(&bx) && self.part_named(b, *part, name) && meets(r);
+                }
+            });
+        }
         self.areas.borrow_mut().insert(key, is);
         Some(is)
     }

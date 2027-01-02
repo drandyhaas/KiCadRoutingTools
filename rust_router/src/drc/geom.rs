@@ -342,6 +342,39 @@ pub fn gap_ring(pool: &[P], s: &Prim, ring: &[P], limit: f64) -> Option<f64> {
     (g <= limit).then_some(g)
 }
 
+/// Does a shape come into a filled ring by more than BY (one with square corners: by so much)
+pub fn comes_in(pool: &[P], s: &Prim, ring: &[P], by: f64) -> bool {
+    let left = s.r as f64 - by;
+    if left > 0.0 || s.core != Core::Poly {
+        let most = left.max(0.0) * left.max(0.0);
+        let d = match s.core {
+            Core::Poly => rings_off2(s.ring(pool), ring, most + 1.0),
+            _ => line_ring2(s.a, s.b, ring, most + 1.0),
+        };
+        return d == 0.0 || d < most;
+    }
+    // (a corner that is then no longer in it goes)
+    let own = s.ring(pool);
+    let q: Vec<P> = moved_in(own, -left).into_iter().filter(|&q| in_ring(q, own)).collect();
+    q.len() > 2 && rings_off2(&q, ring, 1.0) == 0.0
+}
+
+/// The corners of a filled ring when its border is moved inwards by BY
+pub fn moved_in(ring: &[P], by: f64) -> Vec<P> {
+    let n = ring.len();
+    let to = if area2(ring) > 0.0 { by } else { -by };
+    let left = |a: P, b: P| {
+        let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
+        let l = (dx * dx + dy * dy).sqrt().max(1.0);
+        (-dy / l, dx / l)
+    };
+    (0..n).map(|i| {
+        let (u, v) = (left(ring[(i + n - 1) % n], ring[i]), left(ring[i], ring[(i + 1) % n]));
+        let t = to / (1.0 + u.0 * v.0 + u.1 * v.1).max(0.05);
+        p((ring[i].x as f64 + t * (u.0 + v.0)).round() as i32, (ring[i].y as f64 + t * (u.1 + v.1)).round() as i32)
+    }).collect()
+}
+
 /// the least gap between two shapes of several pieces
 pub fn gaps(pool: &[P], s: &[Prim], t: &[Prim], limit: f64) -> Option<f64> {
     let mut best: Option<f64> = None;

@@ -367,26 +367,9 @@ impl Area<'_> {
     }
 
     fn inner(&self) -> Vec<P> {
-        let by = self.by;
-        let mut out = Vec::new();
-        for (k, r) in self.rings.iter().enumerate() {
-            let n = r.len();
-            let to = if (area2(r) > 0.0) == (k == 0) { by } else { -by };
-            let left = |a: P, b: P| {
-                let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
-                let l = (dx * dx + dy * dy).sqrt().max(1.0);
-                (-dy / l, dx / l)
-            };
-            for i in 0..n {
-                let (u, v) = (left(r[(i + n - 1) % n], r[i]), left(r[i], r[(i + 1) % n]));
-                let t = to / (1.0 + u.0 * v.0 + u.1 * v.1).max(0.05);
-                let q = p((r[i].x as f64 + t * (u.0 + v.0)).round() as i32, (r[i].y as f64 + t * (u.1 + v.1)).round() as i32);
-                if self.deep(q, by - 2.0) {
-                    out.push(q);
-                }
-            }
-        }
-        out
+        // (a hole's border is moved outwards)
+        let moved = self.rings.iter().enumerate().flat_map(|(k, r)| moved_in(r, if k == 0 { self.by } else { -self.by }));
+        moved.filter(|&q| self.deep(q, self.by - 2.0)).collect()
     }
 
     /// the middles of the pieces into which its border cuts the line AB; none where it does not

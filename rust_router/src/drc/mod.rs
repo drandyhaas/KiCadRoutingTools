@@ -215,9 +215,34 @@ fn span(b: &Board, cu: Layers) -> String {
     format!("{} - {}", b.copper[f], b.copper[l])
 }
 
+/// a net's name as KiCad's report writes it beside a thing: the signs the file has words for (in the words of a short it leaves the name as the file has it)
+fn spelled(name: &str) -> String {
+    if !name.contains('{') {
+        return name.into();
+    }
+    let signs = [("slash", "/"), ("backslash", "\\"), ("lt", "<"), ("gt", ">"), ("colon", ":"), ("dblquote", "\""), ("quote", "'"), ("space", " "), ("tab", "\t"), ("return", "\n"), ("brace", "{"),
+                 ("bar", "|"), ("comma", ","), ("dollar", "$")];
+    let (mut out, mut rest) = (String::with_capacity(name.len()), name);
+    while let Some(k) = rest.find('{') {
+        out.push_str(&rest[..k]);
+        rest = &rest[k..];
+        match signs.iter().find(|(w, _)| rest[1..].strip_prefix(w).is_some_and(|r| r.starts_with('}'))) {
+            Some((w, sign)) => {
+                out.push_str(sign);
+                rest = &rest[w.len() + 2..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
+}
+
 /// a thing as KiCad's report names it: its uuid, its words, where it stands
 fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
-    let net = |n: u32| if n == 0 { "<no net>".to_string() } else { b.nets[n as usize].clone() };
+    let net = |n: u32| if n == 0 { "<no net>".to_string() } else { spelled(&b.nets[n as usize]) };
     match *w {
         Who::Item(k) => {
             let i = &b.items[k as usize];
