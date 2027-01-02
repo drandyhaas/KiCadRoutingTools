@@ -100,7 +100,8 @@ def _project(path):
         pro = {}
     rules = ((pro.get('board') or {}).get('design_settings') or {}).get('rules') or {}
     default = next((c for c in (pro.get('net_settings') or {}).get('classes') or () if c.get('name') == 'Default'), {})
-    return rules, float(default.get('clearance') or CLEARANCE)
+    gap = default.get('clearance')
+    return rules, CLEARANCE if gap is None else float(gap)          # (a class may ask for none at all)
 
 
 def _bare_hole(pad):
