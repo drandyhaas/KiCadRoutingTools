@@ -400,6 +400,15 @@ class RuleItem:
     # getField() is '' on a pad, a track or a via, measured on kicad-cli 10.0.8.
     fields: Optional[Tuple[Tuple[str, str], ...]] = None
 
+    def __hash__(self):
+        """Its fields', worked out once: a board's rules are asked about the same few thousand items again and again."""
+        if '_hash' not in self.__dict__:
+            object.__setattr__(self, '_hash', hash(tuple(self.__dict__.values())))
+        return self._hash
+
+    def __getstate__(self):             # (another process hashes a name differently)
+        return {k: v for k, v in self.__dict__.items() if k != '_hash'}
+
 
 @dataclass
 class Rule:
@@ -2787,7 +2796,13 @@ class DesignRules:
 
     def item_for_net(self, net_id: int, type: str = 'track',
                      layer: Optional[str] = None, **facts) -> RuleItem:
-        """A RuleItem for a net with the class facts filled in."""
+        """A RuleItem for a net with the class facts filled in; one for each
+        kind and layer as long as no fact of its own is given."""
+        if not facts:
+            key = 'item for net', net_id, type, layer
+            if key not in self._cache:
+                self._cache[key] = self.item_for_net(net_id, type, layer, layers=None)
+            return self._cache[key]
         layers = facts.pop('layers', None)
         if layers is None and type == 'via' and facts.get('via_type') in (None, 'through'):
             # for existsOnLayer(): a through via is on every copper layer of the
