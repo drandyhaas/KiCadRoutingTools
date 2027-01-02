@@ -1656,6 +1656,7 @@ class ScopedClearanceRules:
             for l in (r.layers_for(dr.copper_layers) or ()))
         self._layer_pair_memo: Dict[tuple, Optional[Tuple[float, str, int]]] = {}
         self._ruled_memo: Dict[tuple, tuple] = {}
+        self._asked_memo: Dict[tuple, tuple] = {}
         # #1897: the "keep pairs apart" rules, read without their coupled term
         self._apart = {id(r): name_terms_joined(strip_distinct_nets(strip_keep_apart(r.condition)))
                        for r in self.rules if r.keep_apart}
@@ -1881,6 +1882,29 @@ class ScopedClearanceRules:
                                            pad_type_a, pad_type_b, class_value,
                                            layer_map, floor, stamp, groups_a=groups_a,
                                            groups_b=groups_b)[:2]
+
+    def asked_of(self, own: int, own_type: str, other: int, other_type: str, pad_type: Optional[str], layer: Optional[str], layer_map: Dict[str, float],
+                 floor: float) -> Optional[Tuple[float, int]]:
+        """(the clearance, no less than FLOOR, the rule's file position) that the last of these rules asks of a track or a via of the net OWN against an item of
+        another net, on LAYER; None where none binds the two, or where a rule of LAYER_MAP comes after it there. Kept for each pair of nets: a pass that moves
+        tracks asks it for every item near every track it tries"""
+        key = own, own_type, other, other_type, pad_type, layer, floor, id(layer_map), self.open_vias
+        kept = self._asked_memo.get(key)
+        if kept is None or kept[0] is not layer_map:        # (it holds the map, so that no other gets its id)
+            kept = self._asked_memo[key] = layer_map, self._asked_of(own, own_type, other, other_type, pad_type, layer, layer_map, floor)
+        return kept[1]
+
+    def _asked_of(self, own, own_type, other, other_type, pad_type, layer, layer_map, floor):
+        if layer is not None and layer in self.layered_layers:
+            # #1897: a scoped rule whose (layer ...) clause names this layer,
+            # where it is the pair's last match there
+            lv = self.layer_pair_value(own, own_type, other, other_type, None, pad_type, layer)
+            if lv is not None and layer in getattr(self.resolve_pair(own, own_type, other, other_type, None, pad_type, 0.0, layer_map, floor)[1], 'names', ()):
+                return max(lv[0], floor), lv[2]
+        got = self.pair_value(own, own_type, other, other_type, None, pad_type)
+        if got is None or layer is not None and layer in self.layer_rules_after(layer_map, got[2]):
+            return None
+        return max(got[0], floor), got[2]
 
     def resolve_pair_with_rule(self, net_a: int, type_a: str, net_b: int, type_b: str,
                                pad_type_a: Optional[str], pad_type_b: Optional[str],
