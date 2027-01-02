@@ -115,6 +115,19 @@ impl BlockedBitmap {
         }
     }
 
+    /// Eight cells of column `x` from `y` up, a bit for each that is set
+    #[inline]
+    fn eight(&self, x: i32, y: i32, layer: usize) -> u8 {
+        let (dx, dy) = (x.wrapping_sub(self.min_x), y.wrapping_sub(self.min_y));
+        if (dx as u32) < self.width as u32 && dy >= 0 && dy + 7 < self.height {
+            let i = dx as usize * self.height as usize + dy as usize;
+            let (w, s) = (layer * self.words_per_layer + (i >> 6), i & 63);
+            let low = self.bits[w] >> s;
+            return (if s > 56 { low | self.bits[w + 1] << (64 - s) } else { low }) as u8;
+        }
+        (0..8).fold(0, |m, k| m | (self.test(x, y + k, layer) as u8) << k)
+    }
+
     /// Is any cell of the rectangle [lo_x..=hi_x] x [lo_y..=hi_y] set on
     /// `layer`? The same answer as OR-ing `test()` over every cell of it, read
     /// a 64-bit word at a time. `None` when the window alone cannot answer:
@@ -1349,6 +1362,28 @@ impl GridObstacleMap {
             && self.blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer) == Some(false)
             && self.static_blocked_bitmap.any_in_rect(lo_x, hi_x, lo_y, hi_y, layer)
                 == Some(false)
+    }
+
+    /// The open cells (is_blocked) of the square of eight by eight from (x0, y0) on: bit 8 (x - x0) + y - y0 for each
+    pub(crate) fn open_square(&self, x0: i32, y0: i32, layer: usize) -> u64 {
+        if layer >= self.num_layers {
+            return 0;
+        }
+        if self.bga_zones.iter().any(|&(zx0, zy0, zx1, zy1)| x0 <= zx1 && x0 + 7 >= zx0 && y0 <= zy1 && y0 + 7 >= zy0) {
+            return (0..64).filter(|k| !self.is_blocked(x0 + k / 8, y0 + k % 8, layer)).fold(0, |m, k| m | 1 << k);
+        }
+        let mut closed = (0..8).fold(0u64, |m, k| {
+            m | ((self.blocked_bitmap.eight(x0 + k, y0, layer) | self.static_blocked_bitmap.eight(x0 + k, y0, layer)) as u64) << (8 * k)
+        });
+        if closed != 0 {
+            for &key in &self.source_target_cells[layer] {
+                let (dx, dy) = { let (x, y) = unpack_xy(key); (x - x0, y - y0) };
+                if (0..8).contains(&dx) && (0..8).contains(&dy) {
+                    closed &= !(1 << (8 * dx + dy));
+                }
+            }
+        }
+        !closed
     }
 
     /// Which cells of a window, `w` wide and `h` high from (gx0, gy0) on, are blocked on `layer` (is_blocked); without a layer, on which of them no via may

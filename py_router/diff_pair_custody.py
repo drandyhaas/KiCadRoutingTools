@@ -35,11 +35,17 @@ from terminal_colors import RED, GREEN, RESET
 # Part 1: per-pair failure diagnostics
 # --------------------------------------------------------------------------
 
+#: why a pair is left whose every coupled way asks for much more track than two single lines
+LONGER_THAN_TWO_LINES = 'longer-than-two-lines'
+
+
 def classify_diff_pair_failure(result: Optional[dict]) -> str:
     """Map a final failed route-result dict to a stable reason code.
 
     Codes (additive vocabulary - graders match on these strings):
       endpoint-resolution-failure  route returned None (no usable endpoints)
+      longer-than-two-lines        the ways there are ask for much more track than
+                                   two single lines (diff_pair_routing.asks_too_much)
       polarity-swap-denied         P/N mismatch, swap forbidden by policy (#279),
                                    and the swap, routed as a probe, would couple
                                    the pair where nothing else did (#1802)
@@ -57,6 +63,8 @@ def classify_diff_pair_failure(result: Optional[dict]) -> str:
     """
     if result is None:
         return 'endpoint-resolution-failure'
+    if result.get('asks_too_much'):
+        return LONGER_THAN_TWO_LINES
     if result.get('polarity_skip'):
         return ('polarity-swap-denied' if result.get('polarity_swap_denied')
                 else 'polarity-mismatch')
@@ -110,10 +118,11 @@ PEELED_TERMINALS = 'peeled-terminals'
 
 #: #1764: the `single_ended_followup_reasons` values a pair is left
 #: single-ended for BY DESIGN -- its far terminals were peeled off a coupled
-#: trunk, or it is too short for coupling to buy anything -- so the next
+#: trunk, it is too short for coupling to buy anything, or its only coupled ways
+#: are far longer than two single lines -- so the next
 #: all-nets route.py connects it. Every other value is a coupled route that
 #: FAILED: the pair should be coupled, and route.py would de-pair it (#1399).
-FOLLOWUP_BY_DESIGN = (PEELED_TERMINALS, 'electrically-short')
+FOLLOWUP_BY_DESIGN = (PEELED_TERMINALS, 'electrically-short', LONGER_THAN_TWO_LINES)
 
 
 def single_ended_followup_reasons(state, diff_pair_ids_to_route) -> Dict[str, str]:
@@ -197,8 +206,9 @@ def single_ended_followup_lines(reasons: Dict[str, str], open_nets,
     lines = ["", "=" * 60,
              f"{len(reasons)} net(s) left single-ended by this pair step:"]
     if design:
-        lines.append(f"  {len(design)} by design (peeled far terminals, or an "
-                     f"electrically short pair):")
+        lines.append(f"  {len(design)} by design (peeled far terminals, an "
+                     f"electrically short pair, or one whose coupled ways are far "
+                     f"longer than two lines):")
         lines += [_row(n) for n in design]
         still = [n for n in design if n in open_nets]
         if still:

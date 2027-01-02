@@ -1442,6 +1442,32 @@ def _gnd_via_pair_shortfall(x, y, config, gnd_net_id, pair_segs, pair_vias=(),
     return worst, what
 
 
+def _gnd_vias_clear(config, gnd_net_id, pair_segs, pair_vias=(), board_copper=()):
+    """`_gnd_via_pair_shortfall` of many sites at once: a function of their x and their y, arrays, that gives the numbers of those
+    that clear the pair's own copper"""
+    r = config.via_size / 2
+    segs = [*pair_segs, *(i for kind, i in board_copper if kind == 'seg')]
+    vias = [(v, _own_via_clearance(config, gnd_net_id, v.net_id)) for v in pair_vias]
+    vias += [(v, config.pair_clearance(gnd_net_id, v.net_id, kind='stack')) for kind, v in board_copper if kind == 'via']
+    pads = [('pad', i) for kind, i in board_copper if kind == 'pad']
+    # (a via as a track from its middle to its middle)
+    lines = np.array([(s.start_x, s.start_y, s.end_x, s.end_y, r + s.width / 2 + _own_via_clearance(config, gnd_net_id, s.net_id, s.layer)) for s in segs]
+                     + [(v.x, v.y, v.x, v.y, r + v.size / 2 + need) for v, need in vias], dtype=float).reshape(-1, 5)
+    x1, y1, need = lines[:, 0], lines[:, 1], lines[:, 4]
+    dx, dy = lines[:, 2] - x1, lines[:, 3] - y1
+    square = dx * dx + dy * dy
+    dot = square < 1e-10
+    dx, dy, square = np.where(dot, 0.0, dx), np.where(dot, 0.0, dy), np.where(dot, 1.0, square)
+
+    def clear(x, y):
+        px, py = x[:, None], y[:, None]
+        t = np.clip(((px - x1) * dx + (py - y1) * dy) / square, 0.0, 1.0)
+        far = np.sqrt((px - (x1 + t * dx)) ** 2 + (py - (y1 + t * dy)) ** 2)
+        return [i for i in np.nonzero((need - far <= 1e-6).all(axis=1))[0].tolist()
+                if not pads or _gnd_via_pair_shortfall(float(x[i]), float(y[i]), config, gnd_net_id, (), (), pads)[0] <= 1e-6]
+    return clear
+
+
 def _settle_gnd_via(x, y, ux, uy, pair_segs, config, gnd_net_id, pcb_data,
                     pair_net_ids, pair_vias=(), board_copper=(), recheck=False):
     """Move a companion GND via outward along (ux, uy) until it clears the
@@ -1526,16 +1552,12 @@ def _gnd_via_ring_site(centres, anchor, config, gnd_net_id, pcb_data,
     if pcb_data is not None:
         pcb_data = _board_window(pcb_data, centres, _GND_SETTLE_MAX_MM + 2.0)
     rings = int(round(_GND_SETTLE_MAX_MM / _GND_RING_STEP_MM))
+    clear = _gnd_vias_clear(config, gnd_net_id, pair_segs, pair_vias, board_copper)
+    around = [(math.cos(a), math.sin(a)) for a in (2.0 * math.pi * j / _GND_RING_BEARINGS for j in range(_GND_RING_BEARINGS))]
     for k in range(1, rings + 1):
         rad = k * _GND_RING_STEP_MM
-        cands = []
-        for x0, y0 in centres:
-            for j in range(_GND_RING_BEARINGS):
-                a = 2.0 * math.pi * j / _GND_RING_BEARINGS
-                x, y = x0 + rad * math.cos(a), y0 + rad * math.sin(a)
-                if _gnd_via_pair_shortfall(x, y, config, gnd_net_id, pair_segs,
-                                           pair_vias, board_copper)[0] <= 1e-6:
-                    cands.append((math.hypot(x - anchor[0], y - anchor[1]), x, y))
+        sites = [(x0 + rad * cos, y0 + rad * sin) for x0, y0 in centres for cos, sin in around]
+        cands = [(math.hypot(x - anchor[0], y - anchor[1]), x, y) for x, y in (sites[i] for i in clear(*np.array(sites).T))]
         for _d, x, y in sorted(cands):
             if pcb_data is None or via_barrel_clear_of_foreign_copper(
                     x, y, gnd_net_id, pcb_data, config, exclude)[0]:
@@ -2820,7 +2842,9 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
 
     corridor_diag: optional dict the caller owns; when the coupled launch fails
     at a terminal that a SINGLE track could still launch from, it is stamped with
-    needs_fanout/fanout_diag (#764). Callers that omit it are unaffected.
+    needs_fanout/fanout_diag (#764); and with seen where a whole search ended
+    before its steps did: 'no way' where the ground of the two ends is apart,
+    'all' where it went through all it could reach. Callers that omit it are unaffected.
 
     Args:
         preferred_angles: Optional (src_candidate, tgt_candidate) to use specific angles
@@ -3222,15 +3246,25 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         s_theta = direction_to_theta_idx(s_dx, s_dy)
         t_theta = direction_to_theta_idx(-t_dx, -t_dy)
 
-        tick()
-        # (a whole search goes by what the ground leaves to the target; a probe only looks whether the ends open, a look who shuts them in)
-        guide = PoseGuide(t_gx, t_gy, tgt_layer, s_gx, s_gy, src_layer, via_spacing_grid, GUIDE_WEIGHT) if steps else None
-        path, iters, blocked, gnd_via_dirs = pose_router.route_pose_with_frontier(
-            obstacles, s_gx, s_gy, src_layer, s_theta,
-            t_gx, t_gy, tgt_layer, t_theta,
-            max_iters, diff_pair_via_spacing=via_spacing_grid, guide=guide
-        )
-        iters += guide.size() if guide is not None else 0           # (its steps cost what the search's do)
+        asked = (s_gx, s_gy, src_layer, s_theta, t_gx, t_gy, tgt_layer, t_theta, max_iters, bool(steps), via_spacing_grid, src[:4], tgt[:4],
+                 tuple((k, tuple(v) if isinstance(v, list) else v) for k, v in pose_kwargs.items()))
+        got = None if _searched is None else _searched.get(asked)
+        if got is None:
+            tick()
+            # (a whole search goes by what the ground leaves to the target; a probe only looks whether the ends open, a look who shuts them in)
+            guide = PoseGuide(t_gx, t_gy, tgt_layer, s_gx, s_gy, src_layer, via_spacing_grid, GUIDE_WEIGHT) if steps else None
+            path, iters, blocked, gnd_via_dirs = pose_router.route_pose_with_frontier(
+                obstacles, s_gx, s_gy, src_layer, s_theta,
+                t_gx, t_gy, tgt_layer, t_theta,
+                max_iters, diff_pair_via_spacing=via_spacing_grid, guide=guide
+            )
+            seen = None if guide is None or path is not None or iters >= max_iters else 'no way' if iters == 0 else 'all'
+            got = path, iters + (guide.size() if guide is not None else 0), blocked, gnd_via_dirs, seen       # (the guide's steps cost what the search's do)
+            if _searched is not None:
+                _searched[asked] = got
+        path, iters, blocked, gnd_via_dirs, seen = got[0] and list(got[0]), *got[1:]
+        if seen and corridor_diag is not None:
+            corridor_diag['seen'] = seen
         return path, iters, blocked, (s_dx, s_dy), (t_dx, t_dy), s_ang, t_ang, gnd_via_dirs
 
     # Select best angles - during probe, try angles sequentially until one works
@@ -4043,6 +4077,10 @@ LOOK_STEPS = 50000
 #: Steps of a whole search from one end of a pair before the other end has had as many
 FEW_STEPS = 100000
 
+#: Steps of the search for one line of a pair that is laid, asked for once more as a whole beside the other. Off its partner every step costs sixteen, so
+#: where it has to leave it for a stretch the search goes through the board: 250 of the 290 million steps of a board's pairs, for one way better than the one it had.
+REASK_STEPS = 200000
+
 
 # Net-filtered keep-outs: the hybrid's coupled middle is laid for BOTH members,
 # so a region binding either is stamped into its map at the centreline
@@ -4091,7 +4129,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     """
     if PoseRouter is None:
         return None
-    from diff_pair_multipoint import get_diff_pair_terminals, its_due_mm
+    from diff_pair_multipoint import _leg_asks, get_diff_pair_terminals, its_due_mm
     coord = GridCoord(config.grid_step)
     p_net_id, n_net_id = diff_pair.p_net_id, diff_pair.n_net_id
     spacing_mm = (config.track_width + config.diff_pair_gap) / 2
@@ -4352,6 +4390,21 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     layer_pairs.sort(key=lambda ab: max(worth[ab], near))   # (those no dearer than the least by more than a change of layer first, in the order above)
     ends = get_diff_pair_terminals(pcb_data, p_net_id, n_net_id) if terminal_pads is None else ()
     lines, due = its_due_mm(*ends) if len(ends) == 2 else (0.0, math.inf)
+    via_mm = config.via_cost * REFERENCE_GRID_STEP
+    _as_it_is, _dear = [], None             # (what two single lines ask for; the least dear way of those over their due: what it asks for, its message, its result)
+
+    def _two_lines():
+        """what two single lines ask for as the ground is, each for itself: its mm, and its vias as the router prices them; inf where one has no way"""
+        if not _as_it_is:
+            mm = 0.0
+            for net_id, mate, a, b in ((p_net_id, n_net_id, (p_src_x, p_src_y, src[4]), (p_tgt_x, p_tgt_y, tgt[4])),
+                                       (n_net_id, p_net_id, (n_src_x, n_src_y, src[4]), (n_tgt_x, n_tgt_y, tgt[4]))):
+                segs, vias, *_rest = _route_hybrid_leg(
+                    pcb_data, net_id, config, obstacles if leg_obstacles is None else leg_obstacles, layer_names, coord, b, a, [], [],
+                    [v for v in pcb_data.vias if v.net_id in (p_net_id, n_net_id)], partner_pads=pcb_data.pads_by_net.get(mate, []))
+                mm += math.inf if segs is None else sum(math.dist((q.start_x, q.start_y), (q.end_x, q.end_y)) for q in segs) + via_mm * len(vias)
+            _as_it_is.append(mm)
+        return _as_it_is[0]
     # #1542: (layers, source / target launch steps skipped, retries so far).
     _attempts = [(a, b, 0, 0, 0) for a, b in layer_pairs]
     _partner_pad_graze = [None]
@@ -4435,8 +4488,10 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                             for gx, gy, lyr in simplified]
         mm = sum(math.dist(a[:2], b[:2]) for a, b in zip(centerline_float, centerline_float[1:]))
         if mm > due:                    # (a pair at any price is none: route_diff_pair_with_obstacles)
-            _rej(a_layer, b_layer, f"coupled middle of {mm:.1f} mm for two single lines of {lines:.1f}")
-            continue
+            mm += 2 * via_mm * sum(a[2] != b[2] for a, b in zip(centerline_float, centerline_float[1:]))
+            if mm > _two_lines():
+                _rej(a_layer, b_layer, f"coupled middle asks for {mm:.1f} mm, two single lines for {_two_lines():.1f} as the ground is")
+                continue
         # Choose which offset side is P (no coupled polarity stage here). Pick the
         # assignment that minimises terminal-leg crossings: put the P track on the
         # side P's vias are actually on. A genuine side-swap (P-via on opposite
@@ -4757,7 +4812,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                         mid_vias=_own_v,
                         attract_path=_attract if _attract else None,
                         source_taps=_staps or None,
-                        target_taps=_ttaps or None)
+                        target_taps=_ttaps or None, steps=REASK_STEPS)
                     if _rs is None:
                         return None
                     return _rs, _rv
@@ -4884,7 +4939,6 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         # a user's --via-cost. Rounded to 1um so float noise can't force a churny
         # swap; min() keeps the FIRST on a tie (the heuristic polarity), so an
         # already optimal pair is byte-identical to before this change.
-        via_mm = config.via_cost * REFERENCE_GRID_STEP
         best = min(cands, key=lambda c: (c['overlaps'], round(c['length'] + c['vias'] * via_mm, 3)))
         leg_segs = best['leg_segs']
         # #318: pairwise partner neck on the assembled candidate (see helper).
@@ -4926,12 +4980,15 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                    # the half worth disclosing. Pure disclosure: no routing
                    # code branches on it.
                    'hybrid_escape': True}
-        over = asks_too_much(pcb_data, diff_pair, _result, config) if len(ends) == 2 else None
-        if over:
-            _rej(a_layer, b_layer, over)
-            continue
         _msg = (f"  DIRECT HYBRID: coupled middle on {_mid_desc} + "
                 f"{len(leg_segs)} leg seg(s) ({best['iters']} iters){_pol_note}")
+        over = _leg_asks(_result, diff_pair, *ends, config) if len(ends) == 2 else None
+        if over:                        # (laid after all where no layer has a nearer way and two single lines have none either)
+            asked = over[0] + lines + via_mm * len(best['all_vias'])
+            _rej(a_layer, b_layer, over[2])
+            if asked <= _two_lines() and best['mid_selfgraze'] == 0 and (_dear is None or asked < _dear[0]):
+                _dear = asked, f"{_msg}: it asks for {asked:.1f} mm, two single lines for {_two_lines():.1f} as the ground is", _result
+            continue
         # #269: reject a coupled middle that self-grazes (its own P/N pinch below
         # clearance at a tight bend) and fall through to the next (inner) layer,
         # which usually has room to couple cleanly -- fpga_sdram USB_D pinched 8x on
@@ -4944,6 +5001,9 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             _selfgraze_fallback = (best['mid_selfgraze'], _msg, _result)
         _rej(a_layer, b_layer, f"coupled middle self-grazes (P/N overlap x{best['mid_selfgraze']})")
         continue
+    if _dear is not None and _selfgraze_fallback is None:
+        print(_dear[1])
+        return _dear[2]
     if _selfgraze_fallback is not None:
         print(_selfgraze_fallback[1] + "  [least self-graze; no clean layer]")
         # #906: mark the COMPROMISE. This is not a rejection -- the copper is
@@ -5433,9 +5493,9 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
                       mid_pt, term, partner_segs, partner_vias, pair_vias,
                       partner_pads=None, mid_vias=None,
                       attract_path=None, sibling_margin=0,
-                      source_taps=None, target_taps=None, apart_cost=None):
+                      source_taps=None, target_taps=None, apart_cost=None, steps=None):
     """Route ONE point-to-point single-ended leg joining a terminal to the coupled
-    middle's near end (term -> mid_pt), routing around partner copper. Returns
+    middle's near end (term -> mid_pt), routing around partner copper, in no more than STEPS steps where given. Returns
     (segs, vias, iters), ([], [], 0) when the terminal already coincides with the
     middle end (nothing to route), or (None, None, 0) if the leg can't be routed.
 
@@ -5472,6 +5532,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
                               add_pads_via_keepout, remove_pads_via_keepout,
                               get_same_net_through_hole_positions)
     partner_pads = partner_pads or []
+    config = _replace(config, path_only=True, **(dict(max_iterations=steps, hard_cap=True) if steps else {}))
     _lane = (0, 0, None)
     _pts = [(int(p[0]), int(p[1]), int(p[2])) for p in attract_path] if attract_path else []
     if _pts:
@@ -6122,7 +6183,7 @@ def seam_reask_chain_leg(pcb_data, pair, config, leg_obstacles, layer_names,
             tgt_t, src_t, obs_s, par_v, pair_vias_all, partner_pads=ppads,
             mid_vias=own_v,
             attract_path=attract if attract else None,
-            source_taps=staps or None, target_taps=ttaps or None)
+            source_taps=staps or None, target_taps=ttaps or None, steps=REASK_STEPS)
         if got[0] is None:
             return None
         return got[0], got[1]
@@ -6200,7 +6261,8 @@ def route_diff_pair_with_obstacles(pcb_data: PCBData, diff_pair: DiffPairNet,
     A PAIR AT ANY PRICE IS NONE: asked for as a whole, between its two terminals, a way that asks for much more track than two single lines
     would (`asks_too_much`) is refused as one that was not found, with who stands in the way of a nearer one: once those are taken up the
     pair has its short way and they have theirs. (A search that finds every way there is led two pairs of a card's edge 90 mm round all the
-    others, for 43.)
+    others, for 43.) Where that helps nothing either, the last resort lays it all the same if two single lines would ask for as much, as the
+    ground is (`_route_direct_coupled_middle`).
     """
     result = _with_its_group(pcb_data, diff_pair, config, obstacles, *args, **kwargs)
     over = None if kwargs or not _is_a_way(result) else asks_too_much(pcb_data, diff_pair, result, config)
@@ -6208,10 +6270,11 @@ def route_diff_pair_with_obstacles(pcb_data: PCBData, diff_pair: DiffPairNet,
         return result
     print(f"  The pair {over}: not laid at that price")
     look = _route_diff_pair_via_sites(pcb_data, diff_pair, config, obstacles, *args, look=True)
-    if not _is_a_way(look):
-        return look
-    return look if asks_too_much(pcb_data, diff_pair, look, config) is None else {
-        'failed': True, 'iterations': look.get('iterations', 0), 'blocked_cells_forward': [], 'blocked_cells_backward': []}
+    if _is_a_way(look):
+        if asks_too_much(pcb_data, diff_pair, look, config) is None:
+            return look
+        look = {'failed': True, 'iterations': look.get('iterations', 0), 'blocked_cells_forward': [], 'blocked_cells_backward': []}
+    return look and {**look, 'asks_too_much': True}
 
 
 def asks_too_much(pcb_data, diff_pair, result, config) -> Optional[str]:
@@ -6264,6 +6327,10 @@ def _worth_with_its_group(result, own, others, longest, config) -> float:
     return sum(mm) + vias * config.via_cost * REFERENCE_GRID_STEP + others * (max(mm) - longest)
 
 
+#: {what a search of the pair on hand was asked: what it gave}, None while no pair is routed (_route_diff_pair_via_sites)
+_searched = None
+
+
 def _route_diff_pair_via_sites(pcb_data: PCBData, diff_pair: DiffPairNet,
                                config: GridRouteConfig,
                                obstacles: GridObstacleMap,
@@ -6277,7 +6344,13 @@ def _route_diff_pair_via_sites(pcb_data: PCBData, diff_pair: DiffPairNet,
     times -- a failed via site, as the router treats one it sees -- and the
     cells are released when the pair is done. A route with no such via is
     never re-routed.
+
+    The pair's searches on the map as it stands are kept, each is made once
+    (`_searched`): the polarity ladder asks for the same centreline under each
+    of its ways to resolve it.
     """
+    global _searched
+    outer, _searched = _searched, {} if _searched is None else _searched
     blocked = []
     spent = 0
     try:
@@ -6298,10 +6371,13 @@ def _route_diff_pair_via_sites(pcb_data: PCBData, diff_pair: DiffPairNet,
                   f"(issue #2077)")
             obstacles.add_blocked_vias_batch(np.array(new, dtype=np.int32))
             blocked.extend(new)
+            _searched.clear()
         return result
     finally:
         if blocked:
             obstacles.remove_blocked_vias_batch(np.array(blocked, dtype=np.int32))
+            _searched.clear()
+        _searched = outer
 
 
 def _between_own_pads(pcb_data, diff_pair, config):
@@ -6632,12 +6708,12 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
             combos = [first_best_combo, second_best_combo]
             both = [(first_src, first_tgt, first_label), (second_src, second_tgt, second_label)]
             spent, met = [first_probe_iters, second_probe_iters], [first_blocked, second_blocked]
-            left = [True, True]             # (whether the search from that end had more to see when its steps were over)
+            seen = set()
             for steps in ((min(FEW_STEPS, config.max_iterations * 8), config.max_iterations * 8) if not look else ()) + (None,):
                 for k, (src, tgt, label) in enumerate(both):
                     own, other = combos[k], combos[1 - k]
-                    if steps and not left[k]:
-                        continue
+                    if steps and ('no way' in seen or 'all' in seen and steps > FEW_STEPS):
+                        continue            # (what one end cannot come to when it has seen all it can, the other finds in few steps or not at all)
                     route_data, more, cells, _ = _try_route_direction(
                         src, tgt, pcb_data, config, obstacles, base_obstacles,
                         coord, layer_names, spacing_mm, p_net_id, n_net_id,
@@ -6652,7 +6728,8 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
                     if route_data is not None:
                         routing_backwards = (label == "backward")
                         break
-                    met[k], left[k] = cells, more >= (steps or 0)
+                    met[k] = cells
+                    seen.add(_corridor_diag.pop('seen', None))
                     if k == 0 and steps:
                         print(f"  No route found after {more} iterations ({label}), trying {second_label}...")
                 if route_data is not None:

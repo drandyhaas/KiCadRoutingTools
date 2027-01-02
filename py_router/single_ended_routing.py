@@ -2610,12 +2610,13 @@ def _dynamic_iterations(config: 'GridRouteConfig') -> Tuple[int, dict]:
     core) keeps improving, up to a flat 1e7 ceiling.
     Scope: probe-scale budgets never extend -- fast-fail retry configs clone the
     config with max_iterations = (2x) max_probe_iterations (5k default) precisely
-    to give up early, so any base at or below 10k keeps its static cap. Oracle,
+    to give up early, so any base at or below 10k keeps its static cap, as a
+    search does that is not worth more (config.hard_cap). Oracle,
     plane, and pose (diff-pair centerline) searches don't go through this helper
     at all.
     With the knob OFF no kwarg is passed, so such runs are byte-identical to the
     pre-#529 caps and predate-0.19.2 grid_router binaries keep working."""
-    if not env_knobs.DYNAMIC_ITERATIONS or config.max_iterations <= 10_000:
+    if not env_knobs.DYNAMIC_ITERATIONS or config.max_iterations <= 10_000 or config.hard_cap:
         return config.max_iterations, {}
     base = min(config.max_iterations, env_knobs.DYNAMIC_ITERATIONS_CLAMP)
     kwargs = {'max_iterations_ceiling': DYNAMIC_ITERATIONS_CEILING}

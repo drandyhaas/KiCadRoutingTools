@@ -230,6 +230,9 @@ class GridRouteConfig:
     # ...and where there is none, what closes the side with less ground is
     # looked for all the same, all of it (single_ended_routing.Rim).
     closed_by: bool = False
+    # max_iterations is all that a whole search gets, however near it comes
+    # (single_ended_routing._dynamic_iterations)
+    hard_cap: bool = False
     turn_cost: int = 1000  # Penalty for direction changes (encourages straighter paths)
     # BGA exclusion zones (auto-detected from PCB) - vias blocked inside these areas
     bga_exclusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)
