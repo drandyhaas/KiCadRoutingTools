@@ -209,7 +209,9 @@ impl<'a> Checks<'a> {
     }
 
     pub fn say(&mut self, kind: &'static str, words: String, who: Vec<Who>, at: P, layer: u8, from: From) {
-        let severity = if let From::Rule(k) = from { self.r.rules[k as usize].severity.clone() } else { None };
+        // (of a rule's own severity a short takes none but that it is to be ignored)
+        let severity = if let From::Rule(k) | From::BoardBy(k) = from { self.r.rules[k as usize].severity.clone() } else { None }
+            .filter(|s| s == "ignore" || kind != "shorting_items");
         self.out.push(Found { kind, words, who, at, layer, severity, ours: None });
     }
 
@@ -220,7 +222,7 @@ impl<'a> Checks<'a> {
     pub fn origin(&self, l: &Limit) -> String {
         match l.from {
             From::Nothing => String::new(),
-            From::Board => "board setup constraints".into(),
+            From::Board | From::BoardBy(_) => "board setup constraints".into(),
             From::Least => "board minimum".into(),
             // (KiCad leaves the class out where there is but one)
             From::Class(_) if self.r.classes.len() == 1 => String::new(),
@@ -247,7 +249,7 @@ impl<'a> Checks<'a> {
         }
         let on = x.cu & y.cu;
         if x.net == y.net && x.net != 0 {
-            let on = on & !x.bare & !y.bare;
+            // (where a ring is left out its hole joins)
             if on != 0 && self.joined(x, y, on) {
                 self.met.push((i, j));
             }
@@ -401,8 +403,9 @@ impl<'a> Checks<'a> {
                 continue;
             }
             let spots: Vec<Prim> = meeting(&b.pool, b.shape_on(o, l), b.shape_on(t, l)).into_iter().map(|q| Prim::disc(q, 0)).collect();
-            let on_own = self.parts[t.fp as usize].iter().map(|&q| &b.items[q as usize]).filter(|q| q.net == o.net && q.cu >> l & 1 == 1).any(|q| {
-                let n = &b.pads[q.of as usize].number;
+            // (its own pad lies there whichever layer that is on)
+            let on_own = self.parts[t.fp as usize].iter().map(|&q| &b.items[q as usize]).filter(|q| q.net == o.net && q.cu != 0).any(|q| {
+                let (n, l) = (&b.pads[q.of as usize].number, if q.cu >> l & 1 == 1 { l } else { q.cu.trailing_zeros() as u8 });
                 f.ties.iter().any(|g| g.contains(n) && g.contains(mine)) && gaps(&b.pool, b.shape_on(q, l), &spots, PLAY).is_some()
             });
             if on_own {
@@ -566,6 +569,8 @@ impl<'a> Checks<'a> {
             bx: Bx,
             at: P,
             circle: bool,
+            /// whether it is drawn with sides, each of which is a line of the outline by itself
+            sides: bool,
             /// what its distance may fall short by: KiCad draws a curve as chords that stand up to this far off it
             play: f64,
         }
@@ -573,11 +578,11 @@ impl<'a> Checks<'a> {
             // (the outline is its lines' middle, whatever they are drawn with; the margin is what is drawn)
             let thin = if e.on >> EDGE & 1 == 1 { e.half } else { 0 };
             let shape = b.line_shape(e).iter().map(|s| Prim { r: s.r - thin, bx: s.bx.grown(-thin), ..*s }).collect();
-            Side { who: Who::Line(k as u32), shape, bx: e.bx, at: e.pos, circle: e.what == "circle", play: if e.what == "curve" { CURVE } else { PLAY } }
+            Side { who: Who::Line(k as u32), shape, bx: e.bx, at: e.pos, circle: e.what == "circle", sides: matches!(e.what, "rect" | "poly"), play: if e.what == "curve" { CURVE } else { PLAY } }
         });
         let slots = b.items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Pad && b.pads[i.of as usize].ty == PadType::Npth).filter_map(|(k, i)| {
             let h = i.hole.filter(|h| !h.round())?.prim();
-            Some(Side { who: Who::Item(k as u32), shape: vec![h], bx: h.bx, at: i.pos, circle: false, play: PLAY })
+            Some(Side { who: Who::Item(k as u32), shape: vec![h], bx: h.bx, at: i.pos, circle: false, sides: false, play: PLAY })
         });
         let sides: Vec<Side> = lines.chain(slots).collect();
         // (all but tracks: the line nearest to each, its distance and the layer)
@@ -630,7 +635,16 @@ impl<'a> Checks<'a> {
                 if lim.min > 0.0 && g < lim.min - e.play || lim.min == 0.0 && met {
                     let at = nearest(&b.pool, b.shape_on(i, one[0]), &e.shape);
                     if matches!(i.kind, Kind::Track | Kind::Arc) {
-                        self.too_near_the_edge(&lim, g, e.who, Who::Item(j), at, one[0]);
+                        // (of a rectangle or a polygon each side by itself, but for those that it is nearest to in one point)
+                        let mut told: Vec<P> = Vec::new();
+                        for s in e.shape.chunks(if e.sides { 1 } else { e.shape.len() }) {
+                            let track = b.shape_on(i, one[0]);
+                            let (g, at) = if e.sides { (gaps(&b.pool, track, s, far).map_or(f64::MAX, |g| g.round()), nearest_pairs(&b.pool, track, s)[0].0) } else { (g, at) };
+                            if (lim.min > 0.0 && g < lim.min - e.play || lim.min == 0.0 && g == 0.0) && !told.contains(&at) {
+                                told.push(at);
+                                self.too_near_the_edge(&lim, g, e.who, Who::Item(j), at, one[0]);
+                            }
+                        }
                     } else if nearest_of.get(&(Who::Item(j), one[0])).is_none_or(|n| g - lim.min < n.0 - n.1.min) {
                         nearest_of.insert((Who::Item(j), one[0]), (g, lim, e.who, at));
                     }
@@ -736,11 +750,12 @@ impl<'a> Checks<'a> {
         let b = self.b;
         let l = i.cu.trailing_zeros() as u8;
         let number = &b.pads[i.of as usize].number;
-        let kin: Vec<&Item> = if number.is_empty() { Vec::new() } else {
-            self.parts[i.fp as usize].iter().filter(|&&q| q != k).map(|&q| &b.items[q as usize]).filter(|q| b.pads[q.of as usize].number == *number && q.cu >> l & 1 == 1 && touch(&b.pool, b.shape_on(i, l), b.shape_on(q, l))).collect()
+        // (pads without a number are all of one)
+        let kin: Vec<&Item> = {
+            self.parts[i.fp as usize].iter().filter(|&&q| q != k).map(|&q| &b.items[q as usize]).filter(|q| b.pads[q.of as usize].number == *number && q.cu >> l & 1 == 1 && touch(&b.pool, b.whole_on(i, l), b.whole_on(q, l))).collect()
         };
         if kin.is_empty() {
-            let shape = b.shape_on(i, l);
+            let shape = b.whole_on(i, l);
             let mut best: f64 = f64::NEG_INFINITY;
             for s in shape {
                 // how deep the hole's core stands in this piece of the pad
@@ -757,9 +772,10 @@ impl<'a> Checks<'a> {
                 };
                 best = best.max(depth(h.a).min(depth(h.b)) - h.r as f64);
             }
-            return best.round();
+            // (of a hole larger than its pad KiCad says by how much)
+            return best.round().abs();
         }
-        let copper: Vec<Prim> = std::iter::once(i).chain(kin.iter().copied()).flat_map(|q| b.shape_on(q, l)).copied().collect();
+        let copper: Vec<Prim> = std::iter::once(i).chain(kin.iter().copied()).flat_map(|q| b.whole_on(q, l)).copied().collect();
         let holes: Vec<Prim> = kin.iter().filter_map(|q| q.hole.as_ref()).map(|h| h.prim()).collect();
         let is = |x: f64, y: f64| {
             let q = [Prim::disc(p(x.round() as i32, y.round() as i32), 0)];
@@ -1051,7 +1067,8 @@ impl<'a> Checks<'a> {
             // the margin of a thing's opening on this side; None: the mask covers it, or its part allows bridges
             let opening = |i: &Item| -> Option<i32> {
                 let margin = match i.kind {
-                    Kind::Pad => (i.on >> bit & 1 == 1 && i.on >> cu & 1 == 1).then(|| b.pads[i.of as usize].mask_margin.unwrap_or(s.mask_margin)),
+                    // (also of a pad whose copper is on the other side alone, but for a bare hole)
+                    Kind::Pad => (i.on >> bit & 1 == 1 && (i.on >> cu & 1 == 1 || i.cu != 0)).then(|| b.pads[i.of as usize].mask_margin.unwrap_or(s.mask_margin)),
                     Kind::Via => {
                         let v = &b.vias[i.of as usize];
                         let (own, all) = if side == 0 { (v.tented.0, s.tented.0) } else { (v.tented.1, s.tented.1) };
@@ -1131,11 +1148,12 @@ impl<'a> Checks<'a> {
             // an opening with no copper of its own lays bare whatever lies in it or near it, as another opening does: two nets are one
             // too many. One that is drawn has the board's margin, a pad on the mask alone none
             let lone = b.lines.iter().enumerate().filter(|(_, e)| e.on >> bit & 1 == 1 && e.on >> cu & 1 == 0 && e.what != "text").map(|(k, e)| (Who::Line(k as u32), e.fp, b.line_shape(e), s.mask_margin, e.bx));
-            let pads = b.items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Pad && i.on >> bit & 1 == 1 && i.on >> cu & 1 == 0);
+            let pads = b.items.iter().enumerate().filter(|(_, i)| i.kind == Kind::Pad && i.on >> bit & 1 == 1 && i.on & b.all_cu() == 0);
             let pads = pads.map(|(k, i)| (Who::Item(k as u32), i.fp, b.shape_on(i, cu), 0, i.bx));
             let all: Vec<_> = lone.chain(pads).filter(|l| l.1 == NONE || !b.fps[l.1 as usize].may_bridge).collect();
             for (who, fp, shape, m, bx) in all {
-                let mut first: Option<u32> = None;
+                // (the net of the first thing in it, and which that is where it is no pour)
+                let mut first: Option<(u32, u32)> = None;
                 // (two pads of one number in the opening's own part are one)
                 let one = |x: &Item, y: &Item| fp != NONE && x.fp == fp && y.fp == fp && x.kind == Kind::Pad && y.kind == Kind::Pad && {
                     let n = &b.pads[x.of as usize].number;
@@ -1152,9 +1170,24 @@ impl<'a> Checks<'a> {
                         continue;
                     }
                     match first {
-                        None => first = Some(j),
-                        Some(k) if b.items[k as usize].net != y.net && !one(&b.items[k as usize], y) => self.bridge(side, who, Who::Item(j), y.pos, cu),
+                        None => first = Some((y.net, j)),
+                        Some((net, k)) if net != y.net && !one(&b.items[k as usize], y) => self.bridge(side, who, Who::Item(j), y.pos, cu),
                         _ => {}
+                    }
+                }
+                let mut told: Vec<u32> = Vec::new();
+                for &f in &self.fills_on[cu as usize].clone() {
+                    let fill = &b.fills[f as usize];
+                    let net = b.zones[fill.zone as usize].net;
+                    if net == 0 || first.is_some_and(|q| q.0 == net) || told.contains(&fill.zone) || !fill.bx.grown(m).meets(&bx)
+                        || !shape.iter().any(|s| self.rings[f as usize].gap(&fill.ring, &b.pool, s, m as f64).is_some_and(|g| m == 0 || g.round() < m as f64)) {
+                        continue;
+                    }
+                    told.push(fill.zone);
+                    if first.is_some() {
+                        self.bridge(side, who, Who::Zone(fill.zone, cu), fill.ring[0], cu);
+                    } else {
+                        first = Some((net, NONE));
                     }
                 }
             }
@@ -1236,8 +1269,8 @@ fn crossing(s: &[Prim], t: &[Prim]) -> bool {
     s.iter().any(|a| t.iter().any(|b| a.bx.meets(&b.bx) && lines_meet(a.a, a.b, b.a, b.b)))
 }
 
-/// the points of T nearest to S, every corner and foot of one that is as near as the nearest
-fn nearest_all(pool: &[P], s: &[Prim], t: &[Prim]) -> Vec<P> {
+/// the points of S and T nearest to each other, every corner and foot of one that is as near as the nearest
+fn nearest_pairs(pool: &[P], s: &[Prim], t: &[Prim]) -> Vec<(P, P)> {
     let sides = |q: &Prim| -> Vec<(P, P)> {
         match q.core {
             Core::Poly => {
@@ -1247,7 +1280,7 @@ fn nearest_all(pool: &[P], s: &[Prim], t: &[Prim]) -> Vec<P> {
             _ => vec![(q.a, q.b)],
         }
     };
-    let (mut best, mut out) = (f64::MAX, vec![t[0].a]);
+    let (mut best, mut out) = (f64::MAX, vec![(s[0].a, t[0].a)]);
     for a in s {
         for c in t {
             for &(p0, p1) in &sides(a) {
@@ -1259,7 +1292,7 @@ fn nearest_all(pool: &[P], s: &[Prim], t: &[Prim]) -> Vec<P> {
                         }
                         if d < best + 2.0 {
                             best = best.min(d);
-                            out.push(f);
+                            out.push((q, f));
                         }
                     }
                 }
@@ -1267,6 +1300,11 @@ fn nearest_all(pool: &[P], s: &[Prim], t: &[Prim]) -> Vec<P> {
         }
     }
     out
+}
+
+/// those of T
+fn nearest_all(pool: &[P], s: &[Prim], t: &[Prim]) -> Vec<P> {
+    nearest_pairs(pool, s, t).into_iter().map(|q| q.1).collect()
 }
 
 /// Where KiCad has copper O meet a tied pad T: between two round things half way from middle to middle, else on the middle of a

@@ -127,6 +127,8 @@ pub enum From {
     Least,
     Class(u16),
     Rule(u16),
+    /// the board's least, under a rule that names no size and how grave it is to fall short of it
+    BoardBy(u16),
     /// the class's rule for the two nets of a pair
     Pair(u16),
     Own,
@@ -449,10 +451,9 @@ impl Rules {
             }
         }
         if self.has(K::Clearance) {
+            // (a rule that names no distance keeps the one that held before it)
             for (r, c) in self.fitting(b, K::Clearance, x, Some(y), Some(layer)) {
-                if let Some(v) = c.min {
-                    l = Limit { min: v, from: From::Rule(r) };
-                }
+                l = Limit { min: c.min.unwrap_or(l.min), from: From::Rule(r) };
             }
         }
         for t in [x, y] {
@@ -472,9 +473,7 @@ impl Rules {
         let mut l = Limit { min: least, from: if least > 0.0 { From::Board } else { From::Nothing } };
         if self.has(k) {
             for (r, c) in self.fitting(b, k, x, y, layer) {
-                if let Some(v) = c.min {
-                    l = Limit { min: v, from: From::Rule(r) };
-                }
+                l = Limit { min: c.min.unwrap_or(l.min), from: From::Rule(r) };
             }
         }
         l
@@ -537,9 +536,12 @@ impl Rules {
         }
         if self.has(k) {
             for (r, c) in self.fitting(b, k, x, None, layer) {
-                if let Some(v) = c.min {
-                    lo = Limit { min: v, from: From::Rule(r) };
-                }
+                // (a rule that names no size keeps the one that held before it, and of a ring its name alone is put to it)
+                lo = match c.min {
+                    Some(v) => Limit { min: v, from: From::Rule(r) },
+                    None if matches!(lo.from, From::Rule(_)) || k == K::Ring => Limit { min: lo.min, from: From::Rule(r) },
+                    None => Limit { min: lo.min, from: From::BoardBy(r) },
+                };
                 if let Some(v) = c.max {
                     hi = Limit { min: v, from: From::Rule(r) };
                 }

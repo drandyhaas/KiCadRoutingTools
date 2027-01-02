@@ -63,6 +63,12 @@ impl BoardCheck {
         ]
     }
 
+    /// The track, via, pad or drawing of this UUID as a row's items have it, or None
+    fn item<'py>(&self, py: Python<'py>, uuid: &str) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let k = self.b.items.iter().position(|i| self.b.uuid(i.id) == uuid);
+        k.map(|k| item(py, &self.b, &Who::Item(k as u32))).transpose()
+    }
+
     /// What is wrong with the board under these rules. MINS: Board Setup's least values (mm); CLASSES: the net classes as
     /// [{name, of, clearance, ..}], CLASS_OF: each net's place among them, by `nets()`; DRU: the text of the board's own rules;
     /// SEVERITIES: {kind: severity}, what it does not name an error.
@@ -186,15 +192,7 @@ impl BoardCheck {
                 }
                 let items = PyList::empty(py);
                 for w in &f.who {
-                    let i = PyDict::new(py);
-                    let (id, words, pos) = named(b, w);
-                    i.set_item("uuid", id)?;
-                    i.set_item("description", words)?;
-                    let q = PyDict::new(py);
-                    q.set_item("x", pos.x as f64 * 1e-6)?;
-                    q.set_item("y", pos.y as f64 * 1e-6)?;
-                    i.set_item("pos", q)?;
-                    items.append(i)?;
+                    items.append(item(py, b, w)?)?;
                 }
                 e.set_item("items", items)?;
                 e.set_item("at", (f.at.x as f64 * 1e-6, f.at.y as f64 * 1e-6))?;
@@ -216,6 +214,18 @@ impl BoardCheck {
         }
         Ok(d)
     }
+}
+
+/// One thing of the board as KiCad's report has it
+fn item<'py>(py: Python<'py>, b: &Board, w: &Who) -> PyResult<Bound<'py, PyDict>> {
+    let (id, words, at) = named(b, w);
+    let (i, pos) = (PyDict::new(py), PyDict::new(py));
+    i.set_item("uuid", id)?;
+    i.set_item("description", words)?;
+    pos.set_item("x", at.x as f64 * 1e-6)?;
+    pos.set_item("y", at.y as f64 * 1e-6)?;
+    i.set_item("pos", pos)?;
+    Ok(i)
 }
 
 fn span(b: &Board, cu: Layers) -> String {

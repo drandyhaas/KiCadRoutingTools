@@ -1018,7 +1018,9 @@ impl Board {
             let d = p(dx.round() as i32, dy.round() as i32);
             Hole { a: p(at.x - d.x, at.y - d.y), b: p(at.x + d.x, at.y + d.y), r, cu: self.all_cu() }
         });
+        // (a plated pad has its copper on every layer, whichever it says it is on)
         let cu = on & self.all_cu();
+        let cu = if cu != 0 && x.ty == PadType::Through && hole.is_some() { self.all_cu() } else { cu };
         self.pads.push(x);
         let of = self.pads.len() as u32 - 1;
         self.add(Item { kind: Kind::Pad, net, fp, id, cu, on, pos: at, shape, stack, hole, of, bx: Bx::NONE, own_clr: clr, bare: 0 });
@@ -1263,11 +1265,10 @@ impl Board {
     /// what only the whole file tells: what pads take from their parts
     fn settle(&mut self) {
         for it in &mut self.items {
+            // (an own clearance of 0 is none, and hides its part's)
+            it.own_clr = it.own_clr.or(if it.kind == Kind::Pad { self.fps[it.fp as usize].clr } else { None }).filter(|&v| v > 0);
             if it.kind == Kind::Pad {
                 let f = &self.fps[it.fp as usize];
-                if it.own_clr.is_none() {
-                    it.own_clr = f.clr;
-                }
                 let x = &mut self.pads[it.of as usize];
                 x.mask_margin = x.mask_margin.or(f.mask_margin);
                 x.zone_connect = x.zone_connect.or(f.zone_connect);
@@ -1301,20 +1302,19 @@ impl Board {
             if ends {
                 ring |= i.cu & (i.cu & i.cu.wrapping_neg() | 1 << (63 - i.cu.leading_zeros()));
             }
+            // (what is joined to it, by its hole or on a layer where the ring stays, keeps the ring wherever it has copper itself, but
+            // for another such pad and a pad of the same part)
+            let (stays, hole) = (ring, [i.hole.unwrap().prim()]);
             for &o in of.get(&i.net).map_or(&[][..], |v| v) {
                 let q = &self.items[o as usize];
-                let on = q.cu & i.cu & !ring;
-                // (of two such pads neither keeps the other's ring)
-                let both = i.kind == Kind::Pad && q.kind == Kind::Pad && self.pads[q.of as usize].cut_unused;
-                if o as usize != k && on != 0 && !both && q.bx.meets(&i.bx) {
-                    // (a track has to come to the hole, a pad or via to the ring)
-                    let hole = [i.hole.unwrap().prim()];
-                    for l in 0..self.copper.len() as u8 {
-                        let held = if matches!(q.kind, Kind::Track | Kind::Arc) { &hole[..] } else { self.shape_on(i, l) };
-                        if on >> l & 1 == 1 && super::checks::touch(&self.pool, held, self.shape_on(q, l)) {
-                            ring |= 1 << l;
-                        }
-                    }
+                let none = match q.kind {
+                    Kind::Pad => self.pads[q.of as usize].cut_unused || i.kind == Kind::Pad && q.fp == i.fp,
+                    Kind::Via => self.vias[q.of as usize].cut_unused,
+                    _ => false,
+                };
+                if o as usize != k && !none && q.cu & i.cu & !ring != 0 && q.bx.meets(&i.bx)
+                    && super::checks::layers(q.cu & i.cu).any(|l| super::checks::touch(&self.pool, if stays >> l & 1 == 1 { self.shape_on(i, l) } else { &hole[..] }, self.shape_on(q, l))) {
+                    ring |= q.cu & i.cu;
                 }
             }
             if ring == i.cu {
@@ -1339,6 +1339,11 @@ impl Board {
             self.items[k].stack = n;
             self.items[k].bare = cu & !ring;
         }
+    }
+
+    /// a pad's shape with its ring, also where that is left out
+    pub fn whole_on(&self, it: &Item, layer: u8) -> &[Prim] {
+        if it.bare >> layer & 1 == 1 { &self.prims[it.shape.0 as usize..(it.shape.0 + it.shape.1) as usize] } else { self.shape_on(it, layer) }
     }
 
     pub fn shape_on(&self, it: &Item, layer: u8) -> &[Prim] {
