@@ -126,144 +126,12 @@ def matches_any_pattern(name: str, patterns: List[str]) -> bool:
     return False
 
 
-from geometry_utils import UnionFind, segment_to_segment_distance, segments_intersect
+from geometry_utils import UnionFind
 
 
 def points_match(x1: float, y1: float, x2: float, y2: float, tolerance: float = 0.02) -> bool:
     """Check if two points are within tolerance."""
     return abs(x1 - x2) < tolerance and abs(y1 - y2) < tolerance
-
-
-class SpatialIndex:
-    """Grid-based spatial index for fast proximity queries."""
-
-    def __init__(self, cell_size: float = 1.0):
-        self.cell_size = cell_size
-        self.grid = defaultdict(list)  # (gx, gy, layer) -> list of (x, y, point_id, size)
-
-    def _cell(self, x: float, y: float) -> Tuple[int, int]:
-        return (int(x // self.cell_size), int(y // self.cell_size))
-
-    def add(self, x: float, y: float, layer: str, point_id: int, size: float):
-        cs = self.cell_size
-        self.grid[(int(x // cs), int(y // cs), layer)].append((x, y, point_id, size))
-
-    def query_nearby(self, x: float, y: float, layer: str, radius: float):
-        """Return all points within radius on the same layer."""
-        cs = self.cell_size
-        gx, gy = int(x // cs), int(y // cs)
-        # Check neighboring cells based on radius
-        n = int(radius / cs) + 1
-        if (2 * n + 1) ** 2 > len(self.grid):
-            # (more cells in reach than hold a point -- a pad as large as the board asks for all of them: those that hold one, in the same order)
-            grid = self.grid
-            return [p for k in sorted(k for k in grid if k[2] == layer and abs(k[0] - gx) <= n and abs(k[1] - gy) <= n) for p in grid[k]]
-        get = self.grid.get
-        results = []
-        ext = results.extend
-        for cx in range(gx - n, gx + n + 1):
-            for cy in range(gy - n, gy + n + 1):
-                cell = get((cx, cy, layer))
-                if cell:
-                    ext(cell)
-        return results
-
-
-class SegmentIndex:
-    """Grid-based spatial index for segments.
-
-    A SLANTED TRACK STANDS IN THE CELLS ITS LINE GOES THROUGH, not in all of
-    the box round it: one of 40 mm at 45 degrees was put into thousands, and a
-    net's index was the most of its connectivity check. What a point reaches
-    has a cell among those round the point's own, for its reach is less than a
-    cell's width. `boxes`: every cell of the box, for whoever asks in which
-    order the boxes come to share them."""
-
-    def __init__(self, cell_size: float = 1.0, boxes: bool = False):
-        self.cell_size = cell_size
-        self.boxes = boxes
-        self.grid = defaultdict(list)  # (gx, gy, layer) -> list of (seg, seg_start_id)
-        self.first = {}         # id(seg) -> the lowest cell of its box, and the how manieth it is
-        self.slanted = set()    # id(seg) of those that stand in the cells of their line alone
-
-    def _cells_for_segment(self, seg) -> List[Tuple[int, int]]:
-        """Return all grid cells that a segment passes through."""
-        x1, y1, x2, y2 = seg.start_x, seg.start_y, seg.end_x, seg.end_y
-        gx1, gy1 = int(min(x1, x2) // self.cell_size), int(min(y1, y2) // self.cell_size)
-        gx2, gy2 = int(max(x1, x2) // self.cell_size), int(max(y1, y2) // self.cell_size)
-        cells = []
-        for gx in range(gx1, gx2 + 1):
-            for gy in range(gy1, gy2 + 1):
-                cells.append((gx, gy))
-        return cells
-
-    def add(self, seg, seg_start_id: int):
-        # `_cells_for_segment`'s cells, in its order, without the list.
-        cs = self.cell_size
-        x1, y1, x2, y2 = seg.start_x, seg.start_y, seg.end_x, seg.end_y
-        if x1 > x2:
-            x1, x2 = x2, x1
-        if y1 > y2:
-            y1, y2 = y2, y1
-        gx1, gx2 = int(x1 // cs), int(x2 // cs) + 1
-        gy1, gy2 = int(y1 // cs), int(y2 // cs) + 1
-        layer = seg.layer
-        grid = self.grid
-        item = (seg, seg_start_id)
-        self.first[id(seg)] = gx1, gy1, len(self.first)
-        if gx2 - gx1 > 3 and gy2 - gy1 > 3 and not self.boxes:
-            # (the line's cells column by column, a hundredth of a cell wider for the rounding)
-            self.slanted.add(id(seg))
-            up = (seg.end_y - seg.start_y) / (seg.end_x - seg.start_x)
-            for gx in range(gx1, gx2):
-                a = seg.start_y + ((gx - 0.01) * cs - seg.start_x) * up
-                b = seg.start_y + ((gx + 1.01) * cs - seg.start_x) * up
-                if a > b:
-                    a, b = b, a
-                for gy in range(max(gy1, int((a - 0.01 * cs) // cs)), min(gy2, int((b + 0.01 * cs) // cs) + 1)):
-                    grid[(gx, gy, layer)].append(item)
-            return
-        for gx in range(gx1, gx2):
-            for gy in range(gy1, gy2):
-                grid[(gx, gy, layer)].append(item)
-
-    def query_at(self, x: float, y: float, layer: str):
-        """Return all segments that might contain point (x, y) on layer."""
-        gx, gy = int(x // self.cell_size), int(y // self.cell_size)
-        return self.grid.get((gx, gy, layer), [])
-
-    def query_near(self, x: float, y: float, layer: str, radius: float = None):
-        """Like query_at but over the cell neighbourhood, deduped - for
-        proximity tests whose tolerance (a track width) can cross a cell
-        edge. `radius` widens the ring: a big via's barrel credit reaches
-        (via_size + track_width)/2, which exceeds one 1.0mm cell (the
-        silent-miss review finding). They come in the order in which their
-        boxes do, cell by cell: the first joint made names a part."""
-        gx, gy = int(x // self.cell_size), int(y // self.cell_size)
-        r = 1
-        if radius is not None and radius > self.cell_size:
-            r = int(radius // self.cell_size) + 1
-        seen = set()
-        add = seen.add
-        out = []
-        app = out.append
-        get = self.grid.get
-        for cx in range(gx - r, gx + r + 1):
-            for cy in range(gy - r, gy + r + 1):
-                cell = get((cx, cy, layer))
-                if not cell:
-                    continue
-                for item in cell:
-                    k = id(item[0])
-                    if k not in seen:
-                        add(k)
-                        app(item)
-        if self.slanted and len(out) > 1 and not self.slanted.isdisjoint(seen):
-            def place(item, first=self.first, x0=gx - r, y0=gy - r):
-                x1, y1, n = first[id(item[0])]
-                return x1 if x1 > x0 else x0, y1 if y1 > y0 else y0, n
-            out.sort(key=place)
-        return out
 
 
 def point_on_segment(px: float, py: float, x1: float, y1: float, x2: float, y2: float, tolerance: float = 0.02) -> bool:
@@ -1310,6 +1178,11 @@ def _open_pads(pad_roots, pad_locations, main_root):
     return list(out.values())
 
 
+#: What a point of the net is, as the compiled router numbers them (joins.rs)
+_KINDS = 'segment_start', 'segment_end', 'via', 'pad'
+_A_PAD = 3
+
+
 def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via],
                            pads: List[Pad], zones: List[Zone] = None,
                            tolerance: float = 0.02,
@@ -1385,37 +1258,6 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     if zones is None:
         zones = []
     _zone_blob_fallback = False
-    uf = UnionFind()
-    # Record every union as an edge in parallel with uf (which still drives this
-    # call's result unchanged). A caller can then re-evaluate connectivity with
-    # some segments EXCLUDED -- without rebuilding the expensive spatial graph --
-    # by dropping edges that touch the excluded segments' endpoint points. Segment
-    # i's two endpoints are the first points created, so they are point ids 2i and
-    # 2i+1 (see the segment loop below). Only PAD roots decide connectivity, so an
-    # excluded segment's now-isolated points are harmless. Used by the cleanup
-    # loops (prune_grazing_segments et al.) that otherwise call this per candidate
-    # removal -- O(net_size x candidates) -> O(net_size + candidates) (#263).
-    edges = []
-
-    def _union(a, b):
-        uf.union(a, b)
-        edges.append((a, b))
-
-    # Detect all copper layers from segments, vias, and pads
-    copper_layer_set = set()
-    for seg in segments:
-        if seg.layer.endswith('.Cu'):
-            copper_layer_set.add(seg.layer)
-    for via in vias:
-        if via.layers:
-            for layer in via.layers:
-                if layer.endswith('.Cu'):
-                    copper_layer_set.add(layer)
-    for pad in pads:
-        for layer in pad.layers:
-            # Skip wildcards like "*.Cu" - they don't represent actual layers
-            if layer.endswith('.Cu') and not layer.startswith('*'):
-                copper_layer_set.add(layer)
     # A zone layer is cross-checked against the board's OWN copper layers, not
     # merely tested for a '.Cu' suffix (#run11). route_planes once accepted a
     # net:layer pair as a layer name and wrote (layer "GND:B.Cu") into the zone:
@@ -1428,6 +1270,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     # every zone rejected.
     _board_copper = set(getattr(getattr(pcb_data, 'board_info', None),
                                 'copper_layers', None) or ())
+    zone_layers = []
     for zone in zones:
         if not zone.layer.endswith('.Cu'):
             continue
@@ -1441,141 +1284,42 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                       f"pair passed to route_planes --plane-layers writes exactly "
                       f"this.")
             continue
-        copper_layer_set.add(zone.layer)
+        zone_layers.append(zone.layer)
 
-    # Sort layers: F.Cu first, then In*.Cu in order, then B.Cu last
-    def layer_sort_key(layer):
-        if layer == 'F.Cu':
-            return (0, 0)
-        elif layer == 'B.Cu':
-            return (2, 0)
-        elif layer.startswith('In') and layer.endswith('.Cu'):
-            try:
-                num = int(layer[2:-3])  # Extract number from 'InX.Cu'
-                return (1, num)
-            except ValueError:
-                return (1, 999)
-        else:
-            return (3, 0)
-
-    all_copper_layers = sorted(copper_layer_set, key=layer_sort_key)
-    if not all_copper_layers:
-        all_copper_layers = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']  # Fallback
-
-    # Collect all points with their actual coordinates and size info
-    # Each point: (x, y, layer, point_id, size, type, extra_info)
-    all_points = []
-    point_id = 0
-    point_info = {}  # Maps point_id to descriptive info
-
-    # Add segment endpoints. A board-level copper GRAPHIC conducts as KiCad
-    # 10 has it (`conducting_stroke`): its stroke joins like a track, at its
-    # drawn width, and a filled one's interior is credited below. Footprint
-    # copper conducts nothing; it keeps its two point ids (callers rely on
-    # "segment i -> ids 2i / 2i+1") and stays out of the join graph.
-    strokes = [conducting_stroke(s) for s in segments]
-    for seg_idx, seg in enumerate(segments):
-        seg = strokes[seg_idx]
-        if seg is None:
-            point_id += 2
-            continue
-        start_id = point_id
-        all_points.append((seg.start_x, seg.start_y, seg.layer, start_id, seg.width))
-        point_info[start_id] = ('segment_start', seg_idx, seg.layer, seg.start_x, seg.start_y)
-        point_id += 1
-        end_id = point_id
-        all_points.append((seg.end_x, seg.end_y, seg.layer, end_id, seg.width))
-        point_info[end_id] = ('segment_end', seg_idx, seg.layer, seg.end_x, seg.end_y)
-        point_id += 1
-        # Connect segment's own endpoints
-        _union(start_id, end_id)
-
-    # Add vias - they connect all layers at one location
-    via_repr_id = {}        # via_idx -> a representative point id (layers all unioned)
-    via_point_ids = {}      # via_idx -> every point id of the via (one per layer)
-    via_copper_layers = {}  # via_idx -> set of copper layers the via spans
-    for via_idx, via in enumerate(vias):
-        # A through via joins every layer whatever pair it carries; a typed
-        # blind/micro via the run between its ends -- not just its two ends
-        # (found reviewing #1268).
-        from geometry_utils import via_copper_layers as _via_cu
-        via_layers = _via_cu(via, all_copper_layers) or all_copper_layers
-
-        via_size = getattr(via, 'size', 0.6)  # Default via size if not available
-        via_ids = []
-        for layer in via_layers:
-            all_points.append((via.x, via.y, layer, point_id, via_size))
-            point_info[point_id] = ('via', via_idx, layer, via.x, via.y)
-            via_ids.append(point_id)
-            point_id += 1
-        # Connect all via layers together
-        for vid in via_ids[1:]:
-            _union(via_ids[0], vid)
-        if via_ids:
-            via_repr_id[via_idx] = via_ids[0]
-            via_point_ids[via_idx] = list(via_ids)
-            via_copper_layers[via_idx] = {l for l in via_layers if l.endswith('.Cu')}
-
-    # Add pads (use a reasonable default size for pads)
-    # Through-hole pads span multiple layers and should connect them (like vias)
-    pad_ids = []
-    pad_locations = []
-    copper_layers = set(all_copper_layers)
-    pad_repr_id = {}      # pad_idx -> a representative point id (its layers are all unioned)
-    pad_copper_layers = {}  # pad_idx -> set of copper layers the pad actually occupies
-    for pad_idx, pad in enumerate(pads):
-        # Expand wildcard layers like "*.Cu" to actual copper layers
-        expanded_layers = expand_pad_layers(pad.layers, all_copper_layers)
-        this_pad_ids = []  # Track all layer points for this pad
-        this_pad_layers = set()
-        for layer in expanded_layers:
-            if layer not in copper_layers:
-                continue
-            # Generic point-point tolerance is size/4 (below). The pad's REAL
-            # size here radially over-credited large/elongated pads (a 9mm
-            # custom tab pulled anything within 2.3mm of its CENTER into the
-            # net -- the 0708d collapse regression); every large-pad case the
-            # real size was for is now covered by the EXACT rules below
-            # (#195 endpoint-in-pad, #89 via-in-pad, #346 pad-pad overlap),
-            # so pad points keep only the small flat tolerance, and of a tiny
-            # pad only what stands NEAR_COPPER of its outline (below).
-            # strict view: the flat proximity radius is exactly the
-            # credit that merged fragments a pad never touches -- the exact
-            # rules below still connect every REAL pad attachment.
-            pad_size = 0.0 if strict_fragments else 0.4
-            all_points.append((pad.global_x, pad.global_y, layer, point_id, pad_size))
-            point_info[point_id] = ('pad', pad_idx, layer, pad.global_x, pad.global_y, pad.component_ref)
-            pad_ids.append(point_id)
-            pad_locations.append((pad.global_x, pad.global_y, layer, pad.component_ref))
-            this_pad_ids.append(point_id)
-            this_pad_layers.add(layer)
-            point_id += 1
-        # Connect all layers of this pad together (through-hole pads act like vias)
-        for pid in this_pad_ids[1:]:
-            _union(this_pad_ids[0], pid)
-        if this_pad_ids:
-            pad_repr_id[pad_idx] = this_pad_ids[0]
-            pad_copper_layers[pad_idx] = this_pad_layers
-    pad_hole_only = {}    # pad_idx -> layers joined only through the hole
-    if unflashed_hole_only:
-        # Local import (connectivity pulls in the routing config stack); every
-        # use below is gated on pad_hole_only, which stays empty without it.
-        from connectivity import pad_unflashed_layers, copper_reaches_pad_hole
-        for pad_idx, _layers in pad_copper_layers.items():
-            _h = pad_unflashed_layers(pads[pad_idx], _layers)
-            if _h:
-                pad_hole_only[pad_idx] = _h
-
-    # A pad whose zone connection resolves to NONE for a zone (a pad or
-    # footprint `(zone_connect 0)`, or the zone's `connect_pads no`) never
-    # touches that zone's fill in KiCad: the filler knocks it out like foreign
-    # copper, so it joins the net only through tracks, vias or pads.
+    # THE GEOMETRY IS THE COMPILED ROUTER'S (rust_router/src/joins.rs). A net's points are the ends of its tracks (the points 2i and 2i + 1 of segment i; a copper
+    # graphic of the board conducts as KiCad 10 has it, `conducting_stroke`; a part's own copper keeps its two ids and joins nothing), its vias and its pads, on each
+    # copper layer they have. Every joint found between two of them is an edge, in the order in which it is found, so that a caller can ask what stays joined without some
+    # of the tracks by dropping the edges that touch their points (#263): only the pads' roots decide, and a point left alone harms nothing. What joins two points:
+    #
+    #   * a track has two ends; a via's and a plated pad's copper is one on all its layers (a through via joins every layer, whatever pair it carries; a blind or
+    #     buried one the run between its ends);
+    #   * a pour, below: the one rule that is Python's;
+    #   * NEARNESS on one layer: within a quarter of the larger of the two widths, `tolerance` at the least. A pad's point counts as 0.4 mm wide and not as the
+    #     pad's size, by which a 9 mm tab pulled anything within 2.3 mm of its middle into the net; of a smaller pad only what stands NEAR_COPPER of its outline joins.
+    #     The strict view credits no pad by nearness: that is what merged fragments a pad never touches;
+    #   * two pads whose copper MEETS (`_pads_join`), by their exact shapes, however far apart their middles stand: an exposed pad and the thermal pads at its corners
+    #     (#108). By circles alone two pads 0.3 mm apart were one, and a module's open pads were hidden from the grade and from the router that trusts this graph
+    #     (#346). Any gap between two pads is a link to route, whatever the tolerance (#1157);
+    #   * a VIA whose copper overlaps a pad's outline on a layer they share (#89): at the end of a long pad it stands far from the middle, and one off the middle of a
+    #     small round pad can have its centre just outside it, while KiCad grades the two connected. The margin is the via's radius less an epsilon, or `via_in_pad_margin`;
+    #   * a track that ENDS with its round cap in a pad's outline (#195: a route that lands in a large through-hole pad stops far from its middle);
+    #   * a track that passes THROUGH a pad, neither end near it (#479: a tap of the fan-out threading a pad on its way out graded open, while the router's choice of ends
+    #     dropped it as connected already, so that no retry did anything). The credit is KiCad's: the track's copper overlaps the pad's anywhere (`track_reaches_pad`,
+    #     which connectivity._pad_on_group asks as well). A disc about the pad's middle had left a track open that crossed a 2 x 2 mm pad 0.7 mm off it (#1279);
+    #   * a point on the BODY of a track of its layer. The end of a track is round, so it overlaps the other's copper where the middle lines stand nearer than half of both
+    #     widths: two 0.1 mm tracks whose ends stand 0.05 mm apart share a lens 0.087 mm wide, which KiCad counts as connected (#285). Ends that just touch are no
+    #     joint, and do not turn into one by the last digit when the file is written and read. A via's barrel overlaps within its radius and half the track (#217: a stub
+    #     that ended inside the barrel graded as a split net). The strict view wants STRICT_JOINT_OVERLAP of copper -- two broad rail tips a hair apart are two FRAGMENTS
+    #     to a planner -- but joins a middle line inside a barrel too, as it does a track's end inside a pad (#1045): for a track under twice that overlap the lens alone
+    #     is stricter than the removal model, and a via's connector was pruned that left an open net;
+    #   * two tracks of a layer whose middle lines CROSS: neither ends on the other (a load track across a Kelvin sense trace graded as two islands, #1279). Two straight
+    #     tracks that do not cross are nearest at an end of one of them, which the rule before credits.
+    #
+    # On a layer that a pad's mode for unconnected layers removes, with `unflashed_hole_only`, its HOLE stands for its outline in these rules.
     from kicad_parser import pad_joins_zone as _pad_joins_zone
-
-    def _pad_refused_by_zone(pid, zone):
-        info = point_info.get(pid)
-        return bool(info and info[0] == 'pad'
-                    and not _pad_joins_zone(pads[info[1]], zone))
+    from routing_utils import _kernels
+    joins = _kernels().NetJoins(segments, vias, pads, zone_layers, tolerance, STRICT_JOINT_OVERLAP if strict_fragments else None, via_in_pad_margin,
+                                unflashed_hole_only, pad_on_layer, pad_drill_capsule, NEAR_COPPER, PAD_JOIN_EPS)
 
     # Connect points through zones (power planes)
     # All points on the same layer that are inside the same zone are connected
@@ -1603,61 +1347,59 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         except Exception as _e:
             _zm, _why = None, f'{type(_e).__name__}: {_e}'.rstrip(': ')
         _unread = _zm is None and (fill_model_for is not None or pcb_data is not None)
-        # Find all points on this zone's layer
-        points_on_layer = [(x, y, layer, pid, size) for x, y, layer, pid, size in all_points
-                           if layer == zone_layer]
 
         # Find which points are inside the zone polygon (item 7: one
         # vectorized ray cast for the whole layer's points, then the model /
         # validator logic only on the inside ones -- mask byte-identical).
         points_in_zone = []   # legacy blob (no model verdict)
         points_by_comp = {}   # fill component id -> [pid]
-        _pxs = [p[0] for p in points_on_layer]
-        _pys = [p[1] for p in points_on_layer]
+        _pids, _pxs, _pys, _sizes, _kinds, _of, _ = joins.points(zone_layer)
         _mask = points_in_polygon_mask(_pxs, _pys, zone.polygon)
         # A zone's cut-outs (Zone.holes) are not pour: copper in one is not
         # on the zone, whatever its outline says (KiCad never fills a hole).
         for _hole in (getattr(zone, 'holes', None) or ()):
             if _mask.any():
                 _mask &= ~points_in_polygon_mask(_pxs, _pys, _hole)
-        for _in_poly, (x, y, layer, pid, size) in zip(_mask, points_on_layer):
-            if _in_poly and _pad_refused_by_zone(pid, zone):
-                continue   # zone connection NONE: KiCad keeps the fill off it
-            if _in_poly:
-                # Removal gates pass a fill validator (#outline-over-credit,
-                # bitaxe Q2): outline membership only counts where real fill
-                # can provably exist. GRADING callers pass None and keep the
-                # permissive outline credit.
-                if zone_credit_validator is not None and \
-                        not zone_credit_validator(x, y, zone.layer):
+        for pid, x, y, size, _kind, _nth in zip(*(a[_mask].tolist() for a in (_pids, _pxs, _pys, _sizes, _kinds, _of))):
+            # A pad whose zone connection resolves to NONE for a zone (a pad or
+            # footprint `(zone_connect 0)`, or the zone's `connect_pads no`) never
+            # touches that zone's fill in KiCad: the filler knocks it out like foreign
+            # copper, so it joins the net only through tracks, vias or pads.
+            if _kind == _A_PAD and not _pad_joins_zone(pads[_nth], zone):
+                continue
+            # Removal gates pass a fill validator: outline membership only counts where real fill
+            # can provably exist. GRADING callers pass None and keep the
+            # permissive outline credit.
+            if zone_credit_validator is not None and \
+                    not zone_credit_validator(x, y, zone.layer):
+                continue
+            if _unread:
+                unread_points.setdefault(zone_idx, []).append(pid)
+                continue
+            if _zm is None:
+                _on = None
+            elif _kind == _A_PAD:
+                # (as KiCad joins it: wherever the pour meets its copper)
+                _on = _zm.pad_pieces(pads[_nth])
+            else:
+                _c = _zm.query_component(x, y, size=size)
+                _on = None if _c is None else (_c,) if _c else ()
+            if _on is None:
+                if strict_fragments and _zm is not None:
+                    # strict view: a model EXISTS but cannot vouch for
+                    # this point (out of bbox) -> no credit. This is the
+                    # pruned-island over-credit class.
                     continue
-                if _unread:
-                    unread_points.setdefault(zone_idx, []).append(pid)
-                    continue
-                if _zm is None:
-                    _on = None
-                elif point_info[pid][0] == 'pad':
-                    # (as KiCad joins it: wherever the pour meets its copper)
-                    _on = _zm.pad_pieces(pads[point_info[pid][1]])
-                else:
-                    _c = _zm.query_component(x, y, size=size)
-                    _on = None if _c is None else (_c,) if _c else ()
-                if _on is None:
-                    if strict_fragments and _zm is not None:
-                        # strict view: a model EXISTS but cannot vouch for
-                        # this point (out of bbox) -> no credit. This is the
-                        # pruned-island over-credit class.
-                        continue
-                    if strict_fragments:
-                        # no model at all (no board handed over):
-                        # keep the legacy blob but DISCLOSE it -- callers
-                        # print a degraded-credit note off the graph flag.
-                        _zone_blob_fallback = True
-                    points_in_zone.append(pid)
-                else:
-                    # (none: the fill provably does not touch this point, no credit)
-                    for _c in _on:
-                        points_by_comp.setdefault(_c, []).append(pid)
+                if strict_fragments:
+                    # no model at all (no board handed over):
+                    # keep the legacy blob but DISCLOSE it -- callers
+                    # print a degraded-credit note off the graph flag.
+                    _zone_blob_fallback = True
+                points_in_zone.append(pid)
+            else:
+                # (none: the fill provably does not touch this point, no credit)
+                for _c in _on:
+                    points_by_comp.setdefault(_c, []).append(pid)
 
         if _unread and unread_points.get(zone_idx):
             unread_pours.append((zone_layer, _why or 'no fill model'))
@@ -1668,16 +1410,14 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 _pids.sort(reverse=True)    # the hub: a pad's or via's point
             points_in_zone.sort(reverse=True)
         for _pids in points_by_comp.values():
-            for pid in _pids[1:]:
-                _union(_pids[0], pid)
+            joins.join([(_pids[0], pid) for pid in _pids[1:]])
         # Legacy blob: union together and onto the PLANE component (largest),
         # preserving old permissive semantics for unanswerable points.
         _main = _zm.largest_component() if _zm is not None else 0
         if points_in_zone:
-            for pid in points_in_zone[1:]:
-                _union(points_in_zone[0], pid)
+            joins.join([(points_in_zone[0], pid) for pid in points_in_zone[1:]])
             if _main in points_by_comp:
-                _union(points_by_comp[_main][0], points_in_zone[0])
+                joins.join([(points_by_comp[_main][0], points_in_zone[0])])
         # Representative point for this zone's copper component, so a graph
         # consumer (plane_component_oracle) can tell which component IS the
         # plane vs. a floating same-net island. With the fill model this is
@@ -1689,297 +1429,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         elif points_by_comp:
             zone_repr_id[zone_idx] = next(iter(points_by_comp.values()))[0]
 
-    # Connect all points that are within tolerance on the same layer
-    # Use spatial index for O(n) average instead of O(n²).
-    # The pair tolerance below is max(size1, size2)/4 (floored at `tolerance`),
-    # so the widest ring any pair can need is max_point_size/4 — using that
-    # exact bound instead of a fixed 1.0, and sizing the index cells to it so
-    # the 3x3-cell scan spans ~3x the radius rather than 3 mm, keeps this loop
-    # proportional to real neighbours on dense plane fill (issue #363: the
-    # fixed radius/cell made it dominate plane-step runtime).
-    def _off_its_copper(pid, x, y):
-        """Is point `pid` a real pad's, and (x, y), near its centre, off its
-        copper by more than NEAR_COPPER?"""
-        kind, idx, layer = point_info[pid][:3]
-        if kind != 'pad' or _pad_is_point(pads[idx]):
-            return False
-        return not _point_in_pad(x, y, pad_on_layer(pads[idx], layer, joins=True), margin=NEAR_COPPER)
-
-    max_point_size = max((p[4] for p in all_points), default=0.0)
-    max_tolerance = max(max_point_size / 4, tolerance)
-    point_index = SpatialIndex(cell_size=max(max_tolerance * 1.01, 0.05))
-    for x, y, layer, pid, size in all_points:
-        point_index.add(x, y, layer, pid, size)
-    for x1, y1, l1, id1, size1 in all_points:
-        # Query nearby points on same layer
-        for x2, y2, id2, size2 in point_index.query_nearby(x1, y1, l1, max_tolerance):
-            if id2 <= id1:  # Avoid duplicate checks
-                continue
-            # Use max(size1, size2) / 4, but at least the minimum tolerance
-            point_tolerance = max(max(size1, size2) / 4, tolerance)
-            if points_match(x1, y1, x2, y2, point_tolerance) and not (
-                    _off_its_copper(id1, x2, y2) or _off_its_copper(id2, x1, y1)):
-                _union(id1, id2)
-
-    # Same-net pads whose copper physically overlaps are connected even when
-    # their centres sit further apart than the tight point tolerance above —
-    # e.g. a large exposed-pad EP and the thermal-via pads scattered near its
-    # corners (issue #108). Bounding circles prune candidates; the union
-    # itself needs the exact shape-vs-shape overlap test — circle distance
-    # alone joined 1.5x0.7 rect pads a full 0.3 mm apart, hiding genuinely
-    # unrouted castellated-module pads from both the grader and the
-    # multipoint router that trusts this graph (issue #346).
-    if len(pad_repr_id) > 1:
-        pad_reach = {idx: _pad_bounding_radius(pads[idx])
-                     for idx in pad_repr_id}
-        max_pad_reach = max(pad_reach.values())
-        pad_center_index = SpatialIndex(cell_size=1.0)
-        for idx in pad_repr_id:
-            pad = pads[idx]
-            pad_center_index.add(pad.global_x, pad.global_y, 'pad', idx, pad_reach[idx])
-        for idx in pad_repr_id:
-            pad = pads[idx]
-            query_radius = pad_reach[idx] + max_pad_reach + tolerance
-            for x2, y2, jdx, _ in pad_center_index.query_nearby(
-                    pad.global_x, pad.global_y, 'pad', query_radius):
-                if jdx <= idx:  # Avoid duplicate checks / self
-                    continue
-                other = pads[jdx]
-                # Copper only shares a layer when both pads occupy it (a
-                # drilled pad spans every copper layer, like a via).
-                if other.drill <= 0 and pad.drill <= 0:
-                    if not (pad_copper_layers[idx] & pad_copper_layers[jdx]):
-                        continue
-                reach = pad_reach[idx] + pad_reach[jdx] + tolerance
-                dx = pad.global_x - other.global_x
-                dy = pad.global_y - other.global_y
-                # Physical, not `tolerance` (#1157): a positive gap between
-                # two pads is a link to route, whatever the point tolerance.
-                if dx * dx + dy * dy <= reach * reach and \
-                        _pads_join(pad, other, tolerance):
-                    _union(pad_repr_id[idx], pad_repr_id[jdx])
-
-    # A via dropped *inside* an SMD pad's copper connects that pad even when the
-    # via centre is offset from the pad centre — e.g. a via-in-pad at the end of
-    # a 0.6×1.95 mm plane pad sits >0.15 mm from the centre, so the tight
-    # centre-to-centre proximity test above misses it and the pad reads as
-    # unconnected despite a physical via in it (issue #89 via-in-pad subcase).
-    # Union a via to a pad whenever the via COPPER overlaps the pad outline
-    # and they share a copper layer. Center-containment is not enough: a
-    # via-in-pad placed off-centre on a small circular pad can have its
-    # centre just outside the outline while the barrel overlaps the pad
-    # copper by >0.1mm -- KiCad grades that connected (kuchen /PWR1V2
-    # U1: via centre 0.283mm from a 0.42 circle pad centre, 0.137mm real
-    # copper overlap, kicad-cli reports 0 unconnected; the old rule made it
-    # a phantom incomplete net). Same overlap-credit semantics as the #285
-    # endpoint-cap rule below: margin = via radius (less epsilon), so the
-    # strict width-clamped twin keeps its tight gate automatically.
-    if via_repr_id and pad_repr_id:
-        via_pos_index = SpatialIndex(cell_size=1.0)
-        max_via_r = 0.0
-        for via_idx in via_repr_id:
-            v = vias[via_idx]
-            vsize = getattr(v, 'size', 0.6)
-            max_via_r = max(max_via_r, vsize / 2)
-            via_pos_index.add(v.x, v.y, '_via', via_idx, vsize)
-        for pad_idx in pad_repr_id:
-            pad = pads[pad_idx]
-            reach = max(pad.size_x, pad.size_y) / 2 + tolerance + max_via_r
-            for vx, vy, via_idx, vsize in via_pos_index.query_nearby(
-                    pad.global_x, pad.global_y, '_via', reach):
-                _shared = via_copper_layers[via_idx] & pad_copper_layers[pad_idx]
-                if not _shared:
-                    continue
-                _m = (max(vsize / 2 - 1e-6, tolerance)
-                      if via_in_pad_margin is None
-                      else max(via_in_pad_margin, tolerance))
-                if _shared <= pad_hole_only.get(pad_idx, set()):
-                    if copper_reaches_pad_hole(vx, vy, _m, pad):
-                        _union(pad_repr_id[pad_idx], via_repr_id[via_idx])
-                elif any(_point_in_pad(vx, vy, pad_on_layer(pad, _l, joins=True),
-                                       margin=_m)
-                         for _l in sorted(_shared - pad_hole_only.get(pad_idx, set()))):
-                    _union(pad_repr_id[pad_idx], via_repr_id[via_idx])
-
-    # A track that *ends inside* a pad's copper outline connects that pad even
-    # when the endpoint is offset from the pad centre by more than the tight
-    # centre-to-centre tolerance above — e.g. a route landing in a large
-    # through-hole connector pad enters the annular ring but stops well over
-    # size/4 from the pad centre, so the proximity test misses it though the
-    # copper physically touches (issue #195). Mirror the via-in-pad rule onto
-    # segment endpoints: union a pad to any segment endpoint that lies within the
-    # pad outline on a copper layer the pad occupies.
-    if pad_repr_id and segments:
-        endpoint_index = SpatialIndex(cell_size=1.0)
-        for seg_idx, seg in enumerate(strokes):
-            if seg is None:
-                continue  # footprint copper conducts nothing (see above)
-            if seg.layer.endswith('.Cu'):
-                endpoint_index.add(seg.start_x, seg.start_y, seg.layer, seg_idx * 2, seg.width)
-                endpoint_index.add(seg.end_x, seg.end_y, seg.layer, seg_idx * 2 + 1, seg.width)
-        for pad_idx in pad_repr_id:
-            pad = pads[pad_idx]
-            reach = max(pad.size_x, pad.size_y) / 2 + tolerance
-            for layer in pad_copper_layers[pad_idx]:
-                for ex, ey, eid, ewidth in endpoint_index.query_nearby(
-                        pad.global_x, pad.global_y, layer, reach):
-                    # The endpoint's round cap (radius width/2) physically
-                    # overlaps the pad whenever it reaches the outline --
-                    # same overlap-credit semantics as the #285 endpoint-cap
-                    # rule (the strict twin clamps widths, so the strict
-                    # graph keeps its tight gate automatically).
-                    _m = max(ewidth / 2 - 1e-6, tolerance)
-                    if layer in pad_hole_only.get(pad_idx, ()):
-                        if copper_reaches_pad_hole(ex, ey, _m, pad):
-                            _union(pad_repr_id[pad_idx], eid)
-                    elif _point_in_pad(ex, ey, pad_on_layer(pad, layer, joins=True),
-                                       margin=_m):
-                        _union(pad_repr_id[pad_idx], eid)
-
-    # Build spatial index for segments. Cell size = the widest credit reach
-    # any point below can need, so every query below is a single 3x3-cell
-    # ring — on 0.05mm-pitch plane fill the old fixed 1mm cells held hundreds
-    # of segments each and this loop dominated plane-step runtime (#363).
-    max_seg_width = max((seg.width for seg in strokes if seg is not None),
-                        default=0.0)
-    _max_reach = max((max_point_size + max_seg_width) / 2, tolerance)
-    seg_index = SegmentIndex(cell_size=max(_max_reach * 1.01, 0.05))
-    for seg_idx, seg in enumerate(strokes):
-        if seg is None:
-            continue  # footprint copper: no T-junction/through-pad credit
-        seg_start_id = seg_idx * 2
-        seg_index.add(seg, seg_start_id)
-
-    # A track that passes THROUGH a pad mid-span connects it even though
-    # neither endpoint lands anywhere near the pad -- e.g. a fanout tap
-    # threading a capacitor pad on its way out (steppenprobe C7, #479): both
-    # endpoints sat >1mm outside, the endpoint rule above missed it, and the
-    # pad graded as a phantom disconnect while the router's terminal selector
-    # (correctly) dropped it as already connected -- so every retry did
-    # nothing and the board could never grade complete. The credit is
-    # KiCad's: the track's copper overlaps the pad's real copper anywhere
-    # (track_reaches_pad), and connectivity._pad_on_group asks the same
-    # question, so the two cannot disagree the way #479 did. It used to be a
-    # disc of a quarter of the pad's short side about its centre, which left
-    # a track crossing a 2 x 2 mm pad 0.7 mm off centre open while KiCad
-    # connects it (a Kelvin sense trace across a same-net pad, #1279).
-    if pad_repr_id and segments:
-        for pad_idx in pad_repr_id:
-            pad = pads[pad_idx]
-            px, py = pad.global_x, pad.global_y
-            reach_pad = _pad_bounding_radius(pad)
-            for layer in pad_copper_layers[pad_idx]:
-                if layer in pad_hole_only.get(pad_idx, ()):
-                    # Unflashed layer: the track must cross the hole itself.
-                    (hax, hay), (hbx, hby), hr = pad_drill_capsule(pad)
-                    for seg, seg_start_id in seg_index.query_near(
-                            (hax + hbx) / 2, (hay + hby) / 2, layer,
-                            radius=max_seg_width / 2 + hr
-                            + math.hypot(hbx - hax, hby - hay) / 2):
-                        if segment_to_segment_distance(
-                                seg.start_x, seg.start_y, seg.end_x, seg.end_y,
-                                hax, hay, hbx, hby) <= seg.width / 2 + hr:
-                            _union(pad_repr_id[pad_idx], seg_start_id)
-                    continue
-                for seg, seg_start_id in seg_index.query_near(
-                        px, py, layer, radius=max_seg_width / 2 + reach_pad):
-                    if track_reaches_pad(seg, pad, tolerance):
-                        _union(pad_repr_id[pad_idx], seg_start_id)
-
-    # Check for T-junctions: points that lie on the middle of a segment (same layer)
-    # Use spatial index for O(n) average instead of O(n × m)
-    for px, py, player, pid, psize in all_points:
-        ptype = point_info[pid][0]
-        # Query segments that might contain this point. Endpoint/via points
-        # credit out to (psize + seg_width)/2; the query ring must cover
-        # that for LARGE vias (size + width can exceed the 1mm cell). Use the
-        # net's real max segment width for the bound, not a fixed 1.0 — the
-        # constant put the ring at 5x5 cells for every point on dense plane
-        # fill and dominated plane-step runtime (issue #363).
-        _reach = max((psize + max_seg_width) / 2, tolerance)
-        for seg, seg_start_id in seg_index.query_near(px, py, player,
-                                                      radius=_reach):
-            seg_end_id = seg_start_id + 1
-            # Skip if this point IS one of the segment's endpoints
-            if pid == seg_start_id or pid == seg_end_id:
-                continue
-            # Check if point lies on this segment. For a SEGMENT endpoint the
-            # copper is a round end cap of radius psize/2 (its track's half
-            # width), so it physically overlaps this segment's copper whenever
-            # the centreline distance is under (psize + seg.width)/2 -- two
-            # 0.1mm tracks whose endpoints sit 0.05mm apart overlap in a
-            # 0.087mm-wide lens, which KiCad counts as connected (issue #285:
-            # eit_mux /S1 graded as a phantom "0.05mm gap"; the old width/2
-            # threshold also made exact-tangency flip on FP epsilon across the
-            # file write/parse round-trip). Exact tangency (zero-width copper)
-            # is still NOT credited, so a real end-to-end gap stays flagged.
-            # strict view: demand a real STRICT_JOINT_OVERLAP copper
-            # lens instead of the grading epsilon -- two fat rail tips a
-            # hair's width apart are separate FRAGMENTS to a planner even
-            # where the grader shades them connected.
-            _cap_margin = STRICT_JOINT_OVERLAP if strict_fragments else 1e-6
-            if ptype in ('segment_start', 'segment_end'):
-                seg_tolerance = max((psize + seg.width) / 2 - _cap_margin, tolerance)
-            elif ptype == 'via':
-                # A via barrel (psize = via diameter) physically overlaps this
-                # segment's copper whenever the centerline passes within
-                # (via_radius + track_half_width) -- KiCad counts that as
-                # connected. The old width/2 tolerance missed e.g. a stub
-                # ending 0.141mm from a 0.35 via's centre (inside the barrel,
-                # glasgow /SDA #217) and graded a connected net as split.
-                # Exact tangency is still NOT credited, matching the #285
-                # endpoint-cap rule.
-                # #1045: a centreline inside the barrel is joined in the strict
-                # view too, as a track end inside a pad is. For a track under
-                # 2 x STRICT_JOINT_OVERLAP the lens rule alone demanded the end
-                # sit deeper than that, which is stricter than the removal
-                # twin: the graze prune dropped watchy SCL's via connector
-                # (twin: joined) and the fragment sweep then reported an open
-                # that check_connected and kicad-cli both graded connected.
-                seg_tolerance = max((psize + seg.width) / 2 - _cap_margin,
-                                    psize / 2, tolerance)
-            else:
-                seg_tolerance = max(seg.width / 2, tolerance)
-            if point_on_segment(px, py, seg.start_x, seg.start_y, seg.end_x, seg.end_y, seg_tolerance):
-                # Connect this point to the segment (via one of its endpoints)
-                _union(pid, seg_start_id)
-
-    # Two same-layer tracks whose centrelines CROSS mid-span overlap in
-    # copper, and KiCad connects them, but neither endpoint lies on the other
-    # track, so the T-junction rule above misses an X crossing (a load track
-    # crossing a Kelvin sense trace graded as two islands, #1279 review).
-    # Two straight tracks that do not cross are closest at an endpoint of one
-    # of them, which that rule already credits, so a proper crossing is the
-    # one case left. A crossing point lies in a cell both tracks index, so
-    # pairs sharing a cell suffice; a cell whose tracks already share one
-    # component costs one find() per track.
-    def _join_crossings(index, only_look):
-        for _cell_items in index.grid.values():
-            if len(_cell_items) < 2:
-                continue
-            _roots = [uf.find(_sid) for _s, _sid in _cell_items]
-            if len(set(_roots)) < 2:
-                continue
-            for _i in range(len(_cell_items) - 1):
-                _sa, _ida = _cell_items[_i]
-                for _sb, _idb in _cell_items[_i + 1:]:
-                    if uf.find(_ida) == uf.find(_idb):
-                        continue
-                    if segments_intersect(_sa.start_x, _sa.start_y, _sa.end_x, _sa.end_y,
-                                          _sb.start_x, _sb.start_y, _sb.end_x, _sb.end_y):
-                        if only_look:
-                            return True
-                        _union(_ida, _idb)
-        return False
-    if not seg_index.slanted:
-        _join_crossings(seg_index, only_look=False)
-    elif _join_crossings(seg_index, only_look=True):
-        # (some cross, which is rare: they are joined in the order in which the boxes round them share cells)
-        _boxed = SegmentIndex(cell_size=seg_index.cell_size, boxes=True)
-        for seg_idx, seg in enumerate(strokes):
-            if seg is not None:
-                _boxed.add(seg, seg_idx * 2)
-        _join_crossings(_boxed, only_look=False)
+    joins.touch()
 
     # A FILLED board-level graphic conducts across its whole interior (KiCad
     # 10, `conducting_stroke`): a pad, via or track end inside it joins it
@@ -1994,12 +1444,12 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     _fills = {}
     for seg_idx, seg in enumerate(segments):
         ring = getattr(seg, 'graphic_ring', None)
-        if ring and strokes[seg_idx] is not None:
+        if ring and conducting_stroke(seg) is not None:
             _rep = _fills.setdefault((id(ring), seg.layer),
                                      (seg_idx * 2,
                                       getattr(seg, 'graphic_circle', None),
                                       ring))[0]
-            _union(_rep, seg_idx * 2)
+            joins.join([(_rep, seg_idx * 2)])
     # The net's points per layer are gathered once, not once per shape (a
     # strip of copper art is ~200 filled shapes over ~5,000 points), and a
     # polygon tests only the points in its bounding box: one above, below or
@@ -2010,18 +1460,13 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     _on_layer = {}
     for (_rid, layer), (_rep, circle, ring) in _fills.items():
         if layer not in _on_layer:
-            _pts = [p for p in all_points if p[2] == layer]
-            _on_layer[layer] = (_pts, np.array([p[0] for p in _pts], dtype=np.float64),
-                                np.array([p[1] for p in _pts], dtype=np.float64))
-        _on, _xs, _ys = _on_layer[layer]
-        if not _on:
+            _on_layer[layer] = joins.points(layer)
+        _ids, _xs, _ys = _on_layer[layer][:3]
+        if not len(_ids):
             continue
         if circle:
             _cx, _cy, _r = circle
-            _inside = [math.hypot(p[0] - _cx, p[1] - _cy) <= _r for p in _on]
-            for _in, p in zip(_inside, _on):
-                if _in:
-                    _union(_rep, p[3])
+            joins.join([(_rep, pid) for pid, x, y in zip(_ids.tolist(), _xs.tolist(), _ys.tolist()) if math.hypot(x - _cx, y - _cy) <= _r])
             continue
         _ring = np.asarray(ring, dtype=np.float64)
         if len(_ring) < 3:
@@ -2033,19 +1478,22 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         if not len(_cand):
             continue
         _inside = points_in_polygon_mask(_xs[_cand], _ys[_cand], list(ring))
-        for _k in _cand[_inside]:
-            _union(_rep, _on[_k][3])
+        joins.join([(_rep, pid) for pid in _ids[_cand[_inside]].tolist()])
+
+    pad_ids, _whose, _pad_layers, pad_roots = joins.pad_points()
+    pad_locations = [(pads[k].global_x, pads[k].global_y, layer, pads[k].component_ref) for k, layer in zip(_whose, _pad_layers)]
 
     # Optional reusable graph for exclusion re-evaluation (see _union note).
     # pad_index_repr maps each input pad's INDEX to a representative point id,
     # so a caller replaying the edges through its own UnionFind can read off
     # per-pad components in the same id space (segment i's endpoints are point
     # ids 2i / 2i+1). Used by the multipoint component grouping (issue #317).
-    graph = ({'num_points': point_id, 'pad_ids': list(pad_ids),
+    num_points, pad_repr_id, via_repr_id, via_point_ids, edges = joins.graph() if return_graph or unread_points else (0, {}, {}, {}, [])
+    graph = ({'num_points': num_points, 'pad_ids': list(pad_ids),
               'pad_locations': list(pad_locations), 'edges': edges,
-              'pad_index_repr': dict(pad_repr_id),
-              'via_index_repr': dict(via_repr_id),
-              'via_point_ids': dict(via_point_ids),
+              'pad_index_repr': pad_repr_id,
+              'via_index_repr': via_repr_id,
+              'via_point_ids': via_point_ids,
               'zone_index_repr': dict(zone_repr_id),
               'num_segments': len(segments),
               'strict_fragments': strict_fragments,
@@ -2066,7 +1514,6 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
             'graph': graph,
         }
 
-    pad_roots = [uf.find(pid) for pid in pad_ids]
     unique_roots = set(pad_roots)
 
     # Find which pads are disconnected from the main group
@@ -2093,11 +1540,12 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     debug_info = None
     if verbose and len(unique_roots) > 1:
         # Group all points by component
-        components = defaultdict(list)
-        for pt in all_points:
-            x, y, layer, pid, size = pt
-            root = uf.find(pid)
-            info = point_info.get(pid, ('unknown',))
+        components, all_points, point_info = defaultdict(list), [], {}
+        pids, xs, ys, sizes, kinds, of, layers = joins.points()
+        pids = pids.tolist()
+        for pid, root, x, y, size, kind, k, layer in zip(pids, joins.roots(pids), xs.tolist(), ys.tolist(), sizes.tolist(), kinds.tolist(), of.tolist(), layers):
+            all_points.append((x, y, layer, pid, size))
+            info = point_info[pid] = (_KINDS[kind], k, layer, x, y, *([pads[k].component_ref] if kind == _A_PAD else []))
             components[root].append((x, y, layer, info))
 
         # For each component, find boundary points (potential disconnection points)
@@ -2130,7 +1578,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     return {
         'connected': len(unique_roots) == 1,
         'num_components': len(unique_roots),
-        'pad_components': {loc: uf.find(pid) for pid, loc in zip(pad_ids, pad_locations)},
+        'pad_components': dict(zip(pad_locations, pad_roots)),
         'disconnected_pads': disconnected,
         'unjudged_pads': unjudged,
         'unread_pours': unread_pours if unjudged else [],

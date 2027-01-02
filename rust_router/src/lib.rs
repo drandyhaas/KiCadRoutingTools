@@ -31,6 +31,7 @@ mod geometry_kernels;
 mod ground;
 mod copper_ways;
 mod room;
+mod joins;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -196,5 +197,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ground::ground_between, m)?)?;
     m.add_class::<copper_ways::CopperWays>()?;
     room::register(m)?;
+    joins::register(m)?;
     Ok(())
 }

@@ -1,24 +1,24 @@
-"""The hot-loop rewrites in check_connected's SpatialIndex/SegmentIndex,
+"""The hot-loop rewrites in check_connected.check_net_connectivity,
 geometry_utils.point_to_segment_distance and rip_up_reroute's collider
-prefilter answer exactly what the loops they replace answered: the same items,
-in the same order, and the same floats. A slanted track stands in the cells its
-line goes through and not in all of the box round it: what does not come near
-the point asked about is left out of an answer, and of a net's connectivity the
-joints, their order and the names of the parts stay what they were."""
-import functools
+prefilter answer exactly what the loops they replace answered: the same floats,
+the same colliders, and of a net's connectivity the same joints in the same
+order."""
+import hashlib
 import math
 import os
 import random
 import sys
-from collections import defaultdict
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'py_router'))
 
 import check_connected  # noqa: E402
-from check_connected import SegmentIndex, SpatialIndex  # noqa: E402
 from geometry_utils import point_to_segment_distance  # noqa: E402
+from kicad_parser import Pad, Segment, Via  # noqa: E402
 import rip_up_reroute  # noqa: E402
+
+#: what the Python code found, asked in each of the ways of the test: how many joints, and the md5 of them in their order
+JOINTS = [(13967, '7e8a9cfe200bd3ef58b0358172deb11a'), (13730, 'cfd0592126c9779218b05ed036e21991'), (13917, '5fd828ec6cc8207c0b6d8213d1d554cd')]
 
 
 # --- the replaced implementations, verbatim -------------------------------
@@ -33,57 +33,6 @@ def _ref_ptseg(px, py, x1, y1, x2, y2):
     proj_x = x1 + t * dx
     proj_y = y1 + t * dy
     return math.sqrt((px - proj_x)**2 + (py - proj_y)**2)
-
-
-class _RefSpatial:
-    def __init__(self, cell_size=1.0):
-        self.cell_size = cell_size
-        self.grid = defaultdict(list)
-
-    def _cell(self, x, y):
-        return (int(x // self.cell_size), int(y // self.cell_size))
-
-    def add(self, x, y, layer, point_id, size):
-        gx, gy = self._cell(x, y)
-        self.grid[(gx, gy, layer)].append((x, y, point_id, size))
-
-    def query_nearby(self, x, y, layer, radius):
-        gx, gy = self._cell(x, y)
-        n = int(radius / self.cell_size) + 1
-        out = []
-        for dx in range(-n, n + 1):
-            for dy in range(-n, n + 1):
-                for pt in self.grid.get((gx + dx, gy + dy, layer), []):
-                    out.append(pt)
-        return out
-
-
-class _RefSegIdx:
-    def __init__(self, cell_size=1.0):
-        self.cell_size = cell_size
-        self.grid = defaultdict(list)
-
-    def add(self, seg, sid):
-        x1, y1, x2, y2 = seg.start_x, seg.start_y, seg.end_x, seg.end_y
-        gx1, gy1 = int(min(x1, x2) // self.cell_size), int(min(y1, y2) // self.cell_size)
-        gx2, gy2 = int(max(x1, x2) // self.cell_size), int(max(y1, y2) // self.cell_size)
-        for gx in range(gx1, gx2 + 1):
-            for gy in range(gy1, gy2 + 1):
-                self.grid[(gx, gy, seg.layer)].append((seg, sid))
-
-    def query_near(self, x, y, layer, radius=None):
-        gx, gy = int(x // self.cell_size), int(y // self.cell_size)
-        r = 1
-        if radius is not None and radius > self.cell_size:
-            r = int(radius // self.cell_size) + 1
-        seen, out = set(), []
-        for dx in range(-r, r + 1):
-            for dy in range(-r, r + 1):
-                for item in self.grid.get((gx + dx, gy + dy, layer), ()):
-                    if id(item[0]) not in seen:
-                        seen.add(id(item[0]))
-                        out.append(item)
-        return out
 
 
 def _coord(r):
@@ -110,69 +59,39 @@ def test_point_to_segment_distance_matches_clamp():
     assert point_to_segment_distance(3, 4, 0, 0, 0, 0) == 5.0
 
 
-def test_spatial_index_same_points_same_order():
-    r = random.Random(11)
-    for cs in (0.5, 1.0, 2.5):
-        new, ref = SpatialIndex(cs), _RefSpatial(cs)
-        for i in range(400):
-            x, y, layer = _coord(r), _coord(r), r.choice(['F.Cu', 'B.Cu'])
-            new.add(x, y, layer, i, 0.3)
-            ref.add(x, y, layer, i, 0.3)
-        assert dict(new.grid) == dict(ref.grid)
-        for _ in range(500):
-            q = (_coord(r), _coord(r), r.choice(['F.Cu', 'B.Cu']), r.choice([0.02, 0.6, 1.7, 4.0]))
-            assert new.query_nearby(*q) == ref.query_nearby(*q)
-
-
-def test_segment_index_same_cells_same_order():
-    r, left_out = random.Random(13), 0
-    for cs in (0.5, 1.0, 2.5):
-        segs = _segs(r, 300)
-        new, boxed, ref = SegmentIndex(cs), SegmentIndex(cs, boxes=True), _RefSegIdx(cs)
-        for i, s in enumerate(segs):
-            for index in (new, boxed, ref):
-                index.add(s, i)
-        assert dict(boxed.grid) == dict(ref.grid)
-        assert sum(map(len, new.grid.values())) < sum(map(len, ref.grid.values())) and new.slanted
-        for _ in range(1500):
-            x, y, layer = _coord(r), _coord(r), r.choice(['F.Cu', 'B.Cu', 'In1.Cu'])
-            rad = r.choice([None, 0.3, 1.0, 2.6, 5.0])
-            assert boxed.query_near(x, y, layer, rad) == ref.query_near(x, y, layer, rad)
-            got, was = new.query_near(x, y, layer, rad), ref.query_near(x, y, layer, rad)
-            kept = [item for item in was if item in got]
-            assert got == kept, (cs, x, y, rad)
-            far = [item for item in was if item not in got]
-            assert all(point_to_segment_distance(x, y, s.start_x, s.start_y, s.end_x, s.end_y) >= max(cs, rad or 0) - 1e-9
-                       for s, _i in far), (cs, x, y, rad)
-            left_out += len(far)
-            at = ref.grid.get((int(x // cs), int(y // cs), layer), [])
-            assert [item for item in at if item in new.query_at(x, y, layer)] == new.query_at(x, y, layer)
-    assert left_out > 1000, left_out
+def _nets(r, n):
+    """N nets of short and long tracks, some that cross in the middle, some that end on another, with vias and pads on them and beside them. (Made by sums and
+    products alone, which are the same on every machine.)"""
+    for _ in range(n):
+        segs, vias, pads, at = [], [], [], (r.randrange(0, 300) / 10, r.randrange(0, 300) / 10)
+        for _k in range(r.randrange(2, 25)):
+            dx, dy = r.choice(((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (.95, .3), (-.3, .95)))
+            mm = r.choice((.4, 3.0, 25.0))
+            b = at[0] + mm * dx, at[1] + mm * dy
+            segs.append(Segment(*at, *b, r.choice((.05, .15, .5)), r.choice(('F.Cu', 'F.Cu', 'B.Cu')), 1))
+            t, off = r.randrange(0, 9) / 8, r.choice((0.0, 0.0, .03, .11, .2))
+            at = r.choice((b, (r.randrange(0, 300) / 10, r.randrange(0, 300) / 10), (at[0] + t * (b[0] - at[0]) + off, at[1] + t * (b[1] - at[1]))))
+            if r.random() < .2:
+                vias.append(Via(at[0] + off, at[1], r.choice((.3, .6)), .15, r.choice((['F.Cu', 'B.Cu'], ['F.Cu', 'In1.Cu'])), 1))
+            if r.random() < .25:
+                shape, sx, sy = r.choice(('rect', 'circle', 'oval', 'roundrect')), r.choice((.05, .4, 2.5)), r.choice((.3, 1.2))
+                pads.append(Pad(component_ref='P', pad_number=str(len(pads)), global_x=at[0] + off, global_y=at[1] - off, local_x=0.0, local_y=0.0, size_x=sx, size_y=sx if shape == 'circle' else sy,
+                                shape=shape, roundrect_rratio=.25, layers=r.choice((['F.Cu'], ['B.Cu'], ['*.Cu'])), net_id=1, net_name='A', drill=0.0))
+                if pads[-1].layers == ['*.Cu']:
+                    pads[-1].drill, pads[-1].pad_type = .2, 'thru_hole'
+        yield segs, vias, pads
 
 
 def test_connectivity_the_same_joints_in_the_same_order():
-    """nets of short and long tracks, some that cross in the middle, some that end on another"""
-    from kicad_parser import Segment
-    r, crossed = random.Random(19), 0
-    try:
-        for _ in range(250):
-            segs, at = [], (r.uniform(0, 30), r.uniform(0, 30))
-            for _k in range(r.randrange(2, 25)):
-                a, mm = r.randrange(8) * math.pi / 4 + r.choice((0, 0, .2)), r.choice((.4, 3, 25))
-                b = at[0] + mm * math.cos(a), at[1] + mm * math.sin(a)
-                segs.append(Segment(*at, *b, r.choice((.15, .5)), r.choice(('F.Cu', 'F.Cu', 'B.Cu')), 1))
-                t = r.random()
-                at = r.choice((b, (r.uniform(0, 30), r.uniform(0, 30)), (at[0] + t * (b[0] - at[0]), at[1] + t * (b[1] - at[1]))))
-            both = []
-            for index in (SegmentIndex, functools.partial(SegmentIndex, boxes=True)):
-                check_connected.SegmentIndex = index
-                got = check_connected.check_net_connectivity(1, segs, [], [], [], return_graph=True)
-                both.append(got['graph']['edges'])
-            assert both[0] == both[1]
-            crossed += len(both[0]) > 0
-    finally:
-        check_connected.SegmentIndex = SegmentIndex
-    assert crossed > 100, crossed
+    """The joints of 250 nets, asked as the graders ask and as the strict view does: those, in that order, that the Python code found which the compiled router
+    replaced (rust_router/src/joins.rs). Callers read parts off their order."""
+    sums = []
+    for kw in ({}, {'strict_fragments': True}, {'tolerance': .002, 'via_in_pad_margin': .002, 'unflashed_hole_only': True}):
+        r, joints = random.Random(19), []
+        for segs, vias, pads in _nets(r, 250):
+            joints.append([tuple(map(int, e)) for e in check_connected.check_net_connectivity(1, segs, vias, pads, [], return_graph=True, **kw)['graph']['edges']])
+        sums.append((sum(map(len, joints)), hashlib.md5(repr(joints).encode()).hexdigest()))
+    assert sums == JOINTS, sums
 
 
 def _ref_colliders(saved, pcb, own, clearance):
@@ -209,8 +128,6 @@ def test_saved_route_colliders_prefilter_keeps_every_collider():
 
 def main():
     tests = [test_point_to_segment_distance_matches_clamp,
-             test_spatial_index_same_points_same_order,
-             test_segment_index_same_cells_same_order,
              test_connectivity_the_same_joints_in_the_same_order,
              test_saved_route_colliders_prefilter_keeps_every_collider]
     for t in tests:
