@@ -1173,23 +1173,39 @@ impl Ground {
         let open = |t: u32| t != NONE && tips[t as usize].to == NONE;
         let ends = |k: u32| { let (a, b) = run[k as usize]; (a > 0.0 || open(tip[pred[k as usize] as usize]), b < 1.0 || open(tip[k as usize])) };
         let past = |k: u32| self.past(&pieces[k as usize], run[k as usize], ends(k));
-        // Where the corner of a knock-out stands into D between two corners of D so near to it that neither part comes to the
-        // knock-out's own edge (two knock-outs end in one place), the arcs of the two meet before it: where, and the way there.
-        let meet = |k: u32| -> Option<(Pt, Pt)> {
+        // Round the corner of a knock-out that stands into D goes the edge of the fill, unless a corner of D comes before it: then the
+        // arc of that is met first, by the line along the side before (or after), or, where both sides end so, by the other's arc.
+        // Where, between the part k and the next.
+        let meet = |k: u32| -> Option<Pt> {
             let j = succ[k as usize];
-            if past(k) != 1 || past(j) != -1 { return None; }
+            let (from, to) = (past(k) == 1, past(j) == -1);
+            if !from && !to { return None; }
             let (p, q) = (&pieces[k as usize], &pieces[j as usize]);
+            let r = self.r;
             let a = self.back(self.place(p.side, p.t0 + (p.t1 - p.t0) * run[k as usize].0));
             let b = self.back(self.place(q.side, q.t0 + (q.t1 - q.t0) * run[j as usize].1));
             let (n, m) = (self.normal(p.side), self.normal(q.side));
-            let (d, l) = ((b.0 - a.0, b.1 - a.1), (b.0 - a.0).hypot(b.1 - a.1));
-            if l < 1.0 || l >= 2.0 * self.r { return None; }
-            let mut u = (-d.1 / l, d.0 / l);
-            if u.0 * (n.0 + m.0) + u.1 * (n.1 + m.1) > 0.0 { u = (-u.0, -u.1); }
-            let h = (self.r * self.r - l * l / 4.0).sqrt();
-            Some((((a.0 + b.0) / 2.0 + u.0 * h, (a.1 + b.1) / 2.0 + u.1 * h), u))
+            if from && to {
+                let (d, l) = ((b.0 - a.0, b.1 - a.1), (b.0 - a.0).hypot(b.1 - a.1));
+                if l < 1.0 || l >= 2.0 * r { return None; }
+                let mut u = (-d.1 / l, d.0 / l);
+                if u.0 * (n.0 + m.0) + u.1 * (n.1 + m.1) > 0.0 { u = (-u.0, -u.1); }
+                let h = (r * r - l * l / 4.0).sqrt();
+                return Some(((a.0 + b.0) / 2.0 + u.0 * h, (a.1 + b.1) / 2.0 + u.1 * h));
+            }
+            // (from the knock-out's corner v on along the side that reaches it, to the arc round c, and no further than that side goes)
+            if run[k as usize].1 < 1.0 || run[j as usize].0 > 0.0 { return None; }
+            let corner = self.back(self.place(p.side, p.t1));
+            let (v, u, c) = if to { (self.sides[p.side as usize].kept(p.t1), (-n.1, n.0), b) } else { (self.sides[q.side as usize].kept(q.t0), (m.1, -m.0), a) };
+            let w = (v.0 - c.0, v.1 - c.1);
+            let (half, left) = (w.0 * u.0 + w.1 * u.1, w.0 * w.0 + w.1 * w.1 - r * r);
+            if left <= 0.0 || half * half < left { return None; }
+            let s = -half - (half * half - left).sqrt();
+            if s <= 0.0 || s > (corner.0 - v.0) * u.0 + (corner.1 - v.1) * u.1 { return None; }
+            Some((v.0 + s * u.0, v.1 + s * u.1))
         };
-        let between = |u: Pt, n: Pt| (-(u.0 * n.0 + u.1 * n.1)).clamp(-1.0, 1.0).acos();
+        // how far the arc of a corner q begins or ends before the normal n, where it meets the edge at x
+        let before = |x: Pt, q: Pt, n: Pt| (-((x.0 - q.0) * n.0 + (x.1 - q.1) * n.1) / self.r).clamp(-1.0, 1.0).acos();
         let mut out = vec![];
         for &m in &long {
             if done[m as usize] { continue; }
@@ -1202,14 +1218,14 @@ impl Ground {
                 let nx = succ[k as usize];
                 let t = tip[k as usize];
                 if a < b { self.along(p, (a, b), ends(k), &mut e); }
-                if let Some((x, _)) = meet(k) { e.push(x); }
+                if let Some(x) = meet(k) { e.push(x); }
                 if t == NONE { k = nx; continue; }
                 if let Some(Some(c)) = cuts.get(t as usize) { e.extend_from_slice(&c.path); k = nx; continue; }
                 if tips[t as usize].to != NONE { e.append(&mut ways[t as usize]); k = succ[tips[tips[t as usize].to as usize].part as usize]; continue; }
                 let t = &tips[t as usize];
                 let (mut u, mut turn) = ((-t.n2.0, -t.n2.1), t.turn);
-                if let Some((_, v)) = meet(nx) { turn -= between(v, t.n2); u = v; }
-                if let Some((_, v)) = meet(pred[k as usize]) { turn -= between(v, t.n1); }
+                if past(nx) == 1 { if let Some(x) = meet(nx) { turn -= before(x, t.q, t.n2); u = ((x.0 - t.q.0) / self.r, (x.1 - t.q.1) / self.r); } }
+                if past(k) == -1 { if let Some(x) = meet(pred[k as usize]) { turn -= before(x, t.q, t.n1); } }
                 self.round(t.q, u, turn, &mut e);
                 k = nx;
             }
