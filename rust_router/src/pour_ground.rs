@@ -13,7 +13,7 @@
 //! does not tell, and two places on one side are compared as fractions. What ends one part is then what begins the
 //! next, and the parts close to rings; where they do not (two corners fell on one place after all) the caller shifts
 //! the shapes anew.
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
 use std::f64::consts::PI;
 
@@ -321,9 +321,13 @@ const INSIDE: u32 = u32::MAX - 1;
 /// A corner q of D, where the part `part` ends, between sides of G with the normals n1 and n2; `to`: the corner across a neck that the edge goes on through.
 struct Tip { q: Pt, part: u32, n1: Pt, n2: Pt, turn: f64, to: u32 }
 
-/// A corner of D cut off: the parts of D's edge that go with it, where the last one before it ends and the first one after it starts,
-/// the corner that is new between the two cuts, and the fill's edge from the one to the other.
-struct Cut { lost: Vec<u32>, end: (u32, f64), start: (u32, f64), top: Option<Pt>, path: Vec<Pt> }
+/// A corner of D cut off, or some that follow each other (`of`): the parts of D's edge that go with it, where the last one before it ends
+/// and the first one after it starts, the corners that there are in its place, and the fill's edge from the one to the other.
+struct Cut { of: Vec<u32>, lost: Vec<u32>, end: (u32, f64), start: (u32, f64), spots: Vec<Spot>, path: Vec<Pt> }
+
+/// A corner as necks are looked for: where it is, between sides of which normals, how far it turns, and the `Tip` it stands for.
+#[derive(Clone, Copy)]
+struct Spot { q: Pt, n1: Pt, n2: Pt, turn: f64, tip: u32 }
 
 /// Where the segments a - b and c - d meet, to a nanometre or two.
 fn crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
@@ -1107,33 +1111,29 @@ impl Ground {
                 tips.push(Tip { q: self.back(self.place(p.side, p.t1)), part: k, n1, n2, turn, to: NONE });
             }
         }
-        self.join(pieces, &succ, &pred, &tip, &self.order(pieces, &long, &runs), &mut tips, least, twice);
-        // what leads through each neck, along the knock-outs on that side of it; a neck without such a way stays shut
-        let mut ways: Vec<Vec<Pt>> = vec![vec![]; tips.len()];
-        for i in 0..tips.len() {
-            let j = tips[i].to as usize;
-            if tips[i].to == NONE || j < i { continue; }
-            let way = |a: usize, b: usize| self.way(&pieces[tips[a].part as usize], &pieces[succ[tips[b].part as usize] as usize], 4.0 * least);
-            match (way(i, j), way(j, i)) {
-                (Some(v), Some(w)) => { ways[i] = v; ways[j] = w; }
-                _ => { tips[i].to = NONE; tips[j].to = NONE; }
-            }
-        }
+        let order = self.order(pieces, &long, &runs);
+        let upper = |k: u32| self.shapes[self.sides[pieces[k as usize].side as usize].of as usize].class & UPPER != 0;
+        // (the first of two openings knows no higher pour)
+        let plain: Vec<bool> = tips.iter().map(|t| !twice || !upper(t.part) && !upper(succ[t.part as usize])).collect();
+        let list = order.iter().map(|o| o.iter().map(|&k| Some(tip[k as usize]).filter(|&t| t != NONE && plain[t as usize]).map(|t| { let a = &tips[t as usize]; Spot { q: a.q, n1: a.n1, n2: a.n2, turn: a.turn, tip: t } })).collect()).collect();
+        self.join(pieces, &succ, &pred, list, &mut tips, least, !twice);
         let mut done = vec![false; pieces.len()];
         // the stretch of each part that the edge runs along, and what lies between two of them at a corner rounded twice
         let mut run = vec![(0.0, 1.0); pieces.len()];
+        // Opened twice: the arc of a corner that no neck led on from was a polygon, and its sides moved in again cut the corner off. KiCad
+        // looks for necks once more then, among the corners there are now: what it finds this time is joined, and nothing else.
         let mut cuts: Vec<Option<Cut>> = vec![];
+        let mut cut = vec![NONE; tips.len()];
         if twice {
-            cuts.resize_with(tips.len(), || None);
-            let upper = |k: u32| self.shapes[self.sides[pieces[k as usize].side as usize].of as usize].class & UPPER != 0;
-            let sharp = |t: u32| t != NONE && tips[t as usize].to == NONE && !upper(tips[t as usize].part) && !upper(succ[tips[t as usize].part as usize]);
+            let held: Vec<bool> = tips.iter().map(|t| t.to != NONE).collect();
+            let sharp = |t: u32| t != NONE && !held[t as usize] && plain[t as usize];
             for i in 0..tips.len() {
-                if !sharp(i as u32) || cuts[i].is_some() { continue; }
+                if !sharp(i as u32) || cut[i] != NONE { continue; }
                 // (a corner whose cut reaches past the next one is cut together with that: the end of a part of D hardly wider than nothing)
                 let (mut c, mut last) = (self.cut(pieces, &succ, &pred, &tip, &tips, &[i as u32]), vec![i as u32]);
                 while c.is_none() && last.len() < 4 {
                     let t = tip[succ[tips[last[last.len() - 1] as usize].part as usize] as usize];
-                    if !sharp(t) || last.contains(&t) || cuts[t as usize].is_some() { break; }
+                    if !sharp(t) || last.contains(&t) || cut[t as usize] != NONE { break; }
                     last.push(t);
                     c = self.cut(pieces, &succ, &pred, &tip, &tips, &last);
                 }
@@ -1142,10 +1142,10 @@ impl Ground {
                 for &k in &c.lost { run[k as usize] = (1.0, 0.0); }
                 run[c.end.0 as usize].1 = c.end.1;
                 run[c.start.0 as usize].0 = c.start.1;
-                for &t in &last[1..] { cuts[t as usize] = Some(Cut { lost: vec![], end: c.end, start: c.start, top: None, path: vec![] }); }
-                cuts[i] = Some(c);
+                for &t in &c.of { cut[t as usize] = cuts.len() as u32; }
+                cuts.push(Some(c));
             }
-            // what is left of a piece of D may have become too small: it goes, and a neck that led to it is a corner again
+            // what is left of a piece of D may have become too small: it goes
             for &(m, on, _) in rings {
                 if !on { continue; }
                 let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
@@ -1156,17 +1156,55 @@ impl Ground {
                     let p = &pieces[k as usize];
                     let (a, b) = run[k as usize];
                     if a < b { for t in [a, b] { grow(self.back(self.place(p.side, p.t0 + (p.t1 - p.t0) * t))); } }
-                    if let Some(v) = tip.get(k as usize).filter(|&&t| t != NONE).and_then(|&t| cuts[t as usize].as_ref()).and_then(|c| c.top) { grow(v); }
+                    if tip[k as usize] != NONE && cut[tip[k as usize] as usize] != NONE { for v in &cuts[cut[tip[k as usize] as usize] as usize].as_ref().unwrap().spots { grow(v.q); } }
                     k = succ[k as usize];
                     if k == from { break; }
                 }
                 if (bx[2] - bx[0]).max(bx[3] - bx[1]) >= least - 1.5 { continue; }
                 loop {
                     done[k as usize] = true;
-                    if tip[k as usize] != NONE { let j = std::mem::replace(&mut tips[tip[k as usize] as usize].to, NONE); if j != NONE { tips[j as usize].to = NONE; } }
                     k = succ[k as usize];
                     if k == from { break; }
                 }
+            }
+            // the corners there are now, in the same order: those that came in the place of one where the last part before it ends
+            let mut instead: FxHashMap<u32, u32> = FxHashMap::default();
+            let mut gone = vec![false; pieces.len()];
+            for (n, c) in cuts.iter().enumerate() {
+                let c = c.as_ref().unwrap();
+                instead.insert(c.end.0, n as u32);
+                let mut k = succ[c.end.0 as usize];
+                while k != c.start.0 { gone[k as usize] = true; k = succ[k as usize]; }
+            }
+            let list = order.iter().filter(|o| !done[o[0] as usize]).map(|o| {
+                let mut v: Vec<Option<Spot>> = vec![];
+                for &k in o {
+                    if let Some(&n) = instead.get(&k) { v.extend(cuts[n as usize].as_ref().unwrap().spots.iter().rev().map(|&s| Some(s))); }
+                    else if !gone[k as usize] { v.push(Some(tip[k as usize]).filter(|&t| t != NONE).map(|t| { let a = &tips[t as usize]; Spot { q: a.q, n1: a.n1, n2: a.n2, turn: a.turn, tip: t } })); }
+                }
+                v
+            }).collect();
+            for t in &mut tips { t.to = NONE; }
+            self.join(pieces, &succ, &pred, list, &mut tips, least, true);
+            // (one that a neck leads on from is no longer cut off)
+            for c in &mut cuts {
+                if !c.as_ref().unwrap().of.iter().any(|&t| tips[t as usize].to != NONE) { continue; }
+                let c = c.take().unwrap();
+                for &k in &c.lost { run[k as usize] = (0.0, 1.0); }
+                run[c.end.0 as usize].1 = 1.0;
+                run[c.start.0 as usize].0 = 0.0;
+                for &t in &c.of { cut[t as usize] = NONE; }
+            }
+        }
+        // what leads through each neck, along the knock-outs on that side of it; a neck without such a way stays shut
+        let mut ways: Vec<Vec<Pt>> = vec![vec![]; tips.len()];
+        for i in 0..tips.len() {
+            let j = tips[i].to as usize;
+            if tips[i].to == NONE || j < i { continue; }
+            let way = |a: usize, b: usize| self.way(&pieces[tips[a].part as usize], &pieces[succ[tips[b].part as usize] as usize], 4.0 * least);
+            match (way(i, j), way(j, i)) {
+                (Some(v), Some(w)) => { ways[i] = v; ways[j] = w; }
+                _ => { tips[i].to = NONE; tips[j].to = NONE; }
             }
         }
         // (a corner of D that no neck leads on from)
@@ -1220,7 +1258,7 @@ impl Ground {
                 if a < b { self.along(p, (a, b), ends(k), &mut e); }
                 if let Some(x) = meet(k) { e.push(x); }
                 if t == NONE { k = nx; continue; }
-                if let Some(Some(c)) = cuts.get(t as usize) { e.extend_from_slice(&c.path); k = nx; continue; }
+                if cut[t as usize] != NONE { if let Some(c) = cuts[cut[t as usize] as usize].as_ref().filter(|c| c.of[0] == t) { e.extend_from_slice(&c.path); } k = nx; continue; }
                 if tips[t as usize].to != NONE { e.append(&mut ways[t as usize]); k = succ[tips[tips[t as usize].to as usize].part as usize]; continue; }
                 let t = &tips[t as usize];
                 let (mut u, mut turn) = ((-t.n2.0, -t.n2.1), t.turn);
@@ -1319,9 +1357,11 @@ impl Ground {
         let (n1, n2) = (self.normal(pieces[k1 as usize].side), self.normal(pieces[k2 as usize].side));
         let (m1, m2) = (line[j1].0, line[j2].0);
         let mut path = vec![];
+        let back = |m: Pt| (-m.0, -m.1);
+        let spot = |q: Pt, n1: Pt, n2: Pt| Spot { q, n1, n2, turn: angle(back(n1), back(n2)), tip: of[0] };
         self.round(x1, m1, angle((-n1.0, -n1.1), m1), &mut path);
         path.push(at(x1, m1));
-        let mut top = None;
+        let mut spots = vec![spot(x1, n1, back(m1))];
         if j1 != j2 {
             let (q1, q2) = (line[j1].1, line[j2].1);
             let (s1, s2) = (-line[j1].2, (q2.0 - q1.0) * m2.0 + (q2.1 - q1.1) * m2.1 - line[j2].2);
@@ -1331,11 +1371,12 @@ impl Ground {
             path.push(at(v, m1));
             self.round(v, m2, angle(m1, m2), &mut path);
             path.push(at(v, m2));
-            top = Some(v);
+            spots.push(spot(v, back(m1), back(m2)));
         }
+        spots.push(spot(x2, back(m2), n2));
         path.push(at(x2, m2));
         self.round(x2, (-n2.0, -n2.1), angle(m2, (-n2.0, -n2.1)), &mut path);
-        Some(Cut { lost, end: (k1, s1), start: (k2, s2), top, path })
+        Some(Cut { of: of.to_vec(), lost, end: (k1, s1), start: (k2, s2), spots, path })
     }
 
     /// The corners of D in the order KiCad comes to them, each by the part it ends: outline after outline, those of pieces from the
@@ -1356,32 +1397,34 @@ impl Ground {
     }
 
     /// Finds the corners of D that point at each other from less than `least` (nm) away, each with the nearest, and pairs them.
-    /// KiCad goes through the corners in its `order`; what it joins it does not touch again, nor the corners next to them in the list
-    /// of their outline (its last and its first are not next to each other there), and never joins the last corner of one outline to
-    /// the first of another. What is passed over so grows together all the same where the arcs of r overlap, unless the pour is
-    /// opened `twice`, which parts it again.
+    /// KiCad goes through the corners in its order, the `list`, outline after outline; what it joins it does not touch again, nor the
+    /// corners next to them in the list of their outline (its last and its first are not next to each other there), and never joins the
+    /// last corner of one outline to the first of another. What is passed over so grows together all the same where the arcs of r
+    /// overlap, if that is the `last` opening: another would part it again.
     #[allow(clippy::too_many_arguments)]
-    fn join(&self, pieces: &[Piece], succ: &[u32], pred: &[u32], tip: &[u32], order: &[Vec<u32>], tips: &mut [Tip], least: f64, twice: bool) {
+    fn join(&self, pieces: &[Piece], succ: &[u32], pred: &[u32], list: Vec<Vec<Option<Spot>>>, tips: &mut [Tip], least: f64, last: bool) {
         let w = least;
         let cell = |q: Pt| ((q.0 / w).floor() as i64, (q.1 / w).floor() as i64);
-        let mut by: Vec<(i64, i64, u32)> = tips.iter().enumerate().filter(|(_, a)| a.turn > BEND).map(|(i, a)| { let c = cell(a.q); (c.0, c.1, i as u32) }).collect();
-        by.sort_unstable();
         let dot = |a: Pt, b: Pt| a.0 * b.0 + a.1 * b.1;
-        // where in the order each corner stands (a free place parts one outline from the next), whether it is the first or the last of
+        // where in the list each corner stands (a free place parts one outline from the next), whether it is the first or the last of
         // its outline, and which places are used up
-        let (mut at, mut end, mut n) = (vec![0usize; tips.len()], vec![0i8; tips.len()], 1);
-        for o in order {
-            for (i, &k) in o.iter().enumerate() {
-                let t = tip[k as usize];
-                if t != NONE { at[t as usize] = n + i; end[t as usize] = if i == 0 { 1 } else if i + 1 == o.len() { -1 } else { 0 }; }
+        let (mut spots, mut at, mut end, mut n): (Vec<Spot>, Vec<usize>, Vec<i8>, usize) = (vec![], vec![], vec![], 1);
+        for o in &list {
+            for (i, s) in o.iter().enumerate() {
+                let Some(s) = s.filter(|s| s.turn > BEND) else { continue };
+                spots.push(s);
+                at.push(n + i);
+                end.push(if i == 0 { 1 } else if i + 1 == o.len() { -1 } else { 0 });
             }
             n += o.len() + 1;
         }
+        let mut by: Vec<(i64, i64, u32)> = spots.iter().enumerate().map(|(i, a)| { let c = cell(a.q); (c.0, c.1, i as u32) }).collect();
+        by.sort_unstable();
         let mut used = vec![false; n + 1];
         let mut own: Vec<u32> = vec![];
         // the nearest corner that the corner i points at and that points at it, less than `far` away, among those that `may`
         let mut nearest = |tips: &[Tip], i: usize, far: f64, may: &dyn Fn(usize) -> bool| -> Option<usize> {
-            let t = &tips[i];
+            let t = &spots[i];
             let c = cell(t.q);
             let mut best = (far, None);
             own.clear();
@@ -1389,8 +1432,8 @@ impl Ground {
                 let from = by.partition_point(|b| (b.0, b.1) < (c.0 + dx, c.1 + dy));
                 for b in &by[from..] {
                     if (b.0, b.1) != (c.0 + dx, c.1 + dy) { break; }
-                    let (j, o) = (b.2 as usize, &tips[b.2 as usize]);
-                    if j == i || o.to != NONE || !may(j) { continue; }
+                    let (j, o) = (b.2 as usize, &spots[b.2 as usize]);
+                    if o.tip == t.tip || tips[o.tip as usize].to != NONE || !may(j) { continue; }
                     let d = (o.q.0 - t.q.0, o.q.1 - t.q.1);
                     // nearer than any so far, and each out of D from the other (or along a straight side of the neck)
                     let l = dot(d, d).sqrt();
@@ -1399,7 +1442,8 @@ impl Ground {
                     // (a bend of the same edge is no neck: D's edge from here on, both ways, as far as it stays as near as that)
                     if own.is_empty() {
                         for back in [true, false] {
-                            let mut k = if back { t.part } else { succ[t.part as usize] };
+                            let part = tips[t.tip as usize].part;
+                            let mut k = if back { part } else { succ[part as usize] };
                             for _ in 0..1000 {
                                 let p = &pieces[k as usize];
                                 let (a, b) = (self.back(self.place(p.side, p.t0)), self.back(self.place(p.side, p.t1)));
@@ -1409,24 +1453,22 @@ impl Ground {
                             }
                         }
                     }
-                    if !own.contains(&o.part) { best = (l, Some(j)); }
+                    if !own.contains(&tips[o.tip as usize].part) { best = (l, Some(j)); }
                 }
             } }
             best.1
         };
-        for &k in order.iter().flatten() {
-            let i = tip[k as usize] as usize;
-            if tip[k as usize] == NONE || tips[i].turn <= BEND || used[at[i]] { continue; }
+        for i in 0..spots.len() {
+            if used[at[i]] || tips[spots[i].tip as usize].to != NONE { continue; }
             let Some(j) = nearest(tips, i, w, &|j| !used[at[j]] && at[j].abs_diff(at[i]) != 1 && end[i] * end[j] >= 0) else { continue };
-            tips[i].to = j as u32;
-            tips[j].to = i as u32;
+            tips[spots[i].tip as usize].to = spots[j].tip;
+            tips[spots[j].tip as usize].to = spots[i].tip;
             for m in [at[i], at[j]] { used[m - 1] = true; used[m] = true; used[m + 1] = true; }
         }
-        if twice { return; }
-        for &k in order.iter().flatten() {
-            let i = tip[k as usize] as usize;
-            if tip[k as usize] == NONE || tips[i].turn <= BEND || tips[i].to != NONE { continue; }
-            if let Some(j) = nearest(tips, i, 2.0 * self.r, &|_| true) { tips[i].to = j as u32; tips[j].to = i as u32; }
+        if !last { return; }
+        for i in 0..spots.len() {
+            if tips[spots[i].tip as usize].to != NONE { continue; }
+            if let Some(j) = nearest(tips, i, 2.0 * self.r, &|_| true) { tips[spots[i].tip as usize].to = spots[j].tip; tips[spots[j].tip as usize].to = spots[i].tip; }
         }
     }
 }
