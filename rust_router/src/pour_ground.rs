@@ -221,8 +221,9 @@ struct Shape {
     core: Core,
     near2: f64,
     far: f64,
-    /// the shape that the outline of a region goes on with; NONE: the shape is a knock-out by itself
+    /// the shapes that the outline of a region goes on with, and comes from; NONE: the shape is a knock-out by itself
     after: u32,
+    before: u32,
 }
 
 /// A side: from its corner to the next of its shape.
@@ -323,6 +324,16 @@ struct Tip { q: Pt, part: u32, n1: Pt, n2: Pt, turn: f64, to: u32 }
 /// A corner of D cut off: the parts of D's edge that go with it, where the last one before it ends and the first one after it starts,
 /// the corner that is new between the two cuts, and the fill's edge from the one to the other.
 struct Cut { lost: Vec<u32>, end: (u32, f64), start: (u32, f64), top: Option<Pt>, path: Vec<Pt> }
+
+/// Where the segments a - b and c - d meet, to a nanometre or two.
+fn crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
+    let ((ux, uy), (vx, vy)) = ((b.0 - a.0, b.1 - a.1), (d.0 - c.0, d.1 - c.1));
+    for (p, q, r) in [(a, c, d), (b, c, d), (c, a, b), (d, a, b)] { if seg_far2(p, q, r) < 4.0 { return Some(p); } }
+    let w = ux * vy - uy * vx;
+    if w == 0.0 { return None; }
+    let (s, t) = (((c.0 - a.0) * vy - (c.1 - a.1) * vx) / w, ((c.0 - a.0) * uy - (c.1 - a.1) * ux) / w);
+    if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) { Some((a.0 + ux * s, a.1 + uy * s)) } else { None }
+}
 
 /// u turned counterclockwise.
 fn turned(u: Pt, by: f64) -> Pt { let (s, c) = by.sin_cos(); (u.0 * c - u.1 * s, u.0 * s + u.1 * c) }
@@ -473,7 +484,7 @@ impl Ground {
             near2 = ((near2.sqrt() - 4.0).max(0.0)).powi(2);
             far += 4.0;
         }
-        self.shapes.push(Shape { first, n, class, bx, core, near2, far, after: NONE });
+        self.shapes.push(Shape { first, n, class, bx, core, near2, far, after: NONE, before: NONE });
         self.stamp.push(0);
         let (cells, lists) = (&self.cells, &mut self.lists);
         cells.each(&self.sides[first as usize..], &bx, |c| lists.add(c, id));
@@ -616,6 +627,10 @@ impl Ground {
                 let to = (i + 1) % n;
                 if strip[i] != NONE { self.shapes[strip[i] as usize].after = if fan[to] != NONE { fan[to] } else { strip[to] }; }
                 if fan[i] != NONE { self.shapes[fan[i] as usize].after = strip[i]; }
+            }
+            for &j in strip.iter().chain(&fan) {
+                let to = if j != NONE { self.shapes[j as usize].after } else { NONE };
+                if to != NONE { self.shapes[to as usize].before = j; }
             }
         }
     }
@@ -974,12 +989,47 @@ impl Ground {
         e.push(if ends.1 { across(t1) } else { d.kept(t1) });
     }
 
-    /// The side that the outline of a knock-out goes on with after the side `s`: one of the same shape, or of the next along a region's edge.
-    fn onward(&self, s: u32) -> u32 {
-        let (e, h) = (self.sides[s as usize].end, &self.shapes[self.sides[s as usize].of as usize]);
-        if h.after == NONE || e != h.first && !self.sides[e as usize].link { return e; }
-        let a = &self.shapes[h.after as usize];
-        (a.first..a.first + a.n).find(|&k| !self.sides[k as usize].link).unwrap_or(NONE)
+    /// The side that the outline of a knock-out goes on with after the side `s` (or comes from): one of the same shape, or of the next
+    /// along a region's edge.
+    fn onward(&self, s: u32, on: bool) -> u32 {
+        let h = &self.shapes[self.sides[s as usize].of as usize];
+        let (last, e) = if on { (h.first + h.n - 1, s + 1) } else { (h.first, s.wrapping_sub(1)) };
+        let to = if on { h.after } else { h.before };
+        if h.after == NONE && h.before == NONE { return if s != last { e } else if on { h.first } else { h.first + h.n - 1 }; }
+        if s != last && !self.sides[e as usize].link { return e; }
+        if to == NONE { return NONE; }
+        let a = &self.shapes[to as usize];
+        let mut its = a.first..a.first + a.n;
+        if on { its.find(|&k| !self.sides[k as usize].link) } else { its.rev().find(|&k| !self.sides[k as usize].link) }.unwrap_or(NONE)
+    }
+
+    /// The corners that lead through a neck from the end of the part `a` to the start of the part `b` on its other side: round the one
+    /// knock-out both stand off from, or along that of `a` to where that of `b` meets it.
+    fn way(&self, a: &Piece, b: &Piece) -> Option<Vec<Pt>> {
+        let (mut s, mut out) = (a.side, vec![]);
+        for _ in 0..200 {
+            if s == b.side { return Some(out); }
+            s = self.onward(s, true);
+            if s == NONE { break; }
+            let d = &self.sides[s as usize];
+            out.push(d.k[0]);
+            if s != b.side { out.push(d.k[1]); }
+        }
+        let line = |p: &Piece, on: bool| {
+            let (d, i) = (&self.sides[p.side as usize], on as usize);
+            let (mut s, mut v) = (p.side, vec![d.kept(if on { p.t1 } else { p.t0 }), d.k[i]]);
+            for _ in 0..8 { s = self.onward(s, on); if s == NONE { break; } let d = &self.sides[s as usize]; v.push(d.k[1 - i]); v.push(d.k[i]); }
+            v
+        };
+        let (u, v) = (line(a, true), line(b, false));
+        for i in 0..u.len() - 1 { for j in 0..v.len() - 1 {
+            let Some(x) = crossing(u[i], u[i + 1], v[j], v[j + 1]) else { continue };
+            let mut out = u[1..=i].to_vec();
+            out.push(x);
+            out.extend(v[1..=j].iter().rev());
+            return Some(out);
+        } }
+        None
     }
 
     fn normal(&self, e: u32) -> Pt {
@@ -1026,6 +1076,17 @@ impl Ground {
             }
         }
         self.join(pieces, &succ, &pred, &mut tips, least, twice);
+        // what leads through each neck, along the knock-outs on that side of it; a neck without such a way stays shut
+        let mut ways: Vec<Vec<Pt>> = vec![vec![]; tips.len()];
+        for i in 0..tips.len() {
+            let j = tips[i].to as usize;
+            if tips[i].to == NONE || j < i { continue; }
+            let way = |a: usize, b: usize| self.way(&pieces[tips[a].part as usize], &pieces[succ[tips[b].part as usize] as usize]);
+            match (way(i, j), way(j, i)) {
+                (Some(v), Some(w)) => { ways[i] = v; ways[j] = w; }
+                _ => { tips[i].to = NONE; tips[j].to = NONE; }
+            }
+        }
         let mut done = vec![false; pieces.len()];
         // the stretch of each part that the edge runs along, and what lies between two of them at a corner rounded twice
         let mut run = vec![(0.0, 1.0); pieces.len()];
@@ -1083,21 +1144,8 @@ impl Ground {
                 if a < b { self.along(p, (a, b), (a > 0.0 || open(tip[pred[k as usize] as usize]), b < 1.0 || open(t)), &mut e); }
                 if t == NONE { k = nx; continue; }
                 if let Some(Some(c)) = cuts.get(t as usize) { e.extend_from_slice(&c.path); k = nx; continue; }
+                if tips[t as usize].to != NONE { e.append(&mut ways[t as usize]); k = succ[tips[tips[t as usize].to as usize].part as usize]; continue; }
                 let t = &tips[t as usize];
-                if t.to != NONE {
-                    // through the neck, along the knock-out where the other side of it is the same one's
-                    let nx = succ[tips[t.to as usize].part as usize];
-                    let g = pieces[nx as usize].side;
-                    let (mut s, mut way) = (p.side, vec![]);
-                    for _ in 0..200 {
-                        if s == g || s == NONE { break; }
-                        s = self.onward(s);
-                        if s != NONE { let d = &self.sides[s as usize]; way.push(d.k[0]); if s != g { way.push(d.k[1]); } }
-                    }
-                    if s == g { e.append(&mut way); }
-                    k = nx;
-                    continue;
-                }
                 self.round(t.q, (-t.n2.0, -t.n2.1), t.turn, &mut e);
                 k = nx;
             }
