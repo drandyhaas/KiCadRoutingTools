@@ -43,6 +43,7 @@ mod standing;
 mod lane_ways;
 mod ends_tables;
 mod pair_walk;
+mod ends_choice;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -220,5 +221,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     lane_ways::add(m)?;
     ends_tables::add(m)?;
     pair_walk::add(m)?;
+    ends_choice::add(m)?;
     Ok(())
 }

@@ -816,33 +816,11 @@ class Gap:
 
     def crossings(self, on, at, dive, others, short=None):
         """[a, b]: what the lanes that a lane by (a, b) on layers `on` stands out of order with cost it, its place at the part `at` [b], its
-        own dive `dive`"""
-        table = self.before_both(on, dive, others, short)
-        return None if table is None else self.out_of_order(table, self.oa, at)
-
-    def before_both(self, on, dive, others, short=None):
-        """(the weight of those that stand before a place at the source and one at the part both, by how many stand before each, their places there in order) of the lanes that one on layers `on`
-        crosses; None: of nobody"""
-        got = [o for L in on for o in others.get(L, ())]
-        apart = [o for L, its in others.items() if L not in on for o in its] if self.slot else []
-        if not got and not apart:
-            return None
-        sa, sb = sorted(o[0] for o in got + apart), sorted(o[1] for o in got + apart)
-        n = len(got) + len(apart)
-        H = np.zeros((n + 1, n + 1))
-        me = (None, None, dive, self.short if short is None else short)
-        for *its, pay in got:
-            H[bisect.bisect_left(sa, its[0]) + 1, bisect.bisect_left(sb, its[1]) + 1] += self.weight(me, its, pay)
-        for its in apart:
-            H[bisect.bisect_left(sa, its[0]) + 1, bisect.bisect_left(sb, its[1]) + 1] += self.slot
-        return H.cumsum(0).cumsum(1), np.array(sa), np.array(sb)
-
-    @staticmethod
-    def out_of_order(table, at_a, at_b):
-        """[a, b]: what a lane from `at_a` [a] to `at_b` [b] crosses of `table` (before_both): what stands before it at the one end and past it at the other. One in the very same place is neither"""
-        H, sa, sb = table
-        a0, a1, b0, b1 = (np.searchsorted(v, w, side) for v, w in ((sa, at_a), (sb, at_b)) for side in ('left', 'right'))
-        return H[a0][:, -1:] - H[a0][:, b1] + H[-1:, b0] - H[a1][:, b0]
+        own dive `dive`; None: there is none (ends_choice.rs, which has the same of every row that Choice asks)"""
+        me = None, None, dive, self.short if short is None else short
+        got = [(o[0], o[1], float(self.weight(me, o[:-1], o[-1]))) for L in on for o in others.get(L, ())]
+        got += [(o[0], o[1], float(self.slot)) for L, its in others.items() if L not in on for o in its] if self.slot else []
+        return compiled.lanes_crossed(got, np.asarray(self.oa, float), np.asarray(at, float)) if got else None
 
     def taut(self, on, Lb, others, rows=slice(None)):
         """[a, b]: what those a lane by (a, b), a one of `rows`, crosses by the straight way under a part in front (`behind`) cost it; `others` {layer: [(place
@@ -935,13 +913,6 @@ class Gap:
         return Choice(self, lane, standing, taut, passes, least, drawn, owes)
 
 
-class Prices:
-    """WHAT A LANE'S WAYS COST BY THE COST OF ITS TWO ENDS (Choice.put): `M` [kind, a, b] the prices, of the rows [kind, a] `known` alone; `least` [kind, a] the least of each, of one not known yet
-    no more than that; `ends` ([kind, a], [kind, b]) what the ends cost; `mate`, `cross` (Choice.put); `asked` what has been asked by itself; `more` [kind, a, b] what the prices not asked yet come to
-    at the least more, of the known rows, or None; `added` [kind][(end, edge point, by)] what has been put on whole rows and columns since, in its order"""
-    __slots__ = ('M', 'least', 'known', 'ends', 'mate', 'cross', 'asked', 'more', 'added')
-
-
 class Choice:
     """THE LEAST OF EVERY KIND AND EVERY TWO EDGE POINTS OF A GAP for one lane as things stand (Gap.choose): what the run between costs is read once
     -- a pair asks for each hand its legs may leave by, and again each time an end turns out dearer than it looked (`dearer`), which changes
@@ -958,18 +929,20 @@ class Choice:
 
     def __init__(self, g, lane, standing, taut=None, passes=None, least=None, drawn=None, owes=None):
         self.g, self.lane, self.passes, self.at_least, self.drawn = g, lane, passes, least, drawn
-        self.standing, self.taut, self.owed = standing, taut, owes
+        self.taut, self.owed = taut, owes
         self.fronts = g.ends(lane)
         # (a pair leaves on one layer and comes in on it, dives with two vias for a lane's one, and is two tracks long)
         n = lane.legs
         self.kinds, self.dive = (g.kinds, g.dive) if n == 1 else ([k for k in g.kinds if k[0] == k[1]], tuple(n * d for d in g.dive))
         shape = len(g.edges[0]), len(g.edges[1])
-        self.free, self.extra, self.lands, self._made = [], {}, {}, {}
-        for kind in self.kinds:
-            va, vb = g.vias(kind)
-            # (a pair changes layer no nearer an end than a lane that has a via there, its own ends flat or not)
-            self.free.append(g.free(lane, (not va, not vb) if n == 1 else (False, False)) if g.free is not None else np.ones(shape, bool))
-        self._mid, self._known = np.empty((len(self.kinds), *shape)), np.zeros((len(self.kinds), shape[0]), bool)
+        self.extra, self.lands, self._made, num = {}, {}, {}, {}
+        # (a pair changes layer no nearer an end than a lane that has a via there, its own ends flat or not)
+        self.vias = [g.vias(kind) for kind in self.kinds]
+        self.free = [g.free(lane, (not va, not vb) if n == 1 else (False, False)) if g.free is not None else np.ones(shape, bool) for va, vb in self.vias]
+        whole, at = np.ascontiguousarray, lambda L: num.setdefault(L, len(num))         # noqa: E731
+        self.table = compiled.EndsChoice(np.asarray(g.oa, float), shape[1], n, [([whole(g.run[L]) for L in on], [whole(g.on[L]) if L in g.on else None for L in on], whole(ok), [at(L) for L in on],
+                                                                                whole(g.ob[Lb]), float(self.dive[sum(vias)])) for (_La, Lb, _e, on), ok, vias in zip(self.kinds, self.free, self.vias)],
+                                         [(at(L), its) for L, its in standing.items()], float(g.slot), bool(g.short), None if g.second is None else whole(g.second))
 
     def made(self, key, make):
         """`make()`, once"""
@@ -977,136 +950,81 @@ class Choice:
             self._made[key] = make()
         return self._made[key]
 
-    def mid(self, l, rows):
-        """[a, b], a one of `rows`: what a way of kind l costs between the two edges"""
-        new = rows[~self._known[l, rows]]
-        if len(new):
-            g, lane, (La, Lb, e, on) = self.g, self.lane, self.kinds[l]
-            m, ok = g.alone(on, lane.legs, new), self.free[l][new]
-
-            def crossed(dive):
-                table = self.made((on, dive), lambda: g.before_both(on, dive, self.standing))
-                return None if table is None else g.out_of_order(table, g.oa[new], g.ob[Lb])
-            c = crossed(self.dive[sum(g.vias(self.kinds[l]))])
-            if c is not None:
-                m = m + (c if ok.all() else np.where(ok, c, crossed(None)))
-            if self.taut:
-                m = m + g.taut(on, Lb, self.taut, new)
-            if La != Lb:
-                m = m + self.made(('change', e), lambda: g.change(lane, e))[new]
-            if g.room is not None:
-                m = m + self.made(('room', La, Lb), lambda: g.room.price(lane, (La, Lb)))[None, :]
-            if self.drawn is not None:
-                m = m + self.drawn.low(g.runs(on)[new], self.kinds[l], new)
-            if self.owed is not None:
-                m = m + self.made(('owed', on), lambda: self.owed(on))
-            self._mid[l, new], self._known[l, new] = m, True
-        return self._mid[l, rows]
+    def terms(self, l, rows):
+        """what the ways of kind l from the edge points `rows` cost between the two edges beside their length and the lanes across them, in the order it is put on: [a, b], [b] or one number"""
+        g, lane, (La, Lb, e, on), out = self.g, self.lane, self.kinds[l], []
+        if self.taut:
+            out.append(g.taut(on, Lb, self.taut, rows))
+        if La != Lb:
+            out.append(self.made(('change', e), lambda: g.change(lane, e))[rows])
+        if g.room is not None:
+            out.append(self.made(('room', La, Lb), lambda: g.room.price(lane, (La, Lb))))
+        if self.drawn is not None:
+            out.append(self.drawn.low(g.runs(on)[rows], self.kinds[l], rows))
+        if self.owed is not None:
+            out.append(self.made(('owed', on), lambda: self.owed(on)))
+        return [t.astype(float, copy=False) if isinstance(t, np.ndarray) else float(t) for t in out]
 
     def put(self, da, db, cross=False, mate=None):
-        """Prices with the ends `da`, `db` [layer's row, edge point]; `cross`: a
+        """the prices (ends_choice.rs's EndsPrices) with the ends `da`, `db` [layer's row, edge point]; `cross`: a
         pair's legs change sides on the way, at a dive and nowhere else; `mate` (the places of its second leg's end by its first's, at either end, -1: none): that
         leg runs its own way between its own two places -- one with none is no way for the pair"""
-        g, (fa, fb), h, n = self.g, self.fronts, Prices(), len(self.kinds)
-        h.mate, h.cross, h.asked, h.more, h.added = mate, cross, set(), None, [[] for _ in self.kinds]
-        h.ends = np.stack([da[g.A.row[La]] + fa[La] for La, _b, _e, _on in self.kinds]), np.stack([db[g.B.row[Lb]] + fb[Lb] for _a, Lb, _e, _on in self.kinds])
-        h.M, h.known, h.least = np.empty(self._mid.shape), np.zeros((n, self._mid.shape[1]), bool), np.empty((n, self._mid.shape[1]))
-        for l, (_a, Lb, _e, on) in enumerate(self.kinds):
-            low, by, at = g.floor(on, Lb, self.lane, mate)
-            # (a hair under it: the last digit of a sum goes by the order it was made in)
-            h.least[l] = h.ends[0][l] + (low + np.minimum.reduceat(h.ends[1][l][by], at)).min(1) - 1e-6
+        g, (fa, fb) = self.g, self.fronts
+        ends = np.stack([da[g.A.row[La]] + fa[La] for La, _b, _e, _on in self.kinds]), np.stack([db[g.B.row[Lb]] + fb[Lb] for _a, Lb, _e, _on in self.kinds])
+        h = self.table.put(*ends, [g.floor(on, Lb, self.lane, mate) for _a, Lb, _e, on in self.kinds], None if mate is None else tuple(np.asarray(m, np.int64) for m in mate),
+                           [SHUT if g.short else float(self.dive[sum(vias)]) for vias in self.vias] if cross else None)
+        h.asked, h.mate = set(), mate           # (what has been asked by itself; `mate`)
         return h
 
     def fill(self, h, l, rows):
         """`rows` of kind l of `h` worked out"""
-        g, (La, Lb, _e, on) = self.g, self.kinds[l]
-        m = h.ends[0][l][rows][:, None] + self.mid(l, rows) + h.ends[1][l][None, :]
-        if h.mate is not None:
-            m = m + g.mate_more(on, h.mate, rows)
-        if h.cross:
-            m = m + np.where(self.free[l][rows], SHUT if g.short else self.dive[sum(g.vias(self.kinds[l]))], SHUT)
-        for e, i, by in h.added[l]:
-            m[(rows == i) if e == 0 else (slice(None), i)] += by
-        h.M[l, rows], h.known[l, rows] = m, True
-        if h.more is not None:
-            h.more[l, rows] = self.over_all(l, rows)
-        h.least[l, rows] = self.row(h, l, rows).min(1)
+        new = self.table.unknown(l, rows)
+        self.table.fill(h, l, rows, new, self.terms(l, np.array(new)) if new else [], self.over_all(l, rows) if h.bounded else None)
 
     def whole(self, h):
         """[kind, a, b] every price of `h`"""
-        for l in range(len(self.kinds)):
-            rest = np.flatnonzero(~h.known[l])
-            if len(rest):
+        for l, known in enumerate(h.known):
+            rest = np.flatnonzero(~known).tolist()
+            if rest:
                 self.fill(h, l, rest)
-        return h.M
+        return np.stack([h.table(l) for l in range(len(self.kinds))])
 
     def over_all(self, l, rows):
-        """[a, b], a one of `rows`: what a way of kind l comes to at the least more once it is asked"""
-        g, on = self.g, self.kinds[l][3]
-        part = lambda x: x[rows] if isinstance(x, np.ndarray) else x          # noqa: E731
-        y = [g.run[L][rows] + part(g.on.get(L, 0.0)) + self.at_least(L, self.free[l], self.dive[sum(g.vias(self.kinds[l]))], rows) for L in on]
-        return np.maximum((y[0] if len(y) == 1 else np.minimum(*y)) - g.runs(on)[rows] - part(g.along(on)) - 1e-6, 0.0)
+        """[[a, b] or one number], a one of `rows`, by each layer of kind l: what a way there comes to at the least more than its run once it is asked"""
+        return [self.at_least(L, self.free[l], self.dive[sum(self.vias[l])], np.array(rows)) for L in self.kinds[l][3]]
 
     def bound(self, h):
         """`h` read with what the prices not asked yet come to at the least more"""
-        h.more = np.empty(h.M.shape)
+        h.bound()
         for l in range(len(self.kinds)):
-            rows = np.flatnonzero(h.known[l])
-            if len(rows):
-                h.more[l, rows] = self.over_all(l, rows)
-        for f in h.asked:
-            if f[0] != 'at':
-                h.more[f] = 0.0
-        for l in range(len(self.kinds)):
-            rows = np.flatnonzero(h.known[l])
-            if len(rows):
-                h.least[l, rows] = self.row(h, l, rows).min(1)
-
-    @staticmethod
-    def row(h, l, i):
-        """[kind l's prices of the known row or rows i], with what they come to at the least more"""
-        return h.M[l, i] if h.more is None else h.M[l, i] + h.more[l, i]
-
-    def add(self, h, l, e, i, by):
-        """every place of kind l by edge point i of end e costs `by` more than it was put at"""
-        h.added[l].append((e, i, by))
-        if e == 0 and not h.known[l, i]:
-            h.least[l, i] += by
-        elif e == 0:
-            h.M[l, i] += by
-            h.least[l, i] = self.row(h, l, i).min()
-        else:
-            rows = np.flatnonzero(h.known[l])
-            if len(rows):
-                h.M[l, rows, i] += by
-                h.least[l, rows] = self.row(h, l, rows).min(1)
+            rows = h.known_rows(l)
+            if rows:
+                self.table.over(h, l, rows, self.over_all(l, rows))
+        self.table.known(h, [f for f in h.asked if f[0] != 'at'])
 
     def dearer(self, h, e, r, i, by):
         """edge point i of end e on that side's row r costs `by` more than it was put at"""
         for l, kind in enumerate(self.kinds):
             if (self.g.A, self.g.B)[e].row[kind[e]] == r:
-                self.add(h, l, e, i, by)
+                h.add(l, e, i, by)
 
     def least(self, h):
         """the least of `h` (put): Gap.choose's answer"""
-        g, least = self.g, h.least
+        g = self.g
         while True:
-            if h.more is None and len(self.extra) >= self.ASKS and self.at_least is not None:
+            if not h.bounded and len(self.extra) >= self.ASKS and self.at_least is not None:
                 self.bound(h)
-            l, a = divmod(int(least.argmin()), least.shape[1])
-            x = float(least[l, a])
-            if x >= NONE:
-                return None
-            if not h.known[l, a]:
-                # (with it those that are as good as the best of the known ones, or nearly as good as it is)
-                upto = max(x, float(least[h.known].min())) if h.known.any() else x + self.NEAR
-                self.fill(h, l, np.flatnonzero(~h.known[l] & (least[l] <= upto)))
+            ch, rows = h.next(NONE, self.NEAR)
+            if rows is not None:
+                self.fill(h, *rows)
                 continue
-            b = int(self.row(h, l, a).argmin())
+            if ch is None:
+                return None
+            x, l, a, b = ch
             f = l, a, b
             second = (int(h.mate[0][a]), int(h.mate[1][b])) if h.mate is not None else None
             kind = self.kinds[l]
-            own = self.dive[sum(g.vias(kind))] if self.free[l][a, b] else None
+            own = self.dive[sum(self.vias[l])] if self.free[l][a, b] else None
             if g.later is None and g.landing is None and g.passing is None or f in h.asked:
                 return x, kind, a, b, own, self.extra[f, second][1] if (f, second) in self.extra else None
             if g.landing is not None and ('at', kind[1], b) not in h.asked:
@@ -1119,7 +1037,7 @@ class Choice:
                 if by:
                     for l2, k2 in enumerate(self.kinds):
                         if k2[1] == kind[1]:
-                            self.add(h, l2, 1, b, by)
+                            h.add(l2, 1, b, by)
                     continue
             # (what is asked of this pair of points alone, asked now that the choice falls on it: never below nothing, so
             # the least of the whole prices is the first that stays the least once asked)
@@ -1135,10 +1053,7 @@ class Choice:
                     more += y - min(float(g.run[L][a, b]) for L in on) - g.beside_at(on, a, b)
                 self.extra[f, second] = more, mid
             h.asked.add(f)
-            h.M[f] += self.extra[f, second][0]
-            if h.more is not None:
-                h.more[f] = 0.0
-            least[l, a] = self.row(h, l, a).min()
+            h.told(*f, self.extra[f, second][0])
 
 
 class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
