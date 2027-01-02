@@ -1452,7 +1452,7 @@ def _as_drawn(grade):
 
 def _no_links(ch, links):
     """says why there is nothing for `join_by_kicad` to route, of the LINKS that KiCad misses"""
-    _not_run(ch, 'kicad_links', 'KiCad gave no answer: none here, or its check failed' if links is None else
+    _not_run(ch, 'kicad_links', 'KiCad gave no answer: none here, or it did not fill the pours' if links is None else
              'no track can join what KiCad finds unconnected, as the board is drawn' if links else 'KiCad finds nothing unconnected')
 
 
@@ -1466,7 +1466,7 @@ def _not_run(ch, tag, why):
 def join_by_kicad(ch, a, board, grade):
     """KICAD HAS THE LAST WORD on what is joined on BOARD, the board to ship. Our grade reads a pour off a model of its fill,
     and a net can be whole there and open in KiCad: a thermal pad's ring cuts the pour in two, two pours of one rank lie over
-    one another, a neck is a hair too thin. The nets KiCad's own check finds unconnected go through route.py once more, alone and
+    one another, a neck is a hair too thin. The nets found unconnected on KiCad's own fill go through route.py once more, alone and
     with nothing ripped; it asks KiCad for their links and lays them.
     THOSE THE ROUTE PASSES LEFT OPEN AS WELL, where they have a way as the board lies now (Chain.ways_from, seconds to ask) and were not asked for with one before (ask_again): the steps
     after that draw lines wide and lay patches, and a pin may have a way then that it had not. (All of them asked for once more, those that every pass had given up took two to ten
@@ -2140,7 +2140,7 @@ _CONN_PROBE = (
     "print('AUTOROUTE_AS_DRAWN: ' + json.dumps({'nets': drawn, 'said': as_drawn_said(drawn)}))\n")
 
 
-#: Prints what KiCad's own check finds unconnected on a board (kicad_oracle.links_on_the_board), {net: links} as one JSON
+#: Prints what is unconnected on a board as KiCad fills it (kicad_oracle.links_on_the_board), {net: links} as one JSON
 #: object on its own line, null where no KiCad could say; run in a child for the same reason.
 _KICAD_PROBE = (
     "import contextlib, io, json, sys\n"
@@ -2622,7 +2622,7 @@ class Chain(ChainEvents):
         return nets, int(j.group(1)) if j else len(nets)
 
     def kicad_links(self, board):
-        """{net: how many links KiCad's own check finds unconnected on BOARD}, or None where there is no KiCad to ask"""
+        """{net: how many links BOARD lacks as KiCad fills it}, or None where there is no KiCad to fill it"""
         self.say('What KiCad itself finds unconnected...')
         r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _KICAD_PROBE, HERE, board],
                            capture_output=True, text=True, env=_child_env())
@@ -5907,7 +5907,7 @@ def main():
                'work': work, 'note': note,
                'open': grade['open'] if grade else None,
                'open_nets': grade['open_nets'] if grade else None,
-               # what KiCad's own check finds unconnected, {net: links}; None: no KiCad was there to ask
+               # what is unconnected on the board as KiCad fills it, {net: links}; None: no KiCad was there to fill it
                'kicad_links': links,
                # the open nets nobody could judge, {net: its pour, and why no model of it could be made}
                'unjudged': grade.get('unjudged', {}) if grade else None,

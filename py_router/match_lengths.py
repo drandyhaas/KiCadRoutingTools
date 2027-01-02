@@ -1667,7 +1667,7 @@ def _said_pair(q, pcb, short_of, longer):
 
 
 def opened_by_kicad(before, after):
-    """{net} that KiCad's own check finds in more pieces on the board file AFTER than on BEFORE, their pours filled by KiCad; none
+    """{net} that is in more pieces on the board file AFTER than on BEFORE, their pours filled by KiCad; none
     where there is no KiCad to ask"""
     from kicad_oracle import links_on_the_board
     now = links_on_the_board(after)
