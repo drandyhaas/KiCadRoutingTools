@@ -42,7 +42,6 @@ nets first in every phase (`priority_nets`); the joint escape's bus does.
 """
 from __future__ import annotations
 
-import heapq
 import math
 import os
 from array import array
@@ -103,9 +102,6 @@ def _pad_extent(pad):
 
 #: After so many cells an escape search is asked whether it has a way at all (_Occ.way_out): they take as long as the answer does on a large array
 WAY_ASKED_AT = 2000
-
-# Cardinal + diagonal steps; straight moves are cheaper so routes stay straight.
-_STEPS = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
 
 
 _REL_DISK_SPANS = {}
@@ -1340,7 +1336,7 @@ def generate_underpad_escape(footprint: Footprint,
                                   0.0)
                 _np.maximum(_fld, _pp * _frac, out=_fld)
             if _fields:
-                occ.pour_soft = {li: f.ravel().tolist() for li, f in _fields.items()}
+                occ.pour_soft = {li: f.ravel() for li, f in _fields.items()}
                 print(f"  Pour-preserve (#563): fragility field on "
                       f"{len(_fields)} escape layer(s) at {_pp}mm-equiv")
         except Exception as _e:
@@ -2062,32 +2058,6 @@ def generate_underpad_escape(footprint: Footprint,
     bx0, by0 = occ.cell(grid.min_x, grid.min_y)
     bx1, by1 = occ.cell(grid.max_x, grid.max_y)
 
-    def heur(ix, iy):
-        return max(0, min(ix - bx0, bx1 - ix, iy - by0, by1 - iy))
-
-    # A caller's planned side (escape_dir_hints): the search is then
-    # aimed at THAT boundary and may leave the array on it only. The
-    # nearest-boundary heuristic is the right guess for a ball on its
-    # own and the wrong one for a ball joining a bundle that leaves on
-    # a particular side, since the search races to the near edge and
-    # the plan is lost with no error anywhere.
-    _SIDE_H = {
-        'left': lambda ix, iy: max(0, ix - bx0),
-        'right': lambda ix, iy: max(0, bx1 - ix),
-        'up': lambda ix, iy: max(0, iy - by0),
-        'down': lambda ix, iy: max(0, by1 - iy),
-    }
-
-    def _left_on(side, cx, cy):
-        """Did the path leave the array on `side`?"""
-        if side == 'left':
-            return cx < bx0
-        if side == 'right':
-            return cx > bx1
-        if side == 'up':
-            return cy < by0
-        return cy > by1
-
     def _hint_of(p):
         return (escape_dir_hints or {}).get((round(p.global_x, 3),
                                              round(p.global_y, 3)))
@@ -2137,6 +2107,13 @@ def generate_underpad_escape(footprint: Footprint,
         allowed - mid-field vias don't fit in a dense array) and run on another
         layer. Straight moves are cheapest so escapes stay radial.
 
+        The search is grid_router's (escape_search.rs), aimed at the nearest boundary.
+        `side`: a caller's planned side (escape_dir_hints): it is aimed at THAT boundary
+        and may leave the array on it only. The nearest-boundary guess is the right one
+        for a ball on its own and the wrong one for a ball joining a bundle that leaves
+        on a particular side, since the search races to the near edge and the plan is
+        lost with no error anywhere.
+
         `carve` = optional (all_layers_cells, {layer: cells}) from
         _carve_foreign: home cells that carry a FOREIGN stamp and therefore
         keep blocking despite the home exemption (#393).
@@ -2150,242 +2127,36 @@ def generate_underpad_escape(footprint: Footprint,
         same window, side and corner-cutting tests the goal cell passes, so
         membership is exactly "this search would have found a path to it".
         """
+        import numpy as np
+        from routing_utils import _kernels
         cv_all, cv_lay = carve if carve is not None else (_EMPTY, None)
+        sites = {}
 
-        def exempt(L, c):
-            if c not in home or c in cv_all:
-                return False
-            if cv_lay:
-                s = cv_lay.get(L)
-                if s and c in s:
-                    return False
-            return True
+        def via_at(ix, iy):
+            """whether the via may stand at a cell of the ball's ground: a through via spans all layers, so the site must also clear immovable foreign
+            copper on layers that the cells asked do not show (via_ok, #253 / #254), at the size commit() emits there -- the pad-clamped one only at the
+            exact pad centre, the cell (sx, sy). One answer a cell: it holds until commit() changes copper"""
+            if (ix, iy) not in sites:
+                sites[ix, iy] = via_ok is None or bool(via_ok(*occ.xy(ix, iy), (ix, iy) == (sx, sy)))
+            return sites[ix, iy]
 
-        _h = _SIDE_H[side] if side else heur
-        if goal is not None:
-            _gx, _gy = goal
-
-            def _h(ix, iy):
-                ddx, ddy = abs(ix - _gx), abs(iy - _gy)
-                return 1.6 * min(ddx, ddy) + abs(ddx - ddy)
-        # #561 hot-loop: byte-equivalent mechanical speedup -- localize the
-        # per-iteration lookups and index the occupancy bytearrays directly
-        # (identical arithmetic, identical heap tuples, identical step order,
-        # so the search expands and ties exactly as before).
-        _heappop = heapq.heappop
-        _heappush = heapq.heappush
-        _ony = occ.ny
-        _onx = occ.nx
-        # A STATE IS ONE NUMBER, (ix * ny + iy) * layers + layer: two of one
-        # cost come off the heap by column, row and layer as the tuples did.
-        # A state that comes off the heap again at the cost it was spread from
-        # is passed over: every step from it is there already.
-        _nl = occ.nl
-        _stepk = [(dx, dy, (dx * _ony + dy) * _nl, 1.0 if dx == 0 or dy == 0 else 1.6) for dx, dy in _STEPS]
-        start = (sx * _ony + sy) * _nl + (top_idx if start_layer is None else start_layer)
-        pq = [(_h(sx, sy), start)]
-        came = {}
-        g = {start: 0.0}
-        _g_get = g.get
-        spread = {}
-        _spread_get = spread.get
-        _ogrid = occ.grid
-        _has_soft = occ.has_soft
-        _soft = occ.soft
-        _soft_owner = occ.soft_owner
-        _home = home
-        _pour_soft = getattr(occ, 'pour_soft', None)
-        _vcache = {}
-        # The helpers of a step -- exempt(), occ.soft_foreign() and the
-        # heuristic -- are written out inline: the same expressions, so the
-        # same cells are pushed at the same costs. `hm`: 0 = goal (octile to
-        # the goal), 1..4 = side (left, right, up, down), 5 = the boundary.
-        if goal is not None:
-            hm = 0
-        elif side:
-            hm = {'left': 1, 'right': 2, 'up': 3, 'down': 4}[side]
-        else:
-            hm = 5
-        _cv_lay = cv_lay if cv_lay else None
-        _owned = occ.owned
-        _onets = occ.owned_nets
-        pops = 0
-        while pq:
-            pops += 1
-            if pops == WAY_ASKED_AT and goal is None:
-                # (a short search is done by now; one that goes on is asked whether it has a way at all)
-                def via_at(ix, iy):
-                    k = (ix, iy, (ix, iy) == (sx, sy))
-                    if k not in _vcache:
-                        _vcache[k] = bool(via_ok(*occ.xy(ix, iy), k[2]))
-                    return _vcache[k]
-                its = {li: home - cv_all - ((cv_lay or {}).get(li) or _EMPTY) for li in route_layers}
-                if not occ.way_out((sx, sy, start % _nl), route_layers, {None: home, **its}, net_id, (bx0, by0, bx1, by1), side,
-                                   None if not allow_via else via_at if via_ok is not None else lambda ix, iy: True):
-                    return None
-            _, cur = _heappop(pq)
-            cg = g[cur]
-            if _spread_get(cur) == cg:
-                continue
-            cidx = cur // _nl
-            L = cur % _nl
-            cx = cidx // _ony
-            cy = cidx % _ony
-            if goal is not None:
-                _done = (cx, cy) == goal
-            else:
-                _done = (not (bx0 <= cx <= bx1 and by0 <= cy <= by1)
-                         and (side is None or _left_on(side, cx, cy)))
-            if _done:
-                if cost_out is not None:
-                    # outside the window the tie-break heuristic is 0, so the
-                    # popped priority IS the path's g-cost (#563 layer compare)
-                    cost_out.append(_)
-                path = [cur]
-                while cur in came:
-                    cur = came[cur]
-                    path.append(cur)
-                path.reverse()
-                return [(*divmod(k // _nl, _ony), k % _nl) for k in path]
-            spread[cur] = cg
-            if L in route_layers:
-                _gL = _ogrid[L]
-                cvL = _cv_lay.get(L) if _cv_lay is not None else None
-                _softL = _soft[L] if _has_soft else None
-                _ownL = _owned[L] if _owned is not None else None
-                _psL = _pour_soft.get(L) if _pour_soft is not None else None
-                _inside = 0 < cx < _onx - 1 and 0 < cy < _ony - 1
-                for dx, dy, dk, step in _stepk:
-                    nx = cx + dx
-                    ny = cy + dy
-                    if not (_inside or 0 <= nx < _onx and 0 <= ny < _ony):
-                        continue
-                    nxt = cur + dk
-                    # (a step costs what it is at the least: one that is no
-                    # cheaper than the way there so far is none, whatever
-                    # the tests below say)
-                    was = _g_get(nxt, 1e18)
-                    if not cg + step < was:
-                        continue
-                    if hm:
-                        if side is not None and not (bx0 <= nx <= bx1 and by0 <= ny <= by1) \
-                                and not _left_on(side, nx, ny):
-                            continue
-                    if dx != 0 and dy != 0:
-                        # No corner-cutting: a diagonal step past a blocked
-                        # orthogonal neighbour clips that obstacle's clearance
-                        # (the diagonal line passes nearer the via/pad than
-                        # either cell). Forbid it. (exempt() inlined.)
-                        if _gL[nx * _ony + cy]:
-                            c1 = (nx, cy)
-                            corner = not (c1 in _home and c1 not in cv_all
-                                          and not (cvL and c1 in cvL))
-                        else:
-                            corner = False
-                        if not corner and _gL[cidx + dy]:
-                            c2 = (cx, ny)
-                            corner = not (c2 in _home and c2 not in cv_all
-                                          and not (cvL and c2 in cvL))
-                    else:
-                        corner = False
-                    if not hm and (nx, ny) != goal and not (bx0 <= nx <= bx1 and by0 <= ny <= by1):
-                        if reach_out is not None and not corner:
-                            reach_out.add((nx, ny))
-                        continue
-                    if corner:
-                        continue
-                    nidx = nx * _ony + ny
-                    # An owned stamp (#1682) takes no home lift, corners included.
-                    if _ownL is not None:
-                        _t = _ownL[nidx]
-                        if _t and net_id not in _onets[_t]:
-                            continue
-                        if dx != 0 and dy != 0:
-                            _t = _ownL[nx * _ony + cy]
-                            if _t and net_id not in _onets[_t]:
-                                continue
-                            _t = _ownL[cidx + dy]
-                            if _t and net_id not in _onets[_t]:
-                                continue
-                    # Every step passes the occupancy test, the exit step and
-                    # a planned goal outside the window included (#1189): the
-                    # margin is stamped so foreign copper there is seen, and
-                    # an exit cell inside a foreign via's keep-out shipped a
-                    # clearance violation counted only in JSON drc_grazes.
-                    if _gL[nidx]:
-                        nc = (nx, ny)
-                        if not (nc in _home and nc not in cv_all
-                                and not (cvL and nc in cvL)):
-                            continue
-                    # Soft keep-out (#278): stepping through a movable
-                    # passive's pad zone is legal but leaves a graze the
-                    # cap-placement step may be unable to clear -- pay a
-                    # steep per-cell premium so routes detour when any
-                    # detour exists, and only graze when boxed in.
-                    # (occ.soft_foreign inlined.)
-                    if _softL is not None and _softL[nidx] and (nx, ny) not in _home and \
-                            _soft_owner.get((L, nidx)) != net_id:
-                        step += 4.0
-                    if _psL is not None:
-                        step += _psL[nidx]
-                    ng = cg + step
-                    if ng < was:
-                        g[nxt] = ng
-                        came[nxt] = cur
-                        if hm == 0:
-                            ddx = abs(nx - _gx)
-                            ddy = abs(ny - _gy)
-                            h = 1.6 * min(ddx, ddy) + abs(ddx - ddy)
-                        elif hm == 1:
-                            h = max(0, nx - bx0)
-                        elif hm == 2:
-                            h = max(0, bx1 - nx)
-                        elif hm == 3:
-                            h = max(0, ny - by0)
-                        elif hm == 4:
-                            h = max(0, by1 - ny)
-                        else:
-                            h = max(0, min(nx - bx0, bx1 - nx, ny - by0, by1 - ny))
-                        _heappush(pq, (ng + h, nxt))
-            # The single via, only in the ball's own pad. A through via spans
-            # all layers, so the site must also clear immovable foreign copper
-            # on layers the run-blocking test never looks at (via_ok, #253/
-            # #254). commit() emits the pad-CLAMPED size only at the exact pad
-            # centre cell (sx, sy); any other home cell gets the full via_size
-            # -- the gate must use the size that will actually be emitted.
-            if not allow_via or (cx, cy) not in home:
-                continue
-            _at_center = (cx, cy) == (sx, sy)
-            # #561: memoize via_ok per (cell, at_center) WITHIN this search --
-            # the answer is pure until commit() mutates copper (after astar
-            # returns), and the same home cells are re-queried on every heap
-            # visit (profiled: 1.6M calls, 503 of 582 s).
-            if via_ok is not None:
-                _vk = (cx, cy, _at_center)
-                _vr = _vcache.get(_vk)
-                if _vr is None:
-                    _vr = bool(via_ok(*occ.xy(cx, cy), _at_center))
-                    _vcache[_vk] = _vr
-                if not _vr:
-                    continue
-            for L2 in route_layers:
-                if L2 == L:
-                    continue
-                # An OFF-centre via sits inside the home exemption disk,
-                # which hides real foreign obstacles (a neighbour ball's
-                # via/track) from the blocking test -- require the
-                # destination-layer cell to be genuinely clear there.
-                # (The centre cell keeps the original semantics: its via
-                # is clamped inside the pad copper.)
-                if not _at_center and occ.blocked(L2, cx, cy):
-                    continue
-                nxt = cidx * _nl + L2
-                ng = cg + via_cost
-                if ng < _g_get(nxt, 1e18):
-                    g[nxt] = ng
-                    came[nxt] = cur
-                    _heappush(pq, (ng + heur(cx, cy), nxt))
-        return None
+        def has_way():
+            its = {li: home - cv_all - ((cv_lay or {}).get(li) or _EMPTY) for li in route_layers}
+            return occ.way_out((sx, sy, start[2]), route_layers, {None: home, **its}, net_id, (bx0, by0, bx1, by1), side, via_at if allow_via else None)
+        start = (sx, sy, top_idx if start_layer is None else start_layer)
+        cells = lambda its, kind=np.uint8: [np.frombuffer(g, dtype=kind) for g in its]        # noqa: E731
+        found, reached = _kernels().escape_search(
+            (occ.nx, occ.ny), cells(occ.grid), (bx0, by0, bx1, by1), start, home, cv_all, cv_lay or None, sorted(route_layers), side, goal,
+            None if occ.owned is None else (cells(occ.owned, np.uint16), [bool(its) and net_id in its for its in occ.owned_nets]),
+            (cells(occ.soft), occ.soft_owner) if occ.has_soft else None, net_id, occ.pour_soft or {}, (via_cost, via_at) if allow_via else None,
+            has_way, WAY_ASKED_AT, reach_out is not None)
+        if reach_out is not None:
+            reach_out.update(reached)
+        if found is not None and cost_out is not None:
+            # outside the window the tie-break heuristic is 0, so the last state's
+            # priority IS the path's g-cost (#563 layer compare)
+            cost_out.append(found[1])
+        return found and found[0]
 
     # Layer policy: near-edge balls escape on the BGA's own layer (no via),
     # keeping the rim clear of vias so the deeper balls can always run UNDER them

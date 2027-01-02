@@ -27,6 +27,7 @@ mod plan_search;
 mod cage;
 mod lattice_route;
 mod ends_kernels;
+mod escape_search;
 mod geometry_kernels;
 mod ground;
 mod copper_ways;
@@ -200,6 +201,7 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geometry_kernels::component_labels, m)?)?;
     m.add_function(wrap_pyfunction!(ground::ground_between, m)?)?;
     m.add_class::<copper_ways::CopperWays>()?;
+    escape_search::register(m)?;
     room::register(m)?;
     joins::register(m)?;
     pour_ways::register(m)?;

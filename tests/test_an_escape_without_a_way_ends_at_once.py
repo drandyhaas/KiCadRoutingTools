@@ -23,6 +23,7 @@ import bga_fanout.underpad as up  # noqa: E402
 from bga_fanout import generate_bga_fanout  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 
+STEPS = [(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b]
 ON_SIDE = {'left': lambda c, box: c[0] < box[0], 'right': lambda c, box: c[0] > box[2], 'up': lambda c, box: c[1] < box[1], 'down': lambda c, box: c[1] > box[3]}
 
 
@@ -37,7 +38,7 @@ def walk(occ, start, on, lifted, net, box, side, via_at):
         if not (box[0] <= x <= box[2] and box[1] <= y <= box[3]):
             return True
         if li in on:
-            for dx, dy in up._STEPS:
+            for dx, dy in STEPS:
                 c = x + dx, y + dy
                 if not occ.inside(*c) or not free(li, c) or dx and dy and not (free(li, (x + dx, y)) and free(li, (x, y + dy))):
                     continue

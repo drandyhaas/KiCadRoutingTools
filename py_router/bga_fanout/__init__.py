@@ -15,6 +15,7 @@ Key features:
 """
 from __future__ import annotations
 
+import functools
 import math
 from typing import List, Dict, Tuple, Optional, Set
 from collections import defaultdict, Counter
@@ -2666,8 +2667,25 @@ def _underpad_shrink_rescue(footprint, pcb_data, grid, layers, up_kw,
 ball_surface_layer = pad_surface_layer
 
 
+class _Laid:
+    """Copper a surface walk keeps off: ITS, a row each (x1, y1, x2, y2, how far from its middle the walk's own middle has to stay, net). `near`: those of other
+    nets (`and_none`: of none too) that a straight piece of the walk can be too near to, by their boxes, for the exact measure"""
+
+    def __init__(self, its):
+        import numpy as np
+        self.its, a = its, np.array(its, dtype=float).reshape(-1, 6).T
+        far = a[4] + 1e-6
+        self.box, self.net = (np.minimum(a[0], a[2]) - far, np.minimum(a[1], a[3]) - far, np.maximum(a[0], a[2]) + far, np.maximum(a[1], a[3]) + far), a[5]
+
+    def near(self, ax, ay, bx, by, net_id, and_none=False):
+        (x0, y0, x1, y1), other = self.box, self.net != net_id
+        if and_none:
+            other |= self.net == 0
+        return ((x0 <= max(ax, bx)) & (x1 >= min(ax, bx)) & (y0 <= max(ay, by)) & (y1 >= min(ay, by)) & other).nonzero()[0].tolist()
+
+
 def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
-                        failed_nets, track_width, clearance, exit_margin):
+                        failed_nets, track_width, clearance, exit_margin, pads_kept=None):
     """Vialess surface escape for terminally dropped balls (#652 directive 1).
 
     When the fab-floor via cannot fit the array pitch at all (orangecrab U3:
@@ -2683,8 +2701,9 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
     corridor line one half-pitch over, then straight along the inter-column
     (or inter-row) corridor to the array edge + exit_margin. Emits plain
     tracks; no via. Tried toward each of the four array edges, nearest
-    first."""
-    import math as _m
+    first. PADS_KEPT: a dict that holds the board's pads as rows from one
+    walk to the next, where a caller asks for many."""
+    import numpy as np
     from geometry_utils import (point_to_segment_distance as _p2s,
                                 segment_to_segment_distance as _s2s)
 
@@ -2709,6 +2728,42 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
     tw2 = track_width / 2.0
     eps = 1e-6
 
+    pads_kept, _stands = {} if pads_kept is None else pads_kept, {}
+    bands_of = lambda its: np.array(its, dtype=float).reshape(-1, 4).T       # noqa: E731
+
+    def _pads(lay):
+        """the pads with copper or a hole on LAY: (`_Laid`, [(x, y, half the band it takes of a corridor, net)] as columns, the pads themselves)"""
+        key = lay, track_width, clearance
+        if key not in pads_kept:
+            rows, band, its = [], [], []
+            for p in (p for fp2 in pcb_data.footprints.values() for p in fp2.pads if p.drill > 0 or lay in (p.layers or ())):
+                hole = p.pad_type == 'np_thru_hole'
+                need_half = p.drill / 2.0 if hole else max(p.size_x, p.size_y) / 2.0
+                cl = max(clearance, pad_asks(p, lay))
+                cx = p.hole_x if hole and p.hole_x is not None else p.global_x
+                cy = p.hole_y if hole and p.hole_y is not None else p.global_y
+                rows.append((cx, cy, cx, cy, need_half + tw2 + cl - eps, p.net_id))
+                band.append((p.global_x, p.global_y, need_half + tw2 + (clearance if hole else cl), p.net_id))
+                its.append(p)
+            pads_kept[key] = _Laid(rows), bands_of(band), its
+        return pads_kept[key]
+
+    def _vias():
+        """the vias as `_pads` has the pads: the board's and this call's write list (through barrels, all layers)"""
+        if 'vias' not in _stands:
+            its = [*((v.x, v.y, v.size, v.net_id) for v in pcb_data.vias), *((v['x'], v['y'], v['size'], v['net_id']) for v in vias_to_add)]
+            _stands['vias'] = (_Laid([(x, y, x, y, size / 2.0 + tw2 + clearance - eps, n) for x, y, size, n in its]),
+                               bands_of([(x, y, size / 2.0 + tw2 + clearance, n) for x, y, size, n in its]))
+        return _stands['vias']
+
+    def _tracks(lay):
+        """the tracks on LAY: the board's and the write list's, as it stands"""
+        if _stands.get(lay, (None,))[0] is not tracks:
+            its = [*((s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.net_id) for s in pcb_data.segments if s.layer == lay),
+                   *((*t['start'], *t['end'], t['width'], t['net_id']) for t in tracks if t['layer'] == lay)]
+            _stands[lay] = tracks, _Laid([(*ends, w / 2.0 + tw2 + clearance - eps, n) for *ends, w, n in its])
+        return _stands[lay][1]
+
     def _seg_clear(ax, ay, bx, by, net_id, lay, skip_pad):
         """Exact clearance check of candidate segment AB (width track_width,
         layer lay) against every foreign pad / track / via, committed write
@@ -2718,49 +2773,14 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
                 or _filled_gate.segment_hit(ax, ay, bx, by, track_width, lay, net_id,
                                             clearance) is not None:
             return False
-        # Pads: same-layer SMD + all plated/NPTH holes.
-        for fp2 in pcb_data.footprints.values():
-            for p in fp2.pads:
-                if p is skip_pad or p.net_id == net_id and p.net_id != 0:
-                    continue
-                on_layer = (p.drill > 0) or (lay in (p.layers or ()))
-                if not on_layer:
-                    continue
-                need_half = (max(p.size_x, p.size_y) / 2.0
-                             if p.pad_type != 'np_thru_hole'
-                             else p.drill / 2.0)
-                cl = max(clearance, pad_asks(p, lay))
-                hx = p.hole_x if p.hole_x is not None else p.global_x
-                hy = p.hole_y if p.hole_y is not None else p.global_y
-                cx = p.global_x if p.pad_type != 'np_thru_hole' else hx
-                cy = p.global_y if p.pad_type != 'np_thru_hole' else hy
-                if _p2s(cx, cy, ax, ay, bx, by) < need_half + tw2 + cl - eps:
-                    return False
-        # Vias: board + this call's write list (through barrels, all layers).
-        for v in pcb_data.vias:
-            if v.net_id == net_id:
-                continue
-            if _p2s(v.x, v.y, ax, ay, bx, by) < v.size / 2.0 + tw2 + clearance - eps:
+        at = ax, ay, bx, by
+        pads, _band, whose = _pads(lay)
+        for k in pads.near(*at, net_id, and_none=True):
+            if whose[k] is not skip_pad and _p2s(*pads.its[k][:2], *at) < pads.its[k][4]:
                 return False
-        for v in vias_to_add:
-            if v['net_id'] == net_id:
-                continue
-            if _p2s(v['x'], v['y'], ax, ay, bx, by) < v['size'] / 2.0 + tw2 + clearance - eps:
-                return False
-        # Tracks: board + write list, same layer only.
-        for s in pcb_data.segments:
-            if s.net_id == net_id or s.layer != lay:
-                continue
-            if _s2s(ax, ay, bx, by, s.start_x, s.start_y,
-                    s.end_x, s.end_y) < s.width / 2.0 + tw2 + clearance - eps:
-                return False
-        for t in tracks:
-            if t['net_id'] == net_id or t['layer'] != lay:
-                continue
-            if _s2s(ax, ay, bx, by, t['start'][0], t['start'][1],
-                    t['end'][0], t['end'][1]) < t['width'] / 2.0 + tw2 + clearance - eps:
-                return False
-        return True
+        vias, trk = _vias()[0], _tracks(lay)
+        return not (any(_p2s(*vias.its[k][:2], *at) < vias.its[k][4] for k in vias.near(*at, net_id))
+                    or any(_s2s(*at, *trk.its[k][:4]) < trk.its[k][4] for k in trk.near(*at, net_id)))
 
     def _corridor_band(c0, horiz, lo, hi, net_id, lay):
         """Feasible interval for the corridor centerline coordinate around
@@ -2771,40 +2791,13 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
         half = (px if horiz else py) / 2.0
         lo_b, hi_b = c0 - half * 0.49, c0 + half * 0.49
         bands = []
-        def _add(off, need):
-            bands.append((off - need, off + need))
-        for fp2 in pcb_data.footprints.values():
-            for p in fp2.pads:
-                if p.net_id == net_id and p.net_id != 0:
-                    continue
-                on_layer = (p.drill > 0) or (lay in (p.layers or ()))
-                if not on_layer:
-                    continue
-                along = p.global_x if horiz else p.global_y
-                cross = p.global_y if horiz else p.global_x
-                if not (lo - 0.3 <= along <= hi + 0.3):
-                    continue
-                if p.pad_type == 'np_thru_hole':
-                    _add(cross, p.drill / 2.0 + tw2 + clearance)
-                else:
-                    _add(cross, max(p.size_x, p.size_y) / 2.0 + tw2
-                         + max(clearance, pad_asks(p, lay)))
-        for coll, get in ((pcb_data.vias,
-                           lambda v: (v.x, v.y, v.size, v.net_id)),
-                          (vias_to_add,
-                           lambda v: (v['x'], v['y'], v['size'], v['net_id']))):
-            for v in coll:
-                vx, vy, vs, vn = get(v)
-                if vn == net_id:
-                    continue
-                along = vx if horiz else vy
-                cross = vy if horiz else vx
-                if not (lo - 0.3 <= along <= hi + 0.3):
-                    continue
-                _add(cross, vs / 2.0 + tw2 + clearance)
+        for (x, y, need, net), and_none in ((_pads(lay)[1], True), (_vias()[1], False)):
+            along, cross = (x, y) if horiz else (y, x)
+            a, b = cross - need, cross + need
+            on = (lo - 0.3 <= along) & (along <= hi + 0.3) & (net != net_id if not and_none else (net != net_id) | (net == 0)) & (b > lo_b) & (a < hi_b)
+            bands += zip(a[on].tolist(), b[on].tolist())
         # Sweep: collect candidate centre points = midpoints of free gaps
         # between overlapping forbidden bands, clipped to [lo_b, hi_b].
-        bands = [(a, b) for (a, b) in bands if b > lo_b and a < hi_b]
         bands.sort()
         free = []
         cur = lo_b
@@ -2959,6 +2952,7 @@ def _underpad_rip_rescue(footprint, pcb_data, grid, layers, up_kw,
 
     from geometry_utils import point_to_segment_distance as _p2s_r
     from itertools import groupby as _groupby
+    pads_kept = {}      # (_surface_gap_escape's: no pad moves meanwhile)
 
     for fnet in list(dict.fromkeys(failed_nets)):
         if fnet not in failed_nets:
@@ -3058,7 +3052,7 @@ def _underpad_rip_rescue(footprint, pcb_data, grid, layers, up_kw,
                 return None
             t_surf, f_surf = _surface_gap_escape(
                 footprint, pcb_data, t2base, v2base, [fnet],
-                tw, cl, up_kw.get('exit_margin', 0.5))
+                tw, cl, up_kw.get('exit_margin', 0.5), pads_kept)
             if fnet in f_surf:
                 return None
             _had = {id(t) for t in t2base}
@@ -3102,7 +3096,7 @@ def _underpad_rip_rescue(footprint, pcb_data, grid, layers, up_kw,
             if len(pads_by_net.get(victim, ())) == 1:
                 t_surf2, f_surf2 = _surface_gap_escape(
                     footprint, pcb_data, t_surf, v2base, [victim],
-                    tw, cl, up_kw.get('exit_margin', 0.5))
+                    tw, cl, up_kw.get('exit_margin', 0.5), pads_kept)
                 if victim not in f_surf2:
                     _had = {id(t) for t in t_surf}
                     mark_laid([t for t in t_surf2 if id(t) not in _had], cl, cl0)   # #1567
@@ -4115,7 +4109,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
         from bga_fanout.underpad import generate_underpad_escape
         net_filter_fn = None
         if net_filter:
-            net_filter_fn = lambda name: matches_net_filter(name, net_filter, _bnames)
+            net_filter_fn = functools.cache(lambda name: matches_net_filter(name, net_filter, _bnames))
         # Differential pairs (issue #182): escape each pair coupled so route_diff
         # can pick the two halves up (without this they go single-ended).
         up_diff_pairs = (find_differential_pairs(footprint, diff_pair_patterns, pcb_data)
@@ -5320,7 +5314,7 @@ def generate_plane_drops(footprint: Footprint,
     from bga_fanout.underpad import generate_underpad_escape
     net_filter_fn = None
     if net_filter:
-        net_filter_fn = lambda name: matches_net_filter(name, net_filter, _bnames)
+        net_filter_fn = functools.cache(lambda name: matches_net_filter(name, net_filter, _bnames))
     rep: Dict = {}
     d_tracks, d_vias, _failed = generate_underpad_escape(
         footprint, pcb_data, grid, layers or ['F.Cu', 'B.Cu'],
