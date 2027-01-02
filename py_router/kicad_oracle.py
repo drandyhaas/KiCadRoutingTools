@@ -6,15 +6,16 @@ stamping), so some gaps KiCad's REAL fill produces are invisible to region
 detection: a fill island the model believes is attached (castor +3.3VA at
 (45,99)), a pad in a clearance-carved pocket the fill never enters (lumenpnp
 U5 GND). Chasing raster fidelity has diminishing returns; KiCad itself is
-the authority. This pass runs `kicad-cli pcb drc --refill-zones`, takes each
-reported unconnected pair's EXACT endpoints (position + layer), and routes
-precisely those missing links with the plane-join router -- repeating until
-KiCad reports the processed nets complete or a round makes no progress.
+the authority. This pass has KiCad fill the pours of the written board, takes
+each link that is missing on that fill as our check has them, which are
+KiCad's (board_check.links), with its EXACT endpoints (position + layer), and
+routes precisely those with the plane-join router -- repeating until
+the processed nets are complete or a round makes no progress.
 
-Shells out to kicad-cli (auto-detected; skipped with a note when absent).
+It needs a KiCad that fills (auto-detected; skipped with a note when absent).
 Both fronts use it: the CLI runs it on the written file, and the GUI stages
 its live board to a temp file (batch_route's stage_board_fn in-run;
-gui_utils.run_kicad_oracle_on_live_board post-run) -- kicad-cli's exact fill
+gui_utils.run_kicad_oracle_on_live_board post-run) -- the exact fill
 needs a real file either way.
 """
 import atexit
@@ -835,12 +836,11 @@ def _island_seed_points(cells, step, pcb_data, net_id, layer,
 
 
 def _snap_zone_anchor(pcb_data, net_id, x, y, layer, clearance, cache=None):
-    """Canonicalize a kicad-reported Zone anchor to a stable point on its
-    fill island. kicad-cli's fill/ratsnest anchor coordinates wobble from
-    run to run (its zone fill is threaded), and every downstream decision
+    """Canonicalize a zone's end of a link to a stable point on its
+    fill island. Every downstream decision is
     keyed on the raw coordinates -- the same-position test, the Zone|Zone
-    split, the attempted-retry cap keys, the routed seed sets -- wobbles
-    with them, so identical invocations ship different copper. Trace the
+    split, the attempted-retry cap keys, the routed seed sets -- and a fill
+    that differs by a corner would ship different copper. Trace the
     island the anchor lands on and return the lexicographically smallest
     fill cell's center: the same island always yields the same point.
 
@@ -1418,7 +1418,7 @@ def _link_order(link):
 
 
 def _in_one_piece(clusters, a, b) -> bool:
-    """True when kicad-cli's link a|b lies inside one of the net's `clusters`
+    """True when the check's link a|b lies inside one of the net's `clusters`
     (exact_clusters' list): there is only one, or both ends are items on the
     same one. A zone end places nothing -- it names the zone and its
     outline's first corner, never the island."""
@@ -1604,7 +1604,7 @@ def _exact_fill_endpoints(pcb_data, net_id, net_name, A, B, exact_map,
         return (min(cand)[1], False) if cand else (None, False)
 
     same_pt = abs(ax - bx) < 1e-6 and abs(ay - by) < 1e-6
-    # A ZONE end that no island holds is kicad-cli's stand-in anchor too
+    # A ZONE end that no island holds is the check's stand-in anchor too
     # (#1564): it names the zone outline's first corner, which on a
     # non-rectangular board lies outside the outline, so containment names
     # nothing and the strap had no side to start from. The OTHER end is real
@@ -1621,7 +1621,7 @@ def _exact_fill_endpoints(pcb_data, net_id, net_name, A, B, exact_map,
         return _outline_of(s[0][0], s[0][1]) if s else None
 
     # CLUSTER MODE (#648/#666): a coincident zone|zone anchor is an
-    # OUTLINE-VERTEX artifact (kicad-cli anchors both ends at each zone
+    # OUTLINE-VERTEX artifact (the check anchors both ends at each zone
     # outline's first corner), not the gap. Anchor containment then names
     # whichever island's edge passes nearest the artifact -- on the #589
     # champion the 340mm2 main flood at the board corner -- so every strap
@@ -2336,8 +2336,8 @@ def oracle_reconnect(board_file: str, net_names, config,
                      net_widths_by_name: Optional[Dict[str, dict]] = None,
                      net_ids_by_name: Optional[Dict[str, int]] = None
                      ) -> dict:
-    """Route the exact missing links kicad-cli reports for `net_names` on
-    `board_file`, in place, until KiCad is satisfied or no progress.
+    """Route the exact links missing on `net_names` of `board_file`, in place,
+    until none is missing or no progress.
 
     `net_clearances_by_name` (#1137) is the caller's RESOLVED net-class map
     ({net name: mm}, after its --clearance-ceiling clamp). It travels by NAME
@@ -2363,7 +2363,7 @@ def oracle_reconnect(board_file: str, net_names, config,
     `config` is never mutated: the oracle works on a private copy.
 
     progress_callback(current, total, label) fires per round (0, 0, label:
-    the kicad-cli DRC run is indeterminate) and per link (k, N, label) --
+    KiCad's fill is indeterminate) and per link (k, N, label) --
     issue #364. cancel_check() returning True aborts between links/rounds.
 
     Returns {'available': bool, 'rounds': n, 'links_routed': n,
@@ -2584,10 +2584,7 @@ def oracle_reconnect(board_file: str, net_names, config,
             _links_unavailable = True
             break
         if progress_callback:
-            # Name the link source that actually runs: the default is the
-            # deterministic exact-fill refill (#490), not kicad-cli, and a
-            # label naming the wrong tool sends anyone profiling a slow run
-            # (this leg is the longest in the chain) after the wrong process.
+            # (what takes the time is KiCad's fill)
             progress_callback(0, 0,
                               f"KiCad-oracle: finding missing links via "
                               f"KiCad zone refill (round {rnd + 1})...")
@@ -2763,12 +2760,10 @@ def oracle_reconnect(board_file: str, net_names, config,
         content_dirty = False
         progress = False
 
-        # Determinism (#365): kicad-cli's reported anchors jitter between
-        # identical invocations (threaded fill/ratsnest). Snap every Zone
-        # anchor to its island's canonical point so reports differing only
-        # by jitter drive identical decisions (same-pos test, split, retry
-        # cap, seeds), then order the links canonically so processing order
-        # doesn't depend on the report's ordering either.
+        # Determinism (#365): snap every Zone anchor to its island's canonical
+        # point so that fills differing by a corner drive identical decisions
+        # (same-pos test, split, retry cap, seeds), then order the links
+        # canonically so processing order doesn't depend on theirs either.
         # Island-trace cache, scoped to EXACTLY this loop: pcb_data was just
         # parsed and no copper lands until the link loop below, so the traced
         # components cannot go stale here. Dropped on exit rather than kept
@@ -2780,8 +2775,7 @@ def oracle_reconnect(board_file: str, net_names, config,
         _snapped = []
         for net_name, A, B in ours:
             nid = name_to_id.get(net_name)
-            # #648: snap ONLY kicad-cli anchors. The snap canonicalizes that
-            # source's threaded-ratsnest jitter; EXACT-source anchors are
+            # #648: snap ONLY the check's anchors. EXACT-source anchors are
             # already deterministic TRUE nearest-approach geometry, and
             # snapping one to its raster island's lex-min cell moved a
             # 0.036mm gap anchor 1.26mm away (the weld then fought the
