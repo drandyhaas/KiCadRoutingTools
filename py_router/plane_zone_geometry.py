@@ -11,8 +11,6 @@ from typing import List, Dict, Tuple
 
 import numpy as np
 
-from scipy.spatial import Voronoi
-
 
 def voronoi_cells(
     vias_by_net: Dict[int, List[Tuple[float, float]]],
@@ -38,6 +36,7 @@ def voronoi_cells(
     Raises:
         ValueError: fewer than two seeds in all
     """
+    from scipy.spatial import Voronoi       # (a tenth of a second to load, and most steps split no plane)
     min_x, min_y, max_x, max_y = board_bounds
 
     # Apply board edge clearance (inset the clipping bounds)

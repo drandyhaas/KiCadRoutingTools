@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The router's map keeps a track and a via as far off a pad's corner as the rule asks, and no further
-(routing_utils.shut_by_steps, pad_blocked_cells_array; obstacle_map._add_pad_obstacle; obstacle_cache).
+(routing_utils.pad_columns, pad_blocked_cells_array; obstacle_map._add_pad_obstacle; obstacle_cache).
 
   python3 tests/test_pad_corner_steps.py
 
