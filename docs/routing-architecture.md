@@ -194,8 +194,8 @@ happens on both fronts.
     already welded into the fill during routing; the finalize runs the
     `repair_planes` engine in-run for whatever the fill cannot reach (pad
     taps, region joins, with rip authority over unprotected blockers) and a
-    KiCad-oracle pass against the exact fill (from pcbnew, or from kicad-cli
-    where no Python has it, as with KiCad 11), on which our own check
+    last pass against the exact fill (`pour_fill.py`, which fills a board as
+    KiCad does, with or without a KiCad on the machine), on which our own check
     (`board_check.links`) finds the links still missing. It runs even when the step had
     nothing else to route (#1112). `KICAD_PLANE_FINALIZE=0` is the kill
     switch.
