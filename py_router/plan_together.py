@@ -1160,7 +1160,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # tables as arrays, kept in step with these.
     import rust_alloc  # noqa: F401  # issue #419: before grid_router loads
     import grid_router
-    from grid_router import CellMask, CellTable
+    from grid_router import CellMask, CellTable, ground_round, meets, on_others
     fast = None if search == 'py' else grid_router.plan_search
 
     def table(a):
@@ -2215,18 +2215,6 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             u = par.get(u)
         return path[::-1]
 
-    def along(cells, rim):
-        """the cells within a reach (`rims`) of the cells of a leg, one after the other: some of them more than once"""
-        step = np.diff(cells)
-        on = [step == d for d in STEPS]
-        first = np.concatenate(([True], ~np.logical_or.reduce(on))) if len(cells) else np.zeros(0, dtype=bool)
-        return [(cells[first][:, None] + rim[0][None, :]).reshape(-1)] + [
-            (cells[1:][at][:, None] + r[None, :]).reshape(-1) for at, r in zip(on, rim[1]) if at.any()]
-
-    def _within(parts, hi):
-        a_ = np.concatenate([p_.astype(np.int32, copy=False) for p_ in parts]) if parts else NOTHING
-        return _each_once(a_[(a_ >= 0) & (a_ < hi)])
-
     def yields(s):
         """A NET THAT CAN BE KEPT IN PART GIVES WAY FIRST: a tree of many pieces, or a supply's. It is placed last, its ground is
         cheap to the others, theirs dear to it, and its legs on another's ground go. On equal terms one leg of a supply of
@@ -2262,8 +2250,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     def taken(t, ways, vat, tiny):
         """THE GROUND A ROUTE TAKES FROM A NET, the two keeping t.c from one another, {the kind (BARE): the sorted cells}: `ways` its
         tracks' cells a leg, `vat` its vias' places, `tiny` those of the floor's"""
-        st, vst, tn, vst_s, tn_s = [], [], [], [], []
-        vst_x, tn_x = [], []
+        st, vst_x, tn_x = [], [], []
         if RG is not None and vat:
             # (...and what a rule region's pairs take past those: the module's text)
             V = np.fromiter(vat, dtype=np.int32, count=len(vat))
@@ -2271,27 +2258,19 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             for q in range(nL):
                 st += [q * N + to for to in past(t.X_VT, V, VF[V], CF[q * N:q * N + N])]
             vst_x = past(t.X_VV, V, VF[V], VF)
-        for T, TI in ways:
-            st += along(T, t.tr_r)
-            tn += along(TI, t.vs_r)
-            if t.vs_sr is not t.vs_r:
-                tn_s += along(TI, t.vs_sr)
-            if RG is not None:
-                U, I = (c_[NEAR_RG[TI]] for c_ in (T, TI))
-                for q in np.unique(U // N).tolist():
-                    on_ = U // N == q
-                    st += [q * N + to for to in past(t.X_TT, I[on_], CF[U[on_]], CF[q * N:q * N + N])]
-                tn_x += past(t.X_TV, I, CF[U], VF)
+        for T, TI in ways if RG is not None else ():
+            U, I = (c_[NEAR_RG[TI]] for c_ in (T, TI))
+            for q in np.unique(U // N).tolist():
+                on_ = U // N == q
+                st += [q * N + to for to in past(t.X_TT, I[on_], CF[U[on_]], CF[q * N:q * N + N])]
+            tn_x += past(t.X_TV, I, CF[U], VF)
         vv_a, vv_ma, vv_sa = t.vv
-        for at_, on_, run_, small__ in ((vat.difference(tiny), t.vs_all, vv_a, vv_ma), (vat.intersection(tiny), t.vs_all_s, vv_ma, vv_sa)) \
-                if vat else ():
-            V = np.fromiter(at_, dtype=np.int32, count=len(at_))
-            st.append((V[:, None] + on_[None, :]).reshape(-1))
-            vst.append((V[:, None] + run_[None, :]).reshape(-1))
-            vst_s.append((V[:, None] + small__[None, :]).reshape(-1))
-        among_ = _within(tn + tn_x, N)
-        return dict(stamp=_within(st, nL * N), vstamp=_within(vst + vst_x, N), tn=among_, vstamp_s=_within(vst_s + vst_x, N),
-                    tn_s=_within(tn_s + tn_x, N) if t.vs_sr is not t.vs_r else among_)
+        V, V_s = (np.fromiter(at_, dtype=np.int32, count=len(at_)) for at_ in (vat.difference(tiny), vat.intersection(tiny)))
+        T, TI = ([way[k_] for way in ways] for k_ in (0, 1))
+        among_ = ground_round(TI, *t.vs_r, STEPS, [], tn_x, N)
+        return dict(stamp=ground_round(T, *t.tr_r, STEPS, [(V, t.vs_all), (V_s, t.vs_all_s)], st, nL * N), tn=among_,
+                    vstamp=ground_round([], NOTHING, [], (), [(V, vv_a), (V_s, vv_ma)], vst_x, N), vstamp_s=ground_round([], NOTHING, [], (), [(V, vv_ma), (V_s, vv_sa)], vst_x, N),
+                    tn_s=ground_round(TI, *t.vs_sr, STEPS, [], tn_x, N) if t.vs_sr is not t.vs_r else among_)
 
     def ground_of(nid, path, tiny):
         """THE GROUND THE WAY `path` OF THE NET TAKES from a net of each clearance of `C` -- from those of none larger than its own the
@@ -2404,21 +2383,13 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         """where the net's route stands on another's ground: its cells within a pitch of another route (the copper
         the net has, apart), and its vias within a via's spacing of another's or with another route's track in reach
         -- and, `lanes_too`, the same of a lane's copper (not its own net's)"""
-        mine, tiny, k = s['mine'], s.get('tiny') or (), LV[s['nid']]
+        mine, tiny, k, vat = s['mine'], s.get('tiny') or (), LV[s['nid']], list(s.get('vat', ()))
         t, its = AT[k], siblings(s) if s['path'] else ()
         if (s.get('line') or (None,))[0] is not s['path']:
             s['line'] = s['path'], np.asarray([u for u in (s['path'] or ())[1:] if u is not None], dtype=np.int64)
-        U = s['line'][1]
-        U = U[t.REACH.take(U) >= 2]
-        if len(U) and len(its):
-            U = U[t.REACH.take(U) - sum(among(U, o['on'][k]['stamp']) for o in its) >= 2]
-        out = [u for u in U.tolist() if u not in mine]
-        for i in s.get('vat', ()):
-            near_v, near_t, kv_, kt_ = (t.VNEAR_S, t.TNEAR_S, 'vstamp_s', 'tn_s') if i in tiny else (t.VNEAR, t.TNEAR, 'vstamp', 'tn')
-            of = lambda key: sum(bool(among(np.array([i]), o['on'][k][key])[0]) for o in its)          # noqa: B023,E731
-            t_ = near_t[i] - bool(among(np.array([i]), s['on'][k][kt_])[0])
-            if near_v[i] >= 2 and near_v[i] - of(kv_) >= 2 or t_ >= 1 and t_ - of(kt_) >= 1:
-                out.append(('v', i))
+        on, sites = on_others(t.REACH, (t.VNEAR, t.TNEAR, t.VNEAR_S, t.TNEAR_S), s['line'][1], vat, [i in tiny for i in vat], (s['on'][k]['tn'], s['on'][k]['tn_s']),
+                              [[o['on'][k][key] for key in ('stamp', 'vstamp', 'tn', 'vstamp_s', 'tn_s')] for o in its])
+        out = [u for u in on if u not in mine] + [('v', i) for i in sites]
         if soft and lanes_too and s['path']:
             mine_l = lane_of.get(s['nid']) or {}
             l_st, l_tn, l_vst = (mine_l.get(key, NOTHING) for key in ('l_st', 'l_tn', 'l_vst'))
@@ -2578,15 +2549,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         asked = shared if told is None else lambda o: told[id(o)]
         on = asked(s)
         tiny, k = s.get('tiny') or (), LV[s['nid']]
-        cells = np.asarray([u for u in on if not isinstance(u, tuple)], dtype=np.int64)
-        at, at_s = (np.asarray([u[1] for u in on if isinstance(u, tuple) and (u[1] in tiny) == k_], dtype=np.int64) for k_ in (False, True))
+        cells = [u for u in on if not isinstance(u, tuple)]
+        at, at_s = ([u[1] for u in on if isinstance(u, tuple) and (u[1] in tiny) == k_] for k_ in (False, True))
+        asks = [(cells_, key) for cells_, keys in ((cells, ('stamp',)), (at, ('vstamp', 'tn')), (at_s, ('vstamp_s', 'tn_s'))) if cells_ for key in keys]
         out = []
         for o in starts:
             if o is s or o['nid'] == s['nid'] or not o['path'] or not beside(o['box'], s['box']):
                 continue
             its = o['on'][k]                       # (its ground for a net of the clearance s keeps)
-            if among(cells, its['stamp']).any() or any(among(at, its[k_]).any() for k_ in ('vstamp', 'tn')) \
-                    or any(among(at_s, its[k_]).any() for k_ in ('vstamp_s', 'tn_s')) or asked(o):
+            if any(meets(cells_, its[key]) for cells_, key in asks) or asked(o):
                 out.append(o)
         return out
 

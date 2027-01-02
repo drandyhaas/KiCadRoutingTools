@@ -33,15 +33,19 @@ def check(what, ok, detail=''):
     print(('ok   ' if ok else 'FAIL ') + what + (f' -- {detail}' if detail else ''))
 
 
-def counted(module):
-    """how often `module` holds one route's ground against another's"""
-    n, real = [0], module.among
+def counted(plan):
+    """what PLAN gives, and how often it asked where a route stands on another's ground"""
+    import grid_router
+    n, real = [0], grid_router.on_others
 
-    def among(*a):
+    def on_others(*a):
         n[0] += 1
         return real(*a)
-    module.among = among
-    return n
+    grid_router.on_others = on_others
+    try:
+        return plan(), n[0]
+    finally:
+        grid_router.on_others = real
 
 
 def board(names, pads, size):
@@ -70,7 +74,7 @@ def main():
     everybody = types.ModuleType('plan_that_asks_everybody')
     everybody.__file__ = near.__file__
     exec(compile(text, near.__file__, 'exec'), everybody.__dict__)
-    asked, plans, placed = [counted(m) for m in (near, everybody)], [], []
+    asked, plans, placed = [0, 0], [], []
     for seed in range(4):
         rnd, names, pads, taken = random.Random(seed), [f'N{i}' for i in range(32)], [], []
         for n in names:
@@ -84,12 +88,13 @@ def main():
         pcb, ids = board(names, pads, (30, 24))
         want = [ids[n] for n in names]
         with contextlib.redirect_stdout(io.StringIO()):
-            got = [m.plan_routes(pcb, cfg, want, build_base_obstacle_map(pcb, cfg, want), rounds=6) for m in (near, everybody)]
+            got, n = zip(*(counted(lambda m=m: m.plan_routes(pcb, cfg, want, build_base_obstacle_map(pcb, cfg, want), rounds=6)) for m in (near, everybody)))
+        asked = [a + b for a, b in zip(asked, n)]
         plans.append(got[0][0] == got[1][0] and bool(got[0][0]))
         placed.append(got[0][1].get('placed', (0, 0)))
     check('1. the plan is the one of asking every route anew, on four crowded boards', all(plans), plans)
     check('2. ...on which routes were taken up and placed', sum(p[0] for p in placed) > 20 and all(p[1] for p in placed), f'(waited, placings) {placed}')
-    check('3. ...with fewer questions', asked[0][0] < asked[1][0], f'{asked[0][0]} for {asked[1][0]}')
+    check('3. ...with fewer questions', asked[0] < asked[1], f'{asked[0]} for {asked[1]}')
 
 
 if __name__ == '__main__':

@@ -33,6 +33,7 @@ mod copper_ways;
 mod room;
 mod joins;
 mod pour_ways;
+mod plan_ground;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -200,5 +201,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     room::register(m)?;
     joins::register(m)?;
     pour_ways::register(m)?;
+    plan_ground::register(m)?;
     Ok(())
 }
