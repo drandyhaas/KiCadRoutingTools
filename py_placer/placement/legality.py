@@ -31,6 +31,7 @@ per-part reachable-disk prune, then the exact ring test.
 """
 from __future__ import annotations
 
+import itertools
 import math
 import os
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
@@ -1073,6 +1074,7 @@ class BoardOutlineGate:
             bool(cutouts) or len(rings) > 1 or not ring_is_rect(rings[0]))
         self._near: Dict[object, list] = {}
         self._edges = None
+        self._boxes = None    # `_nearest`'s, likewise
         self._safe = None     # `_rect_safe`'s grid, built on first use
         self._sides_safe = None   # `rect_bbox_decides`'s, likewise
 
@@ -1528,6 +1530,17 @@ class BoardOutlineGate:
                 amt += self.margin
         return amt
 
+    def _nearest(self, rect):
+        """(how near it can be to RECT at the least, by their boxes, the edge) of every ring edge, the nearest first: an outline with arcs in it has thousands, and a
+        part's pads are each asked of"""
+        import numpy as np
+        if self._boxes is None:
+            a = np.array(self.edges(), dtype=float).reshape(-1, 4)
+            self._boxes = np.minimum(a[:, 0], a[:, 2]), np.minimum(a[:, 1], a[:, 3]), np.maximum(a[:, 0], a[:, 2]), np.maximum(a[:, 1], a[:, 3])
+        (ax, ay, bx, by), (x0, y0, x1, y1) = self._boxes, rect
+        off = np.hypot(np.maximum(0.0, np.maximum(ax - x1, x0 - bx)), np.maximum(0.0, np.maximum(ay - y1, y0 - by))) - 1e-9
+        return ((off[k], self.edges()[k]) for k in np.argsort(off).tolist())
+
     def edge_clearance(self, rect, edges=None) -> float:
         """Distance from a rect to the nearest board edge (rings when we have
         them, else the raw bbox). Negative is not reported -- a rect straddling
@@ -1540,15 +1553,13 @@ class BoardOutlineGate:
         """
         if self.active:
             from check_drc import _seg_seg_dist_coords
-            use = self.edges() if edges is None else edges
             x0, y0, x1, y1 = rect
             best = float('inf')
-            for (ax, ay, bx, by) in ((x0, y0, x1, y0), (x1, y0, x1, y1),
-                                     (x1, y1, x0, y1), (x0, y1, x0, y0)):
-                for e in use:
-                    d = _seg_seg_dist_coords(ax, ay, bx, by, *e)
-                    if d < best:
-                        best = d
+            for least, e in self._nearest(rect) if edges is None else zip(itertools.repeat(0.0), edges):
+                if least > best:
+                    break
+                for side in ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)):
+                    best = min(best, _seg_seg_dist_coords(*side, *e))
             return max(0.0, best)
         if self.bounds is None:
             return float('inf')

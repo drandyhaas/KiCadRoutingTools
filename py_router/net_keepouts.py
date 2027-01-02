@@ -999,7 +999,7 @@ def derive_contact_fingers(pcb_data) -> List[dict]:
         else:
             if gate is None:
                 gate = BoardOutlineGate(pcb_data.board_info, 0.0)
-            if not (fingers_at_outline(fp, gate) and _elongated_fingers(fp)):
+            if not (_elongated_fingers(fp) and fingers_at_outline(fp, gate)):
                 continue
         for p in fingers:
             if not pad_has_copper(p) or p.size_x <= 0 or p.size_y <= 0:
