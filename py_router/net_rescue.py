@@ -68,6 +68,7 @@ from typing import Dict, List, Optional, Tuple
 import edge_descent
 import mask_openings
 import routing_defaults as defaults
+from area_clearance import at_its_width
 from geometry_utils import UnionFind
 from routing_config import own_net_hole_spacing
 from routing_state import record_net_event
@@ -1032,10 +1033,10 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
     for clearance in _clearance_ladder(config.clearance, fab_clear,
                                        defaults.RESCUE_CLEARANCE_STEPS):
         floor_clearance = clearance
-        rungs.append(replace(config, grid_step=fine_grid, clearance=clearance,
-                             track_width=rescue_track, **by_layer,
-                             power_net_widths=power_widths,
-                             max_iterations=max_iters))
+        rungs.append(at_its_width(replace(config, grid_step=fine_grid, clearance=clearance,
+                                          track_width=rescue_track, **by_layer,
+                                          power_net_widths=power_widths,
+                                          max_iterations=max_iters), pcb_data))
     # Via step-down rungs: the ladder above never shrinks the VIA, so a
     # trivially-closable cross-layer gap stays unroutable when the run's via
     # (e.g. 0.5/0.3) cannot drop inside a dense pin field -- the tail-triage
@@ -1058,11 +1059,13 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
             continue
         if ladder_escalates(_ladder, v_dia, v_drill):
             warn_fab_escalation(f"net rescue net_{net_id}")
+        # (the regions of the rung above, whose track is the same: `_repeats_search`)
         rungs.append(_via_step_down(config, net_id, grid_step=fine_grid,
                                     clearance=floor_clearance,
                                     track_width=rescue_track, **by_layer,
                                     power_net_widths=power_widths,
                                     via_size=v_dia, via_drill=v_drill,
+                                    area_clearance=rungs[-1].area_clearance,
                                     max_iterations=max_iters))
     return [_bound_rung_margin(r, net_id, config.grid_step) for r in rungs]
 
@@ -4223,12 +4226,13 @@ def _size_escalation_ladder(config, pcb_data, net_id):
                      bga_exclusion_zones=[],
                      max_iterations=max_iters)
         if m:
-            rungs.append(_via_step_down(config, net_id, via_size=v_dia,
-                                        via_drill=v_drill, **_rung))
+            cfg = _via_step_down(config, net_id, via_size=v_dia,
+                                 via_drill=v_drill, **_rung)
         else:
             # width only: the net keeps the via it draws (its own #530 via
             # is re-applied by route_net_with_obstacles; the run via here)
-            rungs.append(replace(config, **_rung))
+            cfg = replace(config, **_rung)
+        rungs.append(at_its_width(cfg, pcb_data))
     return rungs
 
 

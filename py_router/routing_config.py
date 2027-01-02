@@ -233,6 +233,9 @@ class GridRouteConfig:
     # max_iterations is all that a whole search gets, however near it comes
     # (single_ended_routing._dynamic_iterations)
     hard_cap: bool = False
+    # May a pair without a coupled middle go as two lines side by side from end to end? None: where no narrower pair can be tried
+    # (diff_pair_loop.narrow_pair_rungs); False while one is; True once every narrower one is out.
+    lines_beside: Optional[bool] = None
     turn_cost: int = 1000  # Penalty for direction changes (encourages straighter paths)
     # BGA exclusion zones (auto-detected from PCB) - vias blocked inside these areas
     bga_exclusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)

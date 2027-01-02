@@ -167,15 +167,17 @@ def route_afresh(state, pair, config, dp_base, extra_clearance):
 
 def hybrid_afresh(state, pair, config, dp_base, extra_clearance):
     """The pair's last-resort hybrid, on maps built now: what leave_ways_on asks again of one."""
+    # (its members laid by themselves and lifted again still stand among the routed nets)
+    others = [n for n in state.routed_net_ids if n not in (pair.p_net_id, pair.n_net_id)]
     obstacles, _ = build_diff_pair_obstacles(
-        dp_base, state.pcb_data, config, state.routed_net_ids, state.remaining_net_ids,
+        dp_base, state.pcb_data, config, others, state.remaining_net_ids,
         state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id, state.gnd_net_id,
         state.track_proximity_cache, state.layer_map, extra_clearance,
         add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
         ripped_route_layer_costs=state.ripped_route_layer_costs,
         ripped_route_via_positions=state.ripped_route_via_positions)
     legs, fallback = hybrid_leg_maps(
-        pair_frame(state, pair).base_map, state.pcb_data, config, state.routed_net_ids, state.remaining_net_ids,
+        pair_frame(state, pair).base_map, state.pcb_data, config, others, state.remaining_net_ids,
         state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id, state.gnd_net_id,
         state.track_proximity_cache, state.layer_map)
     return _route_direct_coupled_middle(state.pcb_data, pair, config, obstacles, config.layers,
@@ -313,7 +315,7 @@ def narrowed_pair_config(config, width, gaps=None, floors=None):
     return replace(config,
                    layer_widths={l: min(w, max(width, floors.get(l, 0.0)))
                                  for l, w in config.layer_widths.items()},
-                   track_width=min(config.track_width, width),
+                   track_width=min(config.track_width, width), lines_beside=False,
                    pair_layer_gaps={**(config.pair_layer_gaps or {}), **(gaps or {})})
 
 
@@ -423,7 +425,10 @@ def _route_narrowed_to_fit(state, pair, pair_name, config):
                                            res.get('new_segments') or ()), default=w)
             return res
     print(f"  No coupled route at any width down to the {rungs[-1]:.4f}mm floor{held}")
-    return None
+    # (its two lines side by side then, as a run without layer widths has them at once: `GridRouteConfig.lines_beside`)
+    if not config.diff_pair_hybrid_escape:
+        return None
+    return hybrid_afresh(state, pair, replace(config, lines_beside=True), frame.centreline_map, centreline_extra_clearance(config))
 
 
 def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) -> int:
@@ -507,9 +512,12 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
                     se_summary[key].remove(nm)
         for key in ('se_fallback', 'reason', 'stage', 'blocking_nets', 'width_held'):
             diag.pop(key, None)
+        coupled += 1
+        if 'pair_narrowed_to' not in nar:
+            print(f"  {GREEN}COUPLED: {pair_name} as two lines side by side, where no narrower pair fits either{RESET}")
+            continue
         state.__dict__.setdefault('narrowed_pairs', {})[pair.p_net_id] = \
             nar['pair_narrowed_to']
-        coupled += 1
         print(f"  {GREEN}COUPLED NARROWED: {pair_name} at {nar['pair_narrowed_to']:.4f}mm "
               f"where the full width does not fit, both members together{RESET}")
         for layer, (g, z) in sorted((nar.get('pair_narrowed_gaps') or {}).items()):

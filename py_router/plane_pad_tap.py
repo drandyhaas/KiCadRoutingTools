@@ -32,6 +32,7 @@ from typing import List, Dict, Optional, Tuple, Set
 
 import numpy as np
 
+from area_clearance import at_its_width
 from kicad_parser import PCBData, Pad, Via, Segment, pad_is_plated_through
 from routing_config import GridRouteConfig, GridCoord
 from routing_utils import point_in_pad_rect
@@ -268,8 +269,8 @@ def fine_tap_configs(config: GridRouteConfig, pad: Pad, pcb_data: PCBData, pad_l
     note_narrowing(getattr(pad, 'net_id', None), 'track_width', _req_w,
                    fine_track, 'fine-pitch tap')
     for clearance in _clearance_ladder(config.clearance, fab_clear, FINE_TAP_CLEARANCE_STEPS):
-        yield replace(config, grid_step=fine_grid, clearance=clearance,
-                      track_width=fine_track)
+        yield at_its_width(replace(config, grid_step=fine_grid, clearance=clearance,
+                                   track_width=fine_track), pcb_data)
 
 
 def _segment_overlaps_window(seg: Segment, min_x: float, min_y: float,

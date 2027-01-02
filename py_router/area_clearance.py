@@ -2211,7 +2211,7 @@ def width_shortfall_census(segments, area, name_of, input_keys=None) -> List[dic
     (``segments``; one whose `routing_common.segment_identity` is in
     ``input_keys`` was on the input board, and locked, sense-held and
     graphic copper is not the run's either). [] without a minimum."""
-    if area is None or not any(r.min_width is not None for r in area.regions):
+    if area is None or not any(r.least is not None for r in area.regions):
         return []
     import math
     from kicad_parser import is_immutable_copper
@@ -2225,7 +2225,7 @@ def width_shortfall_census(segments, area, name_of, input_keys=None) -> List[dic
         if i is None:
             continue
         r = area.regions[i]
-        lo = r.rule_min_width if r.rule_min_width is not None else r.min_width
+        lo = r.rule_min_width if r.rule_min_width is not None else r.least
         if lo is None or float(s.width) >= lo - 1e-9:
             continue
         name = name_of(s.net_id)
@@ -2716,6 +2716,17 @@ def _part_region_floors(pcb_data, footprint, layers, clearance, track_width,
                          f"track_width minimum in {where}, {w:g} -> {r.min_width:g} mm")
             w = r.min_width
     return c, w, lines
+
+
+def at_its_width(config, pcb_data):
+    """``config``, made from a run's to draw a narrower track (a rung of a
+    rescue, of the last escalation, of a fine-pitch tap), with the regions
+    whose track_width minimum is above THAT width. The run's own regions hold
+    the minimums above what the run draws: one that asks for just that held
+    no rung below it. Returns ``config``."""
+    if getattr(config, 'area_clearance', None) is not None:
+        install(config, pcb_data)
+    return config
 
 
 def install(config, pcb_data) -> None:

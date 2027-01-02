@@ -4113,6 +4113,14 @@ def pose_router_of(config, spacing_mm):
               lambda a: () if a.get('leg_obstacles') is a['obstacles'] else (a.get('leg_obstacles'),))
 @_nk_stamping(lambda a: (a['diff_pair'].p_net_id, a['diff_pair'].n_net_id),
               lambda a: (a['obstacles'],), centerline=True)
+def _beside_now(pcb_data, diff_pair, config) -> bool:
+    """Is it time for the last resort of a pair, its two lines side by side (`config.lines_beside`)?"""
+    if config.lines_beside is not None:
+        return config.lines_beside
+    from diff_pair_loop import narrow_pair_rungs
+    return not narrow_pair_rungs(config, pcb_data, diff_pair)
+
+
 def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_names,
                                  leg_obstacles=None, endpoints=None, terminal_pads=None,
                                  leg_fallback=None, defer_via_landing=False):
@@ -4917,14 +4925,6 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         # routing code branches on this key.
         _selfgraze_fallback[2]['selfgraze'] = _selfgraze_fallback[0]
         return _selfgraze_fallback[2]
-    # WHERE NO COUPLED MIDDLE IS FOUND, or none that the ends' single legs reach: the two lines from end to end, the second beside the first as far as
-    # there is room. Left to the route step they go each its own way (19 pairs of one board's connector, 30 mm long, were beside each other for none of
-    # it). Not where they are no cheaper so than each by itself.
-    if terminal_pads is None and len(ends) == 2 and env_knobs.HYBRID_COUPLE:
-        both, _none = _both_lines_again(pcb_data, (p_net_id, n_net_id), config, None, None, _whole_line, None)
-        if both is not None and both[3] <= _two_lines() and not _pair_via_landing_conflicts(both[1], pcb_data, p_net_id, n_net_id, config):
-            print(f"  TWO LINES SIDE BY SIDE ({_hyb_label}): {both[3]:.1f} mm, two by themselves {_two_lines():.1f}")
-            return {'new_segments': both[0], 'new_vias': both[1], 'iterations': 0, 'path_length': len(both[0]), 'hybrid_escape': True}
     if _hyb_rej:
         from collections import Counter
         counts = Counter(_hyb_rej)
@@ -4942,6 +4942,14 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                 pcb_data, diff_pair, config, obstacles, layer_names,
                 leg_obstacles=fallback_legs, endpoints=endpoints,
                 terminal_pads=terminal_pads)
+    # WHERE NO COUPLED MIDDLE IS FOUND, or none that the ends' single legs reach: the two lines from end to end, the second beside the first as far as
+    # there is room. Left to the route step they go each its own way (19 pairs of one board's connector, 30 mm long, were beside each other for none of
+    # it). Not where they are no cheaper so than each by itself, and not before a narrower pair was tried.
+    if terminal_pads is None and len(ends) == 2 and env_knobs.HYBRID_COUPLE and _beside_now(pcb_data, diff_pair, config):
+        both, _none = _both_lines_again(pcb_data, (p_net_id, n_net_id), config, None, None, _whole_line, None)
+        if both is not None and both[3] <= _two_lines() and not _pair_via_landing_conflicts(both[1], pcb_data, p_net_id, n_net_id, config):
+            print(f"  TWO LINES SIDE BY SIDE ({_hyb_label}): {both[3]:.1f} mm, two by themselves {_two_lines():.1f}")
+            return {'new_segments': both[0], 'new_vias': both[1], 'iterations': 0, 'path_length': len(both[0]), 'hybrid_escape': True}
     return None
 
 

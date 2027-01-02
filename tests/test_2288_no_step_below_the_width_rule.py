@@ -28,7 +28,9 @@ over the whole board, and in Board Setup under `--escalation board`.
      neither does one under the default policy;
   5. of a net's rule and a rule area's the last in the file holds, as KiCad
      reads them;
-  6. a board without such a rule: every width as asked for.
+  6. a board without such a rule: every width as asked for;
+  7. a rule area that asks for just what the run draws binds the narrower rungs
+     of a rescue as well, and what lies below it all the same is counted.
 
     python3 tests/test_2288_no_step_below_the_width_rule.py
 """
@@ -434,16 +436,21 @@ def steps(td):
         fh.write(text[:-1] + f'(footprint "t:G1" (layer "B.Cu") (at {x1 - 1} {y1 - 1}) (property "Reference" "G1" (at 0 -2) (layer "B.SilkS"))\n'
                  f' (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "B.Cu" "B.Mask") (net "GND")))\n)\n')
     nets = {i for i, n in parse_kicad_pcb(path).nets.items() if n.name.startswith('DPA')}
-    for what, rule, low_, more in (('a pair narrowed to fit', LAYER, 0.3, ('--escalation', 'board')),
-                                   ('a pair whose impedance asks for less than the rule', LAYER, 0.45, ())):
+    for what, rule, low_, on, more in (('a pair narrowed to fit, on the front alone', LAYER, 0.3, (F,), ('--escalation', 'board')),
+                                       ('a pair narrowed to fit', LAYER, 0.3, (F, B), ('--escalation', 'board')),
+                                       ('a pair whose impedance asks for less than the rule', LAYER, 0.45, (F, B), ())):
         with open(os.path.join(td, 'cc.kicad_dru'), 'w', encoding='utf-8') as fh:
             fh.write('(version 1)\n' + RULE[rule].replace(f'{LOW}mm', f'{low_}mm') + '\n')
         laid, pcb, log = step(path, '--nets', 'DPA_*', '--impedance', '80', '--track-width', '0.25', '--diff-pair-gap', '0.25',
-                              '--clearance', '0.25', '--via-size', '0.6', '--via-drill', '0.3', '--layers', F, B, *more, script='route_diff.py')
+                              '--clearance', '0.25', '--via-size', '0.6', '--via-drill', '0.3', '--layers', *on, *more, script='route_diff.py')
         at = [s for s in laid if s.net_id in nets and s.layer == F]
         ok(at and min(s.width for s in at) >= low_ - 1e-6, f"{what}: {widths(at)}")
-        if more:       # (it fits only below the rule: laid singly, and the run says which rule it is)
-            said = json.loads(re.findall(r'^JSON_SUMMARY: (.*)$', log, re.M)[-1])['pair_reports'][0].get('width_held')
+        said = json.loads(re.findall(r'^JSON_SUMMARY: (.*)$', log, re.M)[-1])['pair_reports'][0]
+        if more and B in on:
+            ok(said.get('outcome') == 'coupled' and 'as two lines side by side' in log and log.index('No coupled route at any width') < log.index('TWO LINES SIDE BY SIDE'),
+               f"...its two lines side by side, once every narrower pair was tried: {said.get('outcome')}")
+        elif more:     # (it fits only below the rule: laid singly, and the run says which rule it is)
+            said = said.get('width_held')
             ok(said == [{'layers': [F], 'min': low_, 'rule': 'w'}]
                and re.search(r"DPA_P  \(.*F.Cu no narrower than 0.3 mm by .kicad_dru rule 'w'.*connected\)", log),
                f'...and why it is not coupled: {said}')
@@ -506,11 +513,42 @@ def no_rule(td):
     ok(rungs[-1] == 0.127 and drawn == [{F: w, B: min(w, 0.3)} for w in rungs], f'a pair narrows to it a grid step at a time: {rungs}')
 
 
+def of_the_runs_width(td):
+    print('7. an area that asks for just what the run draws')
+    import net_rescue
+    from area_clearance import raise_tracks, width_shortfall_census
+    from plane_pad_tap import fine_tap_configs
+    path = board(td, 'same', AREA, low=0.4)
+    pcb = parse_kicad_pcb(path)
+    quiet(fab_tiers.set_escalation_policy, 'fab', {})
+    cfg = config(path, pcb, track_width=0.4)
+    for what, rungs in (('the rescue', quiet(net_rescue._rescue_rungs, cfg, 0.05, pcb, 1)),
+                        ('the last rungs of all', quiet(net_rescue._size_escalation_ladder, cfg, pcb, 1)),
+                        ('a fine-pitch tap', quiet(lambda: list(fine_tap_configs(cfg, pcb.pads_by_net[1][0], pcb, F))))):
+        narrow, drawn = [r for r in rungs if r.track_width < 0.4 - 1e-9], []
+        for r in narrow:
+            s = [seg(5, 16, 9, 16, r.track_width)]
+            raise_tracks(s, r, 1)
+            drawn.append(least(s))
+        ok(narrow and all(abs(w - 0.4) < 1e-9 for w in drawn), f"{what}: asked for {[round(r.track_width, 4) for r in narrow]}, drawn at {drawn}")
+    path = board(td, 'same back', AREA, B, low=0.4, high=0.3)
+    with open(path, encoding='utf-8') as fh:       # (the front shut beside it: nothing goes round by it)
+        text = fh.read()
+    zone = text[text.index('  (zone '):text.index('  (gr_rect ')]
+    front = zone.replace('"F.Cu" "B.Cu"', '"F.Cu"').replace('"ROOM"', '"SHUT"').replace('(tracks allowed) (vias allowed)', '(tracks not_allowed) (vias not_allowed)')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text.replace(zone, zone + front))
+    laid, routed, log = step(path, '--nets', 'SIG', '--clearance', '0.2', '--track-width', '0.4')
+    ok(laid and least(laid) >= 0.4 - 1e-6 and connected(routed) and 'rescued a gap' in log, f'a gap the step rescues: {widths(laid)}')
+    rows = width_shortfall_census([seg(2, 2, 5, 2, 0.2), seg(2, 3, 5, 3, 0.4)], cfg.area_clearance, lambda n: pcb.nets[n].name)
+    ok([(r['rule'], r['net'], r['width_mm'], r['min_mm'], r['count']) for r in rows] == [('w', 'SIG', 0.2, 0.4, 1)], f'a track below it is counted: {rows}')
+
+
 def main():
     prev = fab_tiers.get_escalation_policy()
     try:
         with tempfile.TemporaryDirectory() as td:
-            for part in (places, stays, steps, soft_minimum, last_rule, no_rule):
+            for part in (places, stays, steps, soft_minimum, last_rule, no_rule, of_the_runs_width):
                 part(td)
     finally:
         quiet(fab_tiers.set_escalation_policy, *prev)
