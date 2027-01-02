@@ -558,7 +558,7 @@ for t in range(200):
     X, Y = (np.cumsum(np.full(k, h) if t % 2 else rng.uniform(0.02, 2 * h, k)) for k in (ni, nj))
     if t % 5 == 0:
         X = X[::-1].copy()
-    S2, me = types.SimpleNamespace(n=ni * nj, nj=nj, pitch=h, row={'F': 0, 'B': 1}, na=2), types.SimpleNamespace(row={'F': 0, 'B': 1})
+    S2, me = types.SimpleNamespace(n=ni * nj, nj=nj, pitch=h, row={'F': 0, 'B': 1}, na=2, _vias_off={}), types.SimpleNamespace(row={'F': 0, 'B': 1})
     at, d = np.array([rng.uniform(0, X.max()), rng.uniform(0, Y.max())]), rng.uniform(0, 6.3)
     way = [tuple(at + 0.1 * k * np.array([np.cos(d), np.sin(d)])) for k in range(int(rng.integers(1, 80)))]
     names, via, bars = ['FB'[int(k)] for k in rng.integers(0, 2, len(way))], way[0] if t % 3 == 0 else None, (0.23, 0.38, 0.4, 0.56)

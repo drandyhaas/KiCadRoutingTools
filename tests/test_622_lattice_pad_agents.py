@@ -611,7 +611,7 @@ ce.drill, x14.rims = 0.0, rims_
 off_ = [float(min(np.hypot(S['U1'].xy(int(c))[0] - p.global_x, S['U1'].xy(int(c))[1] - p.global_y) for c in S['U1'].edge)) for p in pcb.nets[nid['B0_0']].pads if p.component_ref == 'CE']
 check('15. a drilled pad is one elsewhere, however near; its lane pays what a lane\'s end pays at that rim, and nothing of the way from there to it',
       'CE.1' not in again_ and abs(float(again_['B0_0'].reach[S['U1']].min()) - 0.25) < 1e-9 and off_[0] > 2.0, (sorted(again_), off_))
-s14 = OS.Search(list(S.values()), [lane], {'a': types.SimpleNamespace(bus=0, room=None, passing=None)}, ['a'], log=lambda *a, **k: None, pads=[h, tp, o])
+s14 = OS.Search(list(S.values()), [lane], {'a': types.SimpleNamespace(bus=0, room=None, passing=None, place=lambda *_a: [])}, ['a'], log=lambda *a, **k: None, pads=[h, tp, o])
 s14.pen, s14.cu = True, {}
 # (left to the later steps, the last way it has: too dear here, asked below)
 near14, h.round = h.round, {s: v + 50.0 for s, v in h.round.items()}
@@ -686,7 +686,7 @@ seen_ = {}
 for what, off in (('on it', 0.0), ('a hair too near', bar_ - 0.01), ('clear of it', bar_ + 0.01)):
     at_ = (mid_[0] + off * side_[0], mid_[1] + off * side_[1])
     z = OS.Pad(('pad', 'ZZ.1'), nid['B0_8'], [(1.0, None, None, None, at_, ())], far_layer, (at_[0] + 3.0, at_[1] + 3.0), h.cast, h.step)
-    s18 = OS.Search(list(S.values()), [lane], {'a': types.SimpleNamespace(bus=0, room=None, passing=None)}, ['a'], log=lambda *a, **k: None, pads=[h, z])
+    s18 = OS.Search(list(S.values()), [lane], {'a': types.SimpleNamespace(bus=0, room=None, passing=None, place=lambda *_a: [])}, ['a'], log=lambda *a, **k: None, pads=[h, z])
     s18.cu = {}
     wh, wz = (0.0, (), None, 'a', None, None, i_, None, None), (1.0, (), None, None, None, None, 0)
     s18.set_(z.key, wz, [(S['U1'], ([], None, None, (np.zeros(0, int), np.zeros(0, int)), np.zeros(0, int)))])
