@@ -111,6 +111,17 @@ def _bare_hole(pad):
     return size[0] <= hole[0] + 1e-6 and size[1] <= hole[1] + 1e-6
 
 
+def _disc(ring):
+    """(middle, radius) of a circle that reaches us as corners standing on it, evenly; None for any other ring"""
+    if len(ring) < 16:
+        return None
+    a = np.array(ring, float)
+    c = a.mean(0)
+    r = np.hypot(*(a - c).T)
+    sides = np.hypot(*(np.roll(a, -1, 0) - a).T)
+    return (tuple(c), float(r.mean())) if np.ptp(r) < 2e-5 and np.ptp(sides) < 4e-5 else None
+
+
 def _asked(pcb_data, pads, hole_rule, edge_rule):
     """What the clearance rules beside the board set, in place of the clearances: rows of pour, kind (0 a track, 1 a via, 2 a
     via's hole, 3 a pour: by net; 4 a pad, 5 its hole: by its number), which, nm."""
@@ -238,7 +249,11 @@ def board_arrays(pcb_data, board_file=None):
             m = mask(ls)
             polygons = (c[5] if len(c) > 5 else None) if c else p.polygons
             if polygons:
-                forms += [(k, m, 2, ring(q), 0, 0, 0, 0, 0, 0) for q in polygons if len(q) >= 3]
+                for q in polygons:
+                    if disc := _disc(q):
+                        forms.append((k, m, 0, *(v * NM for v in (*disc[0], *disc[0], disc[1])), 0, 0))
+                    elif len(q) >= 3:
+                        forms.append((k, m, 2, ring(q), 0, 0, 0, 0, 0, 0))
                 continue
             cos, sin = (0.0 if abs(v) < 1e-12 else v for v in (math.cos(math.radians(turn)), math.sin(math.radians(turn))))
             x, y, hx, hy = p.global_x * NM, p.global_y * NM, sx * NM / 2, sy * NM / 2

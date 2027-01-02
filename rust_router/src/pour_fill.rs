@@ -6,7 +6,7 @@
 //!
 //! From Python: `pour_fill.fill_board` and `fill`. From Rust: `Board { .. }.fills()?`, and of each `Fill` its `pieces()`,
 //! outline and holes, or its `islands()`, one ring each.
-use crate::pour_ground::{capsule, corners_of, rounded, tangents_of, Ground, Off, Pt, Round, KEEP, NONE, PIECE, RELIEF, UPPER};
+use crate::pour_ground::{capsule, corners_of, rounded, tangents_of, tidy, Ground, Off, Pt, Round, KEEP, NONE, PIECE, RELIEF, UPPER};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -442,7 +442,7 @@ impl Board {
         let over: Vec<Contour> = friends.iter().filter(|&&j| self.zones[j].rank > z.rank).flat_map(|&j| turned(&self.zones[j].rings)).collect();
         if !over.is_empty() { s = overlay(&flat(&s), &over, OverlayRule::Difference, FillRule::NonZero); }
         // (without the slivers that two edges a nanometre apart leave)
-        Ok(Fill::new(s.into_iter().filter(|p| area(&p[0]) > SLIVER).flatten().filter(|r| area(r).abs() > SLIVER).collect()))
+        Ok(Fill::new(s.into_iter().filter(|p| area(&p[0]) > SLIVER).flatten().filter(|r| area(r).abs() > SLIVER).map(|mut r| { r.reverse(); tidy(r) }).collect()))
     }
 
     /// Lays everything the pour keeps clear of, and round its own pads the reliefs, which it gives back: the pad, the ring. And

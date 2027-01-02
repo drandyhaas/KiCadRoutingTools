@@ -137,7 +137,7 @@ pub fn rounded(p: &[Pt], r: f64, e: f64, out: &mut Vec<Pt>) {
 fn stretch(a: Pt, b: Pt, k: [Pt; 2], at: Pt, o: Pt) -> Pt {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
-    if l2 == 0.0 || k[0] == k[1] { return (0.0, 1.0); }
+    if l2 == 0.0 { return (0.0, 1.0); }
     let t = |p: Pt| (((p.0 - at.0) * U + o.0 - a.0) * dx + ((p.1 - at.1) * U + o.1 - a.1) * dy) / l2;
     (t(k[0]), t(k[1]))
 }
@@ -221,6 +221,8 @@ struct Shape {
     core: Core,
     near2: f64,
     far: f64,
+    /// the shape that the outline of a region goes on with; NONE: the shape is a knock-out by itself
+    after: u32,
 }
 
 /// A side: from its corner to the next of its shape.
@@ -337,10 +339,10 @@ fn seg_far2(p: Pt, a: Pt, b: Pt) -> f64 {
 /// another one, nearly the same there, goes on from a little before it.
 const SPUR: f64 = 8000.0;
 
-/// The ring in whole nm, turned round, without corners on one place, spurs, or corners on the line between their neighbours.
-fn tidy(mut r: Vec<Pt>) -> Vec<Pt> {
+/// The ring (the fill on its right) in whole nm, turned round, without corners on one place, spurs, or corners on the line between their neighbours.
+pub fn tidy(mut r: Vec<Pt>) -> Vec<Pt> {
     for p in r.iter_mut() { *p = (p.0.round(), p.1.round()); }
-    r.dedup();
+    r.dedup_by(|a, b| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 3.0);
     let mut i = 0;
     let mut good = 0;
     while good < r.len() && r.len() > 3 {
@@ -348,8 +350,8 @@ fn tidy(mut r: Vec<Pt>) -> Vec<Pt> {
         let (a, b, c) = (r[(i + n - 1) % n], r[i % n], r[(i + 1) % n]);
         let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
         let (l, m, dot) = (u.0.hypot(u.1), v.0.hypot(v.1), u.0 * v.0 + u.1 * v.1);
-        // (it turns by more than 150 degrees)
-        if l == 0.0 || l.min(m) < SPUR && dot < -0.866 * l * m { r.remove(i % n); good = 0; i = (i + n - 2) % (n - 1); } else { good += 1; i = (i + 1) % n; }
+        // (it turns by more than 150 degrees, and it is a corner the fill puts out, not one of a knock-out that reaches into it; or there is nothing between the two ways)
+        if l == 0.0 || l.min(m) < SPUR && dot < -0.866 * l * m && (u.0 * v.1 - u.1 * v.0 <= 0.0 || (c.0 - a.0).hypot(c.1 - a.1) < 50.0) { r.remove(i % n); good = 0; i = (i + n - 2) % (n - 1); } else { good += 1; i = (i + 1) % n; }
     }
     let mut q: Vec<Pt> = Vec::with_capacity(r.len());
     let flat = |a: Pt, b: Pt, c: Pt| {
@@ -471,7 +473,7 @@ impl Ground {
             near2 = ((near2.sqrt() - 4.0).max(0.0)).powi(2);
             far += 4.0;
         }
-        self.shapes.push(Shape { first, n, class, bx, core, near2, far });
+        self.shapes.push(Shape { first, n, class, bx, core, near2, far, after: NONE });
         self.stamp.push(0);
         let (cells, lists) = (&self.cells, &mut self.lists);
         cells.each(&self.sides[first as usize..], &bx, |c| lists.add(c, id));
@@ -563,6 +565,7 @@ impl Ground {
                 (n1.0 * n2.1 - n1.1 * n2.0).atan2(n1.0 * n2.0 + n1.1 * n2.1)
             }).collect();
             let crossed = |t: f64| t <= 0.0 || w * (t / 2.0).tan() < PAST / 2.0;
+            let (mut strip, mut fan) = (vec![NONE; n], vec![NONE; n]);
             let out = |q: Pt| q.0 <= bx[0] || q.0 >= bx[2] || q.1 <= bx[1] || q.1 >= bx[3];
             for i in 0..n {
                 let (a, b, m) = (p[i], p[(i + 1) % n], norm[i]);
@@ -573,7 +576,7 @@ impl Ground {
                 let (ka, kb) = (off(a, g), off(b, g));
                 let (a, b) = ((a.0 - sa * d.0, a.1 - sa * d.1), (b.0 + sb * d.0, b.1 + sb * d.1));
                 let h = self.hair(mix(mix(mix(what) ^ i as u64 ^ 1 << 32) ^ a.0.to_bits() ^ a.1.to_bits().rotate_left(21)));
-                self.lay(&[(off(a, -1.5 * PAST), ka), (off(a, w), ka), (off(b, w), kb), (off(b, -1.5 * PAST), kb)], h, class, Core::None, true);
+                strip[i] = self.lay(&[(off(a, -1.5 * PAST), ka), (off(a, w), ka), (off(b, w), kb), (off(b, -1.5 * PAST), kb)], h, class, Core::None, true).unwrap_or(NONE);
             }
             for i in 0..n {
                 let (v, n1, n2, turn) = (p[i], norm[(i + n - 1) % n], norm[i], turns[i]);
@@ -606,7 +609,13 @@ impl Ground {
                     // (the corner itself is the first unless it was taken out)
                     self.sides[f].link = true;
                     self.sides[f + n - 1].link = true;
+                    fan[i] = j;
                 }
+            }
+            for i in 0..n {
+                let to = (i + 1) % n;
+                if strip[i] != NONE { self.shapes[strip[i] as usize].after = if fan[to] != NONE { fan[to] } else { strip[to] }; }
+                if fan[i] != NONE { self.shapes[fan[i] as usize].after = strip[i]; }
             }
         }
     }
@@ -951,6 +960,28 @@ impl Ground {
         (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
     }
 
+    /// The fill's edge along the stretch `run` of a part of D's edge, added to `e`; `ends`: whether it begins and ends at a corner of D.
+    /// Grown by r the sides of a knock-out run on past its corners, to where those are squared off. Along the knock-out's own edge the
+    /// fill's edge is that. A part that ends past it ends across from there; but one that only leads from there to the next side
+    /// (the turn of the same knock-out) has no share, as that side reaches deeper.
+    fn along(&self, p: &Piece, run: (f64, f64), ends: (bool, bool), e: &mut Vec<Pt>) {
+        let d = &self.sides[p.side as usize];
+        let (t0, t1) = (p.t0 + (p.t1 - p.t0) * run.0, p.t0 + (p.t1 - p.t0) * run.1);
+        if ends.0 && !ends.1 && t0 > d.kt.1 || ends.1 && !ends.0 && t1 < d.kt.0 { return; }
+        let n = self.normal(p.side);
+        let across = |t: f64| if d.k[0] != d.k[1] && t >= d.kt.0 && t <= d.kt.1 { d.kept(t) } else { let q = self.back(self.place(p.side, t)); (q.0 - self.r * n.0, q.1 - self.r * n.1) };
+        e.push(if ends.0 { across(t0) } else { d.kept(t0) });
+        e.push(if ends.1 { across(t1) } else { d.kept(t1) });
+    }
+
+    /// The side that the outline of a knock-out goes on with after the side `s`: one of the same shape, or of the next along a region's edge.
+    fn onward(&self, s: u32) -> u32 {
+        let (e, h) = (self.sides[s as usize].end, &self.shapes[self.sides[s as usize].of as usize]);
+        if h.after == NONE || e != h.first && !self.sides[e as usize].link { return e; }
+        let a = &self.shapes[h.after as usize];
+        (a.first..a.first + a.n).find(|&k| !self.sides[k as usize].link).unwrap_or(NONE)
+    }
+
     fn normal(&self, e: u32) -> Pt {
         let d = &self.sides[e as usize];
         let (a, b) = (d.at, self.sides[d.end as usize].at);
@@ -1036,6 +1067,8 @@ impl Ground {
                 }
             }
         }
+        // (a corner of D that no neck leads on from)
+        let open = |t: u32| t != NONE && tips[t as usize].to == NONE;
         let mut out = vec![];
         for &m in &long {
             if done[m as usize] { continue; }
@@ -1044,22 +1077,24 @@ impl Ground {
             while !done[k as usize] {
                 done[k as usize] = true;
                 let p = &pieces[k as usize];
-                let c = &self.sides[p.side as usize];
                 let (a, b) = run[k as usize];
                 let nx = succ[k as usize];
                 let t = tip[k as usize];
-                if a < b { e.push(c.kept(p.t0 + (p.t1 - p.t0) * a)); e.push(c.kept(p.t0 + (p.t1 - p.t0) * b)); }
+                if a < b { self.along(p, (a, b), (a > 0.0 || open(tip[pred[k as usize] as usize]), b < 1.0 || open(t)), &mut e); }
                 if t == NONE { k = nx; continue; }
                 if let Some(Some(c)) = cuts.get(t as usize) { e.extend_from_slice(&c.path); k = nx; continue; }
                 let t = &tips[t as usize];
                 if t.to != NONE {
-                    // through the neck, along the same knock-out as far as it is the same
+                    // through the neck, along the knock-out where the other side of it is the same one's
                     let nx = succ[tips[t.to as usize].part as usize];
                     let g = pieces[nx as usize].side;
-                    if self.sides[g as usize].of == c.of {
-                        let mut s = p.side;
-                        while s != g { s = self.sides[s as usize].end; if s != g { let d = &self.sides[s as usize]; e.push(d.k[0]); e.push(d.k[1]); } else { e.push(self.sides[s as usize].k[0]); } }
+                    let (mut s, mut way) = (p.side, vec![]);
+                    for _ in 0..200 {
+                        if s == g || s == NONE { break; }
+                        s = self.onward(s);
+                        if s != NONE { let d = &self.sides[s as usize]; way.push(d.k[0]); if s != g { way.push(d.k[1]); } }
                     }
+                    if s == g { e.append(&mut way); }
                     k = nx;
                     continue;
                 }
@@ -1114,6 +1149,9 @@ impl Ground {
         let (k1, s1, j1, x1) = out(t.part, false)?;
         let (k2, s2, j2, x2) = out(succ[t.part as usize], true)?;
         if j1 < j2 { return None; }
+        // (past the ends of the arc's side the knock-out's own edge holds)
+        let on = |x: Pt, j: usize| ((x.0 - t.q.0) * line[j].0.1 - (x.1 - t.q.1) * line[j].0.0).abs() <= r * (1.0 - line[j].2 / r).acos().sin();
+        if !on(x1, j1) || !on(x2, j2) { return None; }
         let at = |v: Pt, w: Pt| (v.0 + r * w.0, v.1 + r * w.1);
         let angle = |w1: Pt, w2: Pt| (w2.0 * w1.1 - w2.1 * w1.0).atan2(w1.0 * w2.0 + w1.1 * w2.1);
         let (n1, n2) = (self.normal(pieces[k1 as usize].side), self.normal(pieces[k2 as usize].side));
