@@ -496,17 +496,19 @@ def _hole_via_excess(config, pcb_data, near, base_clearance, layer, own_type='tr
     return out if (~np.isnan(out)).any() else None
 
 
-def _pad_hole_rows(pcb_data, hr, layer, kind):
-    """(rows, the rule's value of each) of the drilled pads whose hole a
-    hole_clearance rule of the board holds another net's ``kind`` of copper off
-    on `layer` (`RoutedHoleRules.pad_value`): the holes in the compiled router
-    (room.rs, TrackRows). None without any. Cached per rule set, layer and kind."""
+def _pad_hole_rows(pcb_data, hr, layer, kind, by_place=False):
+    """(net id, both ends of the hole's axis, its radius, the rule's value) as
+    arrays: the drilled pads whose hole a hole_clearance rule of the board
+    holds another net's ``kind`` of copper off on `layer`
+    (`RoutedHoleRules.pad_value`). Cached per rule set, layer and kind.
+    BY_PLACE: the same rows in the compiled router (room.rs, TrackRows)."""
     from kicad_parser import pad_drill_capsule
     sig = (_pad_count(pcb_data), id(hr))
     cache = getattr(pcb_data, '_pad_hole_rule_cache', None)
     if cache is None or cache[0] != sig:
         cache = pcb_data._pad_hole_rule_cache = (sig, {})
-    if (layer, kind) not in cache[1]:
+    got = cache[1].get((layer, kind))
+    if got is None:
         rows = []
         for nid, pads in pcb_data.pads_by_net.items():
             for pad in pads:
@@ -514,9 +516,12 @@ def _pad_hole_rows(pcb_data, hr, layer, kind):
                 if far is not None:
                     a, b, r = pad_drill_capsule(pad)
                     rows.append((nid, *a, *b, r, far))
-        nid, *axis, far = np.asarray(rows, dtype=float).reshape(-1, 7).T
-        cache[1][(layer, kind)] = (_kernels().TrackRows(nid.astype(np.int64), *axis), far) if rows else None
-    return cache[1][(layer, kind)]
+        got = cache[1][(layer, kind)] = np.asarray(rows, dtype=float).reshape(-1, 7).T
+    if by_place:
+        if (layer, kind, 'by place') not in cache[1]:
+            cache[1][(layer, kind, 'by place')] = _kernels().TrackRows(got[0].astype(np.int64), *got[1:6])
+        return cache[1][(layer, kind, 'by place')]
+    return got
 
 
 def _seg_pad_hole_rule_dist(config, pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, own_type='track', need=None):
@@ -529,12 +534,10 @@ def _seg_pad_hole_rule_dist(config, pcb_data, net_id, x1, y1, x2, y2, layer, bas
     hr = getattr(config, 'hole_rules', None) if config is not None else None
     if hr is None or base_clearance is None:
         return 1e9
-    got = _pad_hole_rows(pcb_data, hr, layer, own_type)
-    if got is None:
+    more = _pad_hole_rows(pcb_data, hr, layer, own_type)[6] - base_clearance
+    if not len(more):
         return 1e9
-    rows, far = got
-    more = far - base_clearance
-    return rows.least(net_id, x1, y1, x2, y2, (more, float(more.max())), need, True, getattr(pcb_data, '_own_too', None), True)
+    return _pad_hole_rows(pcb_data, hr, layer, own_type, by_place=True).least(net_id, x1, y1, x2, y2, (more, float(more.max())), need, True, getattr(pcb_data, '_own_too', None), True)
 
 
 def _own_via_hole_excess(config, hr, base_clearance):
