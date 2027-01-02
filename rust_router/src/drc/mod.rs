@@ -1,5 +1,6 @@
 //! Our own design rule checks: what `kicad-cli pcb drc` says of a board, from its file alone.
 
+mod asked;
 mod board;
 mod checks;
 mod expr;
@@ -37,9 +38,9 @@ fn number(d: &Bound<'_, PyDict>, k: &str) -> PyResult<Option<f64>> {
 impl BoardCheck {
     /// TEXT: the bytes of a .kicad_pcb
     #[new]
-    fn new(py: Python<'_>, text: Vec<u8>) -> PyResult<Self> {
+    fn new(py: Python<'_>, text: &[u8]) -> PyResult<Self> {
         let t = Instant::now();
-        let b = py.detach(|| Board::read(text)).map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let b = py.detach(|| Board::read(text.to_vec())).map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok(BoardCheck { b, read_s: t.elapsed().as_secs_f64() })
     }
 
@@ -154,8 +155,12 @@ impl BoardCheck {
                 // (an end that lies on another net's copper is no loose end)
                 let any: Vec<(u32, u32)> = met.iter().chain(&c.across).copied().collect();
                 c.loose(&Joined::of(b, &any));
+                if r.severity("track_not_centered_on_via") != "ignore" {
+                    c.beside_middle();
+                }
                 let mut j = Joined::of(b, &met);
                 c.spokes(&j);
+                c.asked(&j);
                 let open = c.open(&mut j);
                 let links = t.elapsed().as_secs_f64();
                 times.extend([("index", index), ("pairs", pairs), ("pours", pours), ("edges", edges), ("sizes", sizes), ("mask", mask), ("links", links)]);

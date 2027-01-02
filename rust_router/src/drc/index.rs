@@ -186,40 +186,81 @@ impl Ring {
 
     /// The gap between a shape and the ring's inside, 0 where they touch; None where it is more than LIMIT
     pub fn gap(&self, ring: &[P], pool: &[P], s: &Prim, limit: f64) -> Option<f64> {
+        let reach = s.r as f64 + limit;
+        let d = self.core_off2(ring, pool, s, limit)?;
+        (d <= reach * reach).then(|| (d.sqrt() - s.r as f64).max(0.0))
+    }
+
+    /// does a shape lie in the ring: as KiCad joins copper, where a round end only meets the border it does not
+    pub fn meets(&self, ring: &[P], pool: &[P], s: &Prim) -> bool {
+        self.core_off2(ring, pool, s, 0.0).is_some_and(|d| d == 0.0 || d < s.r as f64 * s.r as f64)
+    }
+
+    /// From a shape's core to the ring's inside, squared, where the shape is within LIMIT of it
+    fn core_off2(&self, ring: &[P], pool: &[P], s: &Prim, limit: f64) -> Option<f64> {
         if s.bx.off2(&self.bx) > limit * limit {
             return None;
         }
         if self.holds(ring, s.a) {
             return Some(0.0);
         }
-        let reach = s.r as f64 + limit;
+        self.border_off2(ring, pool, s, limit)
+    }
+
+    /// is a side of the ring in one of the cells of a box
+    pub fn any_near(&self, bx: &Bx) -> bool {
+        let mut is = false;
+        if self.bx.meets(bx) {
+            self.grid.cells_of_box(bx, |c| is |= !self.grid.at(c).is_empty());
+        }
+        is
+    }
+
+    /// The gap between a shape and the ring's border, None where it is more than LIMIT
+    pub fn off_border(&self, ring: &[P], pool: &[P], s: &Prim, limit: f64) -> Option<f64> {
+        let d = self.border_off2(ring, pool, s, limit)?.sqrt() - s.r as f64;
+        (d <= limit).then(|| d.max(0.0))
+    }
+
+    fn border_off2(&self, ring: &[P], pool: &[P], s: &Prim, limit: f64) -> Option<f64> {
+        let reach = (s.r as f64 + limit).ceil() as i32;
         let mut best = f64::MAX;
         let n = ring.len();
-        let mut see = |cell: usize| {
-            for &k in self.grid.at(cell) {
-                let (a, b) = (ring[k as usize], ring[if k as usize + 1 == n { 0 } else { k as usize + 1 }]);
-                let d = match s.core {
-                    Core::Point => off_line2(s.a, a, b),
-                    Core::Line => lines_off2(s.a, s.b, a, b),
-                    Core::Poly => {
-                        let side = Prim::line(a, b, 0);
-                        cores_off2(pool, s, &side)
+        let side = |k: u32| (ring[k as usize], ring[if k as usize + 1 == n { 0 } else { k as usize + 1 }]);
+        match s.core {
+            Core::Point => self.grid.cells_of_box(&s.bx.grown(limit.ceil() as i32), |c| {
+                for &k in self.grid.at(c) {
+                    let (a, b) = side(k);
+                    best = best.min(off_line2(s.a, a, b));
+                }
+            }),
+            Core::Line => self.grid.cells_of_line(s.a, s.b, reach, |c| {
+                for &k in self.grid.at(c) {
+                    let (a, b) = side(k);
+                    best = best.min(lines_off2(s.a, s.b, a, b));
+                }
+            }),
+            // (each side of the polygon for itself, and the ring may lie in it)
+            Core::Poly => {
+                let own = s.ring(pool);
+                if in_ring(ring[0], own) {
+                    return Some(0.0);
+                }
+                for (i, &c) in own.iter().enumerate() {
+                    let d = own[if i + 1 == own.len() { 0 } else { i + 1 }];
+                    self.grid.cells_of_line(c, d, reach, |cell| {
+                        for &k in self.grid.at(cell) {
+                            let (a, b) = side(k);
+                            best = best.min(lines_off2(c, d, a, b));
+                        }
+                    });
+                    if best == 0.0 {
+                        break;
                     }
-                };
-                if d < best {
-                    best = d;
                 }
             }
-        };
-        match s.core {
-            Core::Line => self.grid.cells_of_line(s.a, s.b, reach.ceil() as i32, &mut see),
-            _ => self.grid.cells_of_box(&s.bx.grown(limit.ceil() as i32), &mut see),
         }
-        if best == f64::MAX {
-            return None;
-        }
-        let g = (best.sqrt() - s.r as f64).max(0.0);
-        (g <= limit).then_some(g)
+        (best < f64::MAX).then_some(best)
     }
 
     /// How often the ring comes over the line that lies FAR round a shape (convex, or taken as such)

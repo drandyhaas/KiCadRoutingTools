@@ -125,6 +125,35 @@ impl Checks<'_> {
         self.out.push(Found { kind, words: words.into(), who, at, layer, severity: None });
     }
 
+    /// Tracks that end in a via beside its middle, on a layer where no track ends in the middle itself
+    pub fn beside_middle(&mut self) {
+        let b = self.b;
+        let mut said = vec![false; b.items.len()];
+        for (k, v) in b.items.iter().enumerate() {
+            if v.kind != Kind::Via {
+                continue;
+            }
+            let r = b.vias[v.of as usize].size as f64 / 2.0;
+            let mut ends: Vec<(u32, u8, f64)> = Vec::new();
+            for i in self.in_box(&v.bx) {
+                let t = &b.items[i as usize];
+                if matches!(t.kind, Kind::Track | Kind::Arc) && v.hole.is_some_and(|h| h.cu >> b.tracks[t.of as usize].layer & 1 == 1) {
+                    let t = &b.tracks[t.of as usize];
+                    let d = v.pos.to2(t.a).min(v.pos.to2(t.b));
+                    if d <= r * r {
+                        ends.push((i, t.layer, d));
+                    }
+                }
+            }
+            for &(i, l, _) in &ends {
+                // (a track is named once)
+                if !ends.iter().any(|e| e.1 == l && e.2 == 0.0) && !std::mem::replace(&mut said[i as usize], true) {
+                    self.note("track_not_centered_on_via", "Track endpoint not centered on via", vec![Who::Item(i), Who::Item(k as u32)], v.pos, l);
+                }
+            }
+        }
+    }
+
     /// Tracks with an end nothing holds, vias that join no two layers
     pub fn loose(&mut self, j: &Joined) {
         let b = self.b;
@@ -139,7 +168,7 @@ impl Checks<'_> {
                         if o >= n {
                             let f = &b.fills[(o - n) as usize];
                             for (c, h) in caps.iter().zip(&mut held) {
-                                *h |= f.layer == t.layer && self.rings[(o - n) as usize].gap(&f.ring, &b.pool, c, 0.0).is_some();
+                                *h |= f.layer == t.layer && self.rings[(o - n) as usize].meets(&f.ring, &b.pool, c);
                             }
                             continue;
                         }
@@ -202,7 +231,9 @@ impl Checks<'_> {
             let me = n + k as u32;
             if !padded.contains(&j.sets.find(me)) {
                 // a piece of a pour that hangs on no pad
-                self.note("isolated_copper", "Isolated copper fill", vec![Who::Zone(f.zone, f.layer)], f.ring[0], f.layer);
+                if !z.teardrop {
+                    self.note("isolated_copper", "Isolated copper fill", vec![Who::Zone(f.zone, f.layer)], f.ring[0], f.layer);
+                }
                 if z.net == 0 || j.with(me).is_empty() {
                     continue;
                 }
@@ -261,77 +292,131 @@ impl Checks<'_> {
     }
 }
 
-/// The shortest links that make the SETS of points one: (point, point, their distance squared)
-fn tree(pts: &[(P, u32, Who)], sets: usize) -> Vec<(u32, u32, f64)> {
-    let mut bx = Bx::NONE;
-    for q in pts {
-        bx.add(q.0);
-    }
-    let cell = ((((bx.x1 as f64 - bx.x0 as f64 + 1.0) * (bx.y1 as f64 - bx.y0 as f64 + 1.0)) / pts.len() as f64).sqrt() as i64).max(1000);
-    let at = |q: P| ((q.x as i64 - bx.x0 as i64) / cell, (q.y as i64 - bx.y0 as i64) / cell);
-    let mut grid: FxHashMap<(i64, i64), Vec<u32>> = FxHashMap::default();
-    for (k, q) in pts.iter().enumerate() {
-        grid.entry(at(q.0)).or_default().push(k as u32);
-    }
-    let size = at(p(bx.x1, bx.y1));
-    let most = size.0.max(size.1) + 1;
-    let mut s = Sets::new(sets);
-    let (mut out, mut left) = (Vec::new(), sets);
-    while left > 1 {
-        // for each set the nearest point of another
-        let mut best: FxHashMap<u32, (f64, u32, u32)> = FxHashMap::default();
-        let mut count: FxHashMap<u32, usize> = FxHashMap::default();
-        for q in pts {
-            *count.entry(s.find(q.1)).or_default() += 1;
-        }
-        // (the largest set need not look: the others find it)
-        let big = count.iter().max_by_key(|(k, v)| (**v, std::cmp::Reverse(**k))).map(|(k, _)| *k).unwrap();
-        for (k, q) in pts.iter().enumerate() {
-            let me = s.find(q.1);
-            if me == big {
+/// The points of a net halved again and again by place, each half with its box and the set all of it is of (NONE: of several)
+struct Halves {
+    order: Vec<u32>,
+    boxes: Vec<Bx>,
+    sets: Vec<u32>,
+    leaves: usize,
+}
+
+const LEAF: usize = 8;
+
+impl Halves {
+    fn of(pts: &[(P, u32, Who)]) -> Halves {
+        let mut order: Vec<u32> = (0..pts.len() as u32).collect();
+        let leaves = pts.len().div_ceil(LEAF).next_power_of_two();
+        let mut boxes = vec![Bx::NONE; 2 * leaves];
+        // (a node's two halves are 2k and 2k + 1, the lowest nodes LEAVES ones)
+        let mut todo = vec![(1usize, 0usize, pts.len())];
+        while let Some((k, a, e)) = todo.pop() {
+            for &q in &order[a..e] {
+                boxes[k].add(pts[q as usize].0);
+            }
+            if k >= leaves {
                 continue;
             }
-            let c = at(q.0);
-            let mut r = 0;
-            loop {
-                let far = ((r - 1).max(0) * cell) as f64;
-                let b = best.get(&me).map_or(f64::MAX, |b| b.0);
-                if r > most || far * far > b {
-                    break;
+            let b = boxes[k];
+            let m = Halves::middle(k, leaves, pts.len());
+            let m = m.clamp(a, e);
+            if m > a && m < e {
+                if b.x1 as i64 - b.x0 as i64 > b.y1 as i64 - b.y0 as i64 {
+                    order[a..e].select_nth_unstable_by_key(m - a, |&q| (pts[q as usize].0.x, q));
+                } else {
+                    order[a..e].select_nth_unstable_by_key(m - a, |&q| (pts[q as usize].0.y, q));
                 }
-                let mut look = |x: i64, y: i64| {
-                    if let Some(v) = grid.get(&(x, y)) {
-                        for &o in v {
-                            if s.find(pts[o as usize].1) != me {
-                                let d = q.0.to2(pts[o as usize].0);
-                                let e = best.entry(me).or_insert((f64::MAX, 0, 0));
-                                if d < e.0 {
-                                    *e = (d, k as u32, o);
-                                }
-                            }
+            }
+            todo.push((2 * k, a, m));
+            todo.push((2 * k + 1, m, e));
+        }
+        Halves { order, boxes, sets: vec![NONE; 2 * leaves], leaves }
+    }
+
+    /// where the leaves below node K begin and end
+    fn span(k: usize, leaves: usize, n: usize) -> (usize, usize) {
+        let (mut a, mut e) = (k, k + 1);
+        while a < leaves {
+            a *= 2;
+            e *= 2;
+        }
+        (((a - leaves) * n).div_ceil(leaves), ((e - leaves) * n).div_ceil(leaves))
+    }
+
+    fn middle(k: usize, leaves: usize, n: usize) -> usize {
+        Halves::span(2 * k, leaves, n).1
+    }
+
+    fn label(&mut self, of: &[u32]) {
+        let n = self.order.len();
+        for k in (1..2 * self.leaves).rev() {
+            self.sets[k] = if k >= self.leaves {
+                let (a, e) = Halves::span(k, self.leaves, n);
+                let first = self.order.get(a).map_or(NONE, |&q| of[q as usize]);
+                if self.order[a..e].iter().all(|&q| of[q as usize] == first) { first } else { NONE }
+            } else if self.boxes[2 * k + 1].is_none() || self.sets[2 * k] == self.sets[2 * k + 1] {
+                self.sets[2 * k]
+            } else {
+                NONE
+            };
+        }
+    }
+
+    /// the point nearest to Q that is of another set than ME, nearer than BEST
+    fn nearest(&self, pts: &[(P, u32, Who)], of: &[u32], q: P, me: u32, best: &mut (f64, u32)) {
+        let at = Bx { x0: q.x, y0: q.y, x1: q.x, y1: q.y };
+        let mut todo = vec![(at.off2(&self.boxes[1]), 1usize)];
+        while let Some((d, k)) = todo.pop() {
+            if d >= best.0 || self.sets[k] == me || self.boxes[k].is_none() {
+                continue;
+            }
+            if k >= self.leaves {
+                let (a, e) = Halves::span(k, self.leaves, self.order.len());
+                for &o in &self.order[a..e] {
+                    if of[o as usize] != me {
+                        let d = q.to2(pts[o as usize].0);
+                        if d < best.0 || d == best.0 && o < best.1 {
+                            *best = (d, o);
                         }
                     }
-                };
-                if r == 0 {
-                    look(c.0, c.1);
-                } else {
-                    for t in -r..=r {
-                        look(c.0 + t, c.1 - r);
-                        look(c.0 + t, c.1 + r);
-                    }
-                    for t in -r + 1..r {
-                        look(c.0 - r, c.1 + t);
-                        look(c.0 + r, c.1 + t);
-                    }
                 }
-                r += 1;
+                continue;
+            }
+            let (l, r) = (at.off2(&self.boxes[2 * k]), at.off2(&self.boxes[2 * k + 1]));
+            if l < r {
+                todo.push((r, 2 * k + 1));
+                todo.push((l, 2 * k));
+            } else {
+                todo.push((l, 2 * k));
+                todo.push((r, 2 * k + 1));
+            }
+        }
+    }
+}
+
+/// The shortest links that make the SETS of points one: (point, point, their distance squared)
+fn tree(pts: &[(P, u32, Who)], sets: usize) -> Vec<(u32, u32, f64)> {
+    let mut halves = Halves::of(pts);
+    let mut s = Sets::new(sets);
+    let (mut out, mut left) = (Vec::new(), sets);
+    let mut of: Vec<u32> = pts.iter().map(|q| q.1).collect();
+    while left > 1 {
+        halves.label(&of);
+        // for each set the nearest point of another
+        let mut best: FxHashMap<u32, (f64, u32, u32)> = FxHashMap::default();
+        for &k in &halves.order {
+            let me = of[k as usize];
+            let e = best.entry(me).or_insert((f64::MAX, 0, 0));
+            let mut b = (e.0, e.2);
+            halves.nearest(pts, &of, pts[k as usize].0, me, &mut b);
+            if b.0 < e.0 {
+                *e = (b.0, k, b.1);
             }
         }
         let mut found: Vec<(f64, u32, u32)> = best.into_values().collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         let before = left;
         for (d, x, y) in found {
-            if s.find(pts[x as usize].1) != s.find(pts[y as usize].1) {
+            if d < f64::MAX && s.find(pts[x as usize].1) != s.find(pts[y as usize].1) {
                 s.join(pts[x as usize].1, pts[y as usize].1);
                 out.push((x, y, d));
                 left -= 1;
@@ -339,6 +424,9 @@ fn tree(pts: &[(P, u32, Who)], sets: usize) -> Vec<(u32, u32, f64)> {
         }
         if left == before {
             break;
+        }
+        for (k, q) in pts.iter().enumerate() {
+            of[k] = s.find(q.1);
         }
     }
     out

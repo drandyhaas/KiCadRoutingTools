@@ -77,21 +77,21 @@ impl Checks<'_> {
                 if total == 0 {
                     continue;
                 }
-                // a track from the pad to where the pour is counts as a spoke, on whatever layer it runs
+                // a track from the pad to where the pour is counts as a spoke, on whatever layer it runs, and so does a via where both are
+                let on = |e: P, r: i32| touch(&b.pool, &[Prim::disc(e, r)], shape);
+                let poured = |e: P| pieces.iter().any(|&f| self.rings[f as usize].gap(&b.fills[f as usize].ring, &b.pool, &Prim::disc(e, 0), 0.0).is_some());
                 for &o in j.with(k) {
-                    if o >= n || !matches!(b.items[o as usize].kind, Kind::Track | Kind::Arc) {
+                    if o >= n {
                         continue;
                     }
-                    let t = &b.tracks[b.items[o as usize].of as usize];
-                    let on = |e: P| gaps(&b.pool, &[Prim::disc(e, 0)], shape, 0.0).is_some();
-                    let far = match (on(t.a), on(t.b)) {
-                        (true, false) => t.b,
-                        (false, true) => t.a,
+                    let q = &b.items[o as usize];
+                    let (s, e, r) = match q.kind {
+                        Kind::Track | Kind::Arc => (b.tracks[q.of as usize].a, b.tracks[q.of as usize].b, (b.tracks[q.of as usize].w / 2).min(150_000)),
+                        Kind::Via => (q.pos, q.pos, 0),
                         _ => continue,
                     };
-                    if pieces.iter().any(|&f| self.rings[f as usize].holds(&b.fills[f as usize].ring, far)) {
-                        total += 1;
-                    }
+                    // (the end that comes first in the file is asked first; an end counts as on the pad by its round cap, 0.15 mm at most)
+                    total += if on(s, r) { poured(e) } else { on(e, r) && poured(s) } as i64;
                 }
                 let words = if total < least {
                     format!("zone min spoke count {least}; actual {total}")

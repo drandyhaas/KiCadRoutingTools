@@ -220,66 +220,102 @@ pub fn in_ring(q: P, ring: &[P]) -> bool {
     inside
 }
 
-fn line_ring2(a: P, b: P, ring: &[P]) -> f64 {
+/// how far the boxes round the lines AB and CD stand apart, squared
+#[inline]
+fn apart2(a: P, b: P, c: P, d: P) -> f64 {
+    let dx = (c.x.min(d.x) as f64 - a.x.max(b.x) as f64).max(a.x.min(b.x) as f64 - c.x.max(d.x) as f64).max(0.0);
+    let dy = (c.y.min(d.y) as f64 - a.y.max(b.y) as f64).max(a.y.min(b.y) as f64 - c.y.max(d.y) as f64).max(0.0);
+    dx * dx + dy * dy
+}
+
+/// The square of the distance of the line AB from a filled ring; MOST2 where it is no less
+fn line_ring2(a: P, b: P, ring: &[P], most2: f64) -> f64 {
     if in_ring(a, ring) {
         return 0.0;
     }
-    let mut best = f64::MAX;
+    let mut best = most2;
     let mut j = ring.len() - 1;
     for i in 0..ring.len() {
-        let d = if a == b { off_line2(a, ring[j], ring[i]) } else { lines_off2(a, b, ring[j], ring[i]) };
-        if d < best {
-            best = d;
-            if d == 0.0 {
-                return 0.0;
-            }
-        }
-        j = i;
-    }
-    best
-}
-
-fn rings_off2(r1: &[P], r2: &[P]) -> f64 {
-    if in_ring(r1[0], r2) || in_ring(r2[0], r1) {
-        return 0.0;
-    }
-    let mut best = f64::MAX;
-    let mut j = r1.len() - 1;
-    for i in 0..r1.len() {
-        let mut l = r2.len() - 1;
-        for k in 0..r2.len() {
-            let d = lines_off2(r1[j], r1[i], r2[l], r2[k]);
+        if apart2(a, b, ring[j], ring[i]) < best {
+            let d = if a == b { off_line2(a, ring[j], ring[i]) } else { lines_off2(a, b, ring[j], ring[i]) };
             if d < best {
                 best = d;
                 if d == 0.0 {
                     return 0.0;
                 }
             }
-            l = k;
         }
         j = i;
     }
     best
 }
 
-pub fn rings_touch(r1: &[P], r2: &[P]) -> bool {
-    let (mut a, mut b) = (Bx::NONE, Bx::NONE);
-    r1.iter().for_each(|&q| a.add(q));
-    r2.iter().for_each(|&q| b.add(q));
-    a.meets(&b) && rings_off2(r1, r2) == 0.0
+/// the same of two filled rings
+fn rings_off2(r1: &[P], r2: &[P], most2: f64) -> f64 {
+    if in_ring(r1[0], r2) || in_ring(r2[0], r1) { 0.0 } else { borders_off2(r1, r2, most2) }
+}
+
+/// and of the borders of two rings
+fn borders_off2(r1: &[P], r2: &[P], most2: f64) -> f64 {
+    let mut bx = Bx::NONE;
+    r2.iter().for_each(|&q| bx.add(q));
+    let (c0, c1) = (p(bx.x0, bx.y0), p(bx.x1, bx.y1));
+    let mut best = most2;
+    let mut j = r1.len() - 1;
+    for i in 0..r1.len() {
+        if apart2(r1[j], r1[i], c0, c1) < best {
+            let mut l = r2.len() - 1;
+            for k in 0..r2.len() {
+                if apart2(r1[j], r1[i], r2[l], r2[k]) < best {
+                    let d = lines_off2(r1[j], r1[i], r2[l], r2[k]);
+                    if d < best {
+                        best = d;
+                        if d == 0.0 {
+                            return 0.0;
+                        }
+                    }
+                }
+                l = k;
+            }
+        }
+        j = i;
+    }
+    best
+}
+
+/// Do two areas touch, each a ring and the holes in it
+pub fn areas_touch(x: &[Vec<P>], y: &[Vec<P>]) -> bool {
+    let boxed = |v: &[Vec<P>]| -> Vec<Bx> {
+        v.iter().map(|r| {
+            let mut bx = Bx::NONE;
+            r.iter().for_each(|&q| bx.add(q));
+            bx
+        }).collect()
+    };
+    let (bx, by) = (boxed(x), boxed(y));
+    if x.iter().zip(&bx).any(|(r, b)| y.iter().zip(&by).any(|(t, c)| b.meets(c) && borders_off2(r, t, f64::MAX) == 0.0)) {
+        return true;
+    }
+    let holds = |v: &[Vec<P>], q: P| v.iter().filter(|r| in_ring(q, r)).count() % 2 == 1;
+    x.first().zip(y.first()).is_some_and(|(r, t)| holds(y, r[0]) || holds(x, t[0]))
 }
 
 /// the square of the distance between the two cores
 pub fn cores_off2(pool: &[P], s: &Prim, t: &Prim) -> f64 {
+    cores_within(pool, s, t, f64::MAX)
+}
+
+/// the same, where it is less than MOST2
+fn cores_within(pool: &[P], s: &Prim, t: &Prim, most2: f64) -> f64 {
     use Core::*;
     match (s.core, t.core) {
         (Point, Point) => s.a.to2(t.a),
         (Point, Line) => off_line2(s.a, t.a, t.b),
         (Line, Point) => off_line2(t.a, s.a, s.b),
         (Line, Line) => lines_off2(s.a, s.b, t.a, t.b),
-        (Poly, Poly) => rings_off2(s.ring(pool), t.ring(pool)),
-        (_, Poly) => line_ring2(s.a, s.b, t.ring(pool)),
-        (Poly, _) => line_ring2(t.a, t.b, s.ring(pool)),
+        (Poly, Poly) => rings_off2(s.ring(pool), t.ring(pool), most2),
+        (_, Poly) => line_ring2(s.a, s.b, t.ring(pool), most2),
+        (Poly, _) => line_ring2(t.a, t.b, s.ring(pool), most2),
     }
 }
 
@@ -289,15 +325,18 @@ pub fn gap(pool: &[P], s: &Prim, t: &Prim, limit: f64) -> Option<f64> {
     if s.bx.off2(&t.bx) > limit * limit {
         return None;
     }
-    let g = (cores_off2(pool, s, t).sqrt() - s.r as f64 - t.r as f64).max(0.0);
+    // (a little more than the limit: what lies on it is still found)
+    let reach = limit + s.r as f64 + t.r as f64 + 1.0;
+    let g = (cores_within(pool, s, t, reach * reach).sqrt() - s.r as f64 - t.r as f64).max(0.0);
     (g <= limit).then_some(g)
 }
 
 /// the same of a shape and a ring that is in no pool
 pub fn gap_ring(pool: &[P], s: &Prim, ring: &[P], limit: f64) -> Option<f64> {
+    let reach = limit + s.r as f64 + 1.0;
     let d = match s.core {
-        Core::Poly => rings_off2(s.ring(pool), ring),
-        _ => line_ring2(s.a, s.b, ring),
+        Core::Poly => rings_off2(s.ring(pool), ring, reach * reach),
+        _ => line_ring2(s.a, s.b, ring, reach * reach),
     };
     let g = (d.sqrt() - s.r as f64).max(0.0);
     (g <= limit).then_some(g)

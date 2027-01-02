@@ -25,6 +25,20 @@ pub enum Cond {
     Open,
 }
 
+impl Cond {
+    /// does a question with WHAT in its name stand in it
+    pub fn asks(&self, what: &str) -> bool {
+        let of = |t: &Term| matches!(t, Term::Ask(_, q, _) if q.contains(what));
+        match self {
+            Cond::And(l, r) | Cond::Or(l, r) => l.asks(what) || r.asks(what),
+            Cond::Not(c) => c.asks(what),
+            Cond::Cmp(_, l, r) => of(l) || of(r),
+            Cond::Is(t) => of(t),
+            Cond::Open => false,
+        }
+    }
+}
+
 pub const EQ: u8 = 0;
 pub const NE: u8 = 1;
 pub const LT: u8 = 2;

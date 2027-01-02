@@ -6,6 +6,7 @@
 use super::board::*;
 use super::expr::{self, Cond, Term};
 use super::geom::*;
+use super::index::Grid;
 use super::sexpr::*;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -147,6 +148,10 @@ pub enum Thing<'a> {
     Item(u32, &'a Item),
     Zone(u32, &'a Zone),
     Line(&'a Line),
+    /// something of which only the net is known
+    Of(u32),
+    /// anything at all
+    Any,
 }
 
 impl Thing<'_> {
@@ -154,7 +159,8 @@ impl Thing<'_> {
         match self {
             Thing::Item(_, i) => i.net,
             Thing::Zone(_, z) => z.net,
-            Thing::Line(_) => 0,
+            Thing::Of(n) => *n,
+            Thing::Line(_) | Thing::Any => 0,
         }
     }
     fn fp(&self) -> u32 {
@@ -162,6 +168,7 @@ impl Thing<'_> {
             Thing::Item(_, i) => i.fp,
             Thing::Zone(_, z) => z.fp,
             Thing::Line(l) => l.fp,
+            _ => NONE,
         }
     }
     fn key(&self) -> u64 {
@@ -169,6 +176,7 @@ impl Thing<'_> {
             Thing::Item(k, _) => *k as u64,
             Thing::Zone(k, _) => 1 << 32 | *k as u64,
             Thing::Line(l) => 2 << 32 | l.id as u64,
+            _ => u64::MAX,
         }
     }
 }
@@ -197,10 +205,14 @@ pub struct Rules {
     pair_base: Vec<String>,
     positive: Vec<bool>,
     pairs_differ: bool,
-    pub widest: f64,
-    /// by class: the most any partner of it may have to keep off
+    /// by net, for copper and for holes: how far off others may have to keep. Of a rule's two things A alone is asked to look so far
     reach: Vec<f64>,
-    areas: RefCell<FxHashMap<(u64, String, u8), bool>>,
+    hole_reach: Vec<f64>,
+    /// what was found of things and the areas or courtyards a condition names: (thing, the name's place, how it was asked)
+    areas: RefCell<FxHashMap<(u64, usize, u16), bool>>,
+    /// the courtyards' rings by place, where a condition asks for them: (part, side, its box, the ring)
+    yards: Vec<(u32, u8, Bx, Vec<P>)>,
+    yards_at: Grid,
     pub unread: Vec<(String, String)>,
 }
 
@@ -306,20 +318,37 @@ impl Rules {
             self.pair_base.push(base);
         }
         self.class_of.resize(b.nets.len(), 0);
-        self.pairs_differ = self.classes.iter().any(|c| matches!((c.pair_gap, c.clearance), (Some(g), Some(k)) if g > 0.0 && g < k));
-        let own = b.items.iter().filter_map(|i| i.own_clr).max().unwrap_or(0) as f64;
-        let zone = b.zones.iter().map(|z| z.clr).max().unwrap_or(0) as f64;
-        let mut w = self.mins.clearance.max(own).max(zone);
-        for &k in self.by_kind.get(&K::Clearance).into_iter().flatten() {
-            for c in &self.rules[k as usize].cons {
-                if c.kind == K::Clearance {
-                    w = w.max(c.min.unwrap_or(0.0));
+        if self.rules.iter().any(|r| r.cond.as_ref().is_some_and(|c| c.asks("courtyard"))) {
+            let mut all = Bx::NONE;
+            for (k, f) in b.fps.iter().enumerate() {
+                for side in 0..2 {
+                    for r in closed(&f.yard[side]) {
+                        let mut bx = Bx::NONE;
+                        r.iter().for_each(|&q| bx.add(q));
+                        all.join(&bx);
+                        self.yards.push((k as u32, side as u8, bx, r));
+                    }
                 }
             }
+            let mut at = Grid::over(&all, self.yards.len(), 400_000);
+            at.fill(|g, put| self.yards.iter().enumerate().for_each(|(k, y)| g.cells_of_box(&y.2, |c| put(c, k as u32))));
+            self.yards_at = at;
         }
-        // (the rule files that keep high voltage far off: every thing looks so far, and the class's own distance decides the rest)
-        self.reach = self.classes.iter().map(|c| w.max(c.clearance.unwrap_or(0.0))).collect();
-        self.widest = self.classes.iter().fold(w, |m, c| m.max(c.clearance.unwrap_or(0.0)));
+        self.pairs_differ = self.classes.iter().any(|c| matches!((c.pair_gap, c.clearance), (Some(g), Some(k)) if g > 0.0 && g < k));
+        self.reach = self.far(b, K::Clearance, |r, n| r.mins.clearance.max(r.class_clr(n).0));
+        self.hole_reach = self.far(b, K::HoleClearance, |r, _| r.mins.hole_clearance);
+    }
+
+    /// By net: the most the rules of a kind may ask of a thing of it, LEAST where none fits
+    fn far(&self, b: &Board, k: K, least: impl Fn(&Rules, u32) -> f64) -> Vec<f64> {
+        let asks = |r: u16| self.rules[r as usize].cons.iter().filter(|c| c.kind == k).filter_map(|c| c.min).fold(0.0, f64::max);
+        let mut v: Vec<(f64, u16)> = self.by_kind.get(&k).into_iter().flatten().map(|&r| (asks(r), r)).collect();
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let may = |n: u32, r: u16| self.rules[r as usize].cond.as_ref().is_none_or(|c| self.holds(b, k, c, &Thing::Of(n), Some(&Thing::Any), None) != Some(false));
+        (0..b.nets.len() as u32).map(|n| {
+            let w = least(self, n);
+            v.iter().take_while(|q| q.0 > w).find(|q| may(n, q.1)).map_or(w, |q| q.0)
+        }).collect()
     }
 
     pub fn class_name(&self, net: u32) -> &str {
@@ -338,7 +367,12 @@ impl Rules {
     /// how far from a thing of NET another may have to keep, by NET's side of it
     #[inline]
     pub fn reach_of(&self, net: u32) -> f64 {
-        self.reach[self.class_of[net as usize] as usize]
+        self.reach[net as usize]
+    }
+
+    #[inline]
+    pub fn hole_reach_of(&self, net: u32) -> f64 {
+        self.hole_reach[net as usize]
     }
 
     #[inline]
@@ -347,8 +381,13 @@ impl Rules {
         (self.classes[c as usize].clearance.unwrap_or(0.0), c)
     }
 
+    /// what the project says of a kind, else what KiCad takes by itself
     pub fn severity(&self, key: &str) -> &str {
-        self.severities.get(key).map_or("error", |s| s.as_str())
+        self.severities.get(key).map_or(match key {
+            "hole_to_hole" | "holes_co_located" | "isolated_copper" | "track_dangling" | "via_dangling" => "warning",
+            "track_not_centered_on_via" => "ignore",
+            _ => "error",
+        }, |s| s.as_str())
     }
 
     /// do the rules of kind K fit, the last one's index first: (rule, its words for K)
@@ -439,9 +478,11 @@ impl Rules {
         l
     }
 
+    /// Copper X against the hole of Y. Of two pads only the one with the hole is asked for a clearance of its own (so KiCad)
     pub fn hole_clearance(&self, b: &Board, x: &Thing, y: &Thing, layer: u8) -> Limit {
-        let own = |t: &Thing| if let Thing::Item(_, i) = t { i.own_clr } else { None };
-        if let Some(v) = own(x).into_iter().chain(own(y)).max() {
+        let of = |t: &Thing| if let Thing::Item(_, i) = t { (i.kind == Kind::Pad, i.own_clr) } else { (false, None) };
+        let (x_own, y_own) = (of(x), of(y));
+        if let Some(v) = if x_own.0 && y_own.0 { y_own.1 } else { x_own.1.max(y_own.1) } {
             if (v as f64) < self.mins.hole_clearance {
                 return Limit { min: self.mins.hole_clearance, from: From::Board };
             }
@@ -572,6 +613,9 @@ impl Rules {
             if p == "netclass" && op <= expr::NE {
                 // one of the classes the net's own is made of, or its whole name
                 let Some(q) = (if *who == 0 { Some(x) } else { y }) else { return Some(false) };
+                if let Thing::Any = q {
+                    return None;
+                }
                 let c = &self.classes[self.class_of[q.net() as usize] as usize];
                 let eq = expr::same(&c.name, t, true) || c.of.iter().any(|n| expr::same(n, t, true));
                 return Some(eq == (op == expr::EQ));
@@ -613,6 +657,7 @@ impl Rules {
         let (who, what) = match t {
             Term::Text(s) => return text(s),
             Term::Number(v) => return Val::Number(*v),
+            Term::Layer if matches!(x, Thing::Of(_)) => return Val::Open,
             Term::Layer => return layer.map_or(Val::Nothing, |l| text(&b.copper[l as usize])),
             Term::Of(who, what) => (*who, what.as_str()),
             Term::Ask(who, what, with) => {
@@ -624,6 +669,9 @@ impl Rules {
             }
         };
         let Some(q) = (if who == 0 { Some(x) } else { y }) else { return Val::Nothing };
+        if matches!(q, Thing::Any) || matches!(q, Thing::Of(_)) && !what.starts_with("net") {
+            return Val::Open;
+        }
         let mm = |v: i32| Val::Number(v as f64 * 1e-6);
         let item = if let Thing::Item(_, i) = q { Some(*i) } else { None };
         let pad = item.filter(|i| i.kind == Kind::Pad).map(|i| &b.pads[i.of as usize]);
@@ -635,7 +683,7 @@ impl Rules {
             "netclass" | "net_class" => text(&self.classes[self.class_of[q.net() as usize] as usize].name),
             "type" => text(match q {
                 Thing::Zone(..) => "Zone",
-                Thing::Line(_) => "Graphic",
+                Thing::Line(_) | Thing::Of(_) | Thing::Any => "Graphic",
                 Thing::Item(_, i) => match i.kind {
                     Kind::Track | Kind::Arc => "Track",
                     Kind::Via => "Via",
@@ -706,6 +754,9 @@ impl Rules {
     fn ask(&self, b: &Board, k: K, who: u8, what: &str, with: &[String], x: &Thing, y: Option<&Thing>, layer: Option<u8>) -> Option<bool> {
         if what == "iscoupleddiffpair" {
             let p = self.partner[x.net() as usize];
+            if let (true, Some(Thing::Any)) = (p != 0, y) {
+                return None;
+            }
             return Some(x.net() != 0 && p != 0 && (matches!(k, K::PairGap | K::Length | K::Skew) || y.is_some_and(|y| y.net() == p)));
         }
         let q = match who {
@@ -716,6 +767,9 @@ impl Rules {
             },
             _ => return None,
         };
+        if matches!(q, Thing::Any) || matches!(q, Thing::Of(_)) && !matches!(what, "hasnetclass" | "hasexactnetclass" | "indiffpair") {
+            return None;
+        }
         let one = with.first().map(|s| s.as_bytes());
         let item = if let Thing::Item(_, i) = q { Some(*i) } else { None };
         let fits = |p: &[u8], t: &str| expr::fits(p, t.as_bytes());
@@ -736,6 +790,7 @@ impl Rules {
                     Thing::Item(_, i) => i.on,
                     Thing::Zone(_, z) => z.on,
                     Thing::Line(l) => l.on,
+                    _ => 0,
                 };
                 with.len() == 1 && b.layer_bit.iter().any(|(n, &k)| on >> k & 1 == 1 && one.is_some_and(|p| expr::fits(p, n)))
             }
@@ -745,6 +800,7 @@ impl Rules {
                     Thing::Item(_, i) => i.id,
                     Thing::Zone(_, z) => z.id,
                     Thing::Line(l) => l.id,
+                    _ => return None,
                 };
                 one.is_some_and(|p| self.in_group(b, id, q.fp(), p))
             }
@@ -788,7 +844,7 @@ impl Rules {
     }
 
     fn in_area(&self, b: &Board, q: &Thing, name: &str, layer: Option<u8>, whole: bool) -> Option<bool> {
-        let key = (q.key(), format!("{}{name}", whole as u8), layer.unwrap_or(255));
+        let key = (q.key(), name.as_ptr() as usize, (whole as u16) << 8 | layer.unwrap_or(255) as u16);
         if let Some(&v) = self.areas.borrow().get(&key) {
             return Some(v);
         }
@@ -804,9 +860,9 @@ impl Rules {
                 continue;
             }
             let shape = b.shape_on(i, on.trailing_zeros() as u8);
-            for r in &z.rings {
-                let met = shape.iter().any(|s| gap_ring(&b.pool, s, r, 0.0).is_some());
-                is |= met && (!whole || inside(b, shape, r));
+            if let Some((r, holes)) = z.rings.split_first() {
+                let met = shape.iter().any(|s| gap_ring(&b.pool, s, r, 0.0).is_some()) && !holes.iter().any(|h| lies_in(b, shape, h));
+                is |= met && (!whole || lies_in(b, shape, r));
             }
         }
         self.areas.borrow_mut().insert(key, is);
@@ -814,33 +870,27 @@ impl Rules {
     }
 
     fn in_yard(&self, b: &Board, q: &Thing, name: &str, sides: u8) -> Option<bool> {
-        let key = (q.key(), format!("y{sides}{name}"), 0);
+        let key = (q.key(), name.as_ptr() as usize, 2 << 8 | sides as u16);
         if let Some(&v) = self.areas.borrow().get(&key) {
             return Some(v);
         }
         let Thing::Item(_, i) = q else { return None };
+        let l = if i.cu != 0 { i.cu.trailing_zeros() as u8 } else { 0 };
+        let shape = b.shape_on(i, l);
         let mut is = false;
-        for (k, f) in b.fps.iter().enumerate() {
-            if !self.part_named(b, k as u32, name) {
-                continue;
+        self.yards_at.cells_of_box(&i.bx, |c| {
+            for &y in self.yards_at.at(c) {
+                let (part, side, bx, r) = &self.yards[y as usize];
+                is = is || sides >> side & 1 == 1 && bx.meets(&i.bx) && self.part_named(b, *part, name) && shape.iter().any(|s| gap_ring(&b.pool, s, r, 0.0).is_some());
             }
-            for s in 0..2 {
-                if sides >> s & 1 == 0 {
-                    continue;
-                }
-                let l = if i.cu != 0 { i.cu.trailing_zeros() as u8 } else { 0 };
-                for r in closed(&f.yard[s]) {
-                    is |= b.shape_on(i, l).iter().any(|s| gap_ring(&b.pool, s, &r, 0.0).is_some());
-                }
-            }
-        }
+        });
         self.areas.borrow_mut().insert(key, is);
         Some(is)
     }
 }
 
 /// every corner of the shape, its radius kept off, in the ring
-fn inside(b: &Board, shape: &[Prim], ring: &[P]) -> bool {
+pub fn lies_in(b: &Board, shape: &[Prim], ring: &[P]) -> bool {
     shape.iter().all(|s| {
         let pts: Vec<P> = match s.core {
             Core::Point => vec![s.a],
