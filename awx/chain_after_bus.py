@@ -29,9 +29,9 @@ complete. Without it the sizes are autoroute's, read off PRE_BUS (SIZES), as aut
 input: BUS's project has its minimums lowered to the smallest via the bus step drew, for its copper's grade, and stays so.
 
 --grade GRADE.json: OUT graded board-wide when the chain ends -- open nets by check_connected (zone-aware, the KiCad
-cross-check off), copper DRC by check_drc at the board's recorded floors (--clearance-margin 0.1), and KiCad's own DRC
-after refilling the zones (its unconnected items and the nets they name, its copper violations; skipped, and said,
-without kicad-cli) -- with the vias, segments and copper length. KiCad's violations PRE_BUS already carries (a pad
+cross-check off), copper DRC by check_drc at the board's recorded floors (--clearance-margin 0.1), and what KiCad's DRC
+says after refilling the zones, as our own check has it (board_check: its unconnected items and the nets they name, its
+copper violations) -- with the vias, segments and copper length. Its violations PRE_BUS already carries (a pad
 the placement put inside the board's edge rule) are counted apart, kc_preexisting / kc_copper_preexisting, and left
 out of kc_copper, as the corpus grader subtracts its input board's. The grade's files go beside GRADE.json.
 
@@ -60,7 +60,7 @@ CHAIN_ENV = awx_settings.CHAIN_ENV
 #: The chain's sizes in autoroute's analysis of a board (autoroute.analyze), each read off the board's own minimums.
 SIZES = ('clearance', 'track', 'via', 'drill', 'fine_via', 'fine_drill', 'pair_gap', 'pair_width', 'size_rungs')
 
-#: KiCad DRC types counted as copper violations in the grade.
+#: KiCad's DRC types counted as copper violations in the grade.
 COPPER = {'clearance', 'shorting_items', 'tracks_crossing', 'track_width', 'via_diameter', 'hole_clearance',
           'hole_to_hole', 'annular_width', 'drill_out_of_range', 'copper_edge_clearance', 'items_not_allowed'}
 
@@ -102,8 +102,8 @@ def grade(board, out_json, baseline=None):
     bus step was given), KiCad's violations the baseline already carries are counted apart (kc_preexisting,
     kc_copper_preexisting) and left out of kc_copper -- the corpus grader's baseline subtraction: a pad placed
     inside the board's edge rule is no routing step's"""
+    from board_check import board_check
     from check_connected import run_connectivity_check
-    from kicad_oracle import find_kicad_cli, refilled_drc
     from kicad_parser import parse_kicad_pcb
     d = os.path.dirname(os.path.abspath(out_json))
     g = {'board': board}
@@ -122,39 +122,28 @@ def grade(board, out_json, baseline=None):
         g['drc'], g['drc_types'] = dj.get('violations'), dj.get('by_type')
     except (OSError, ValueError) as e:
         g['drc'] = f'? {e}'
-    kc = find_kicad_cli(warn=False)
-    if kc:
-        kj_p = os.path.join(d, 'g_kc.json')
-        refilled_drc(kc, board, kj_p, None, severity='error')
-        try:
-            with open(kj_p) as f:
-                kj = json.load(f)
-            nets = set()
-            for u in kj.get('unconnected_items', []):
-                for it in u['items']:
-                    m = re.search(r'\[([^\]]+)\]', it['description'])
-                    if m:
-                        nets.add(m.group(1))
-                        break
-            viol = kj.get('violations', [])
-            old = []
-            if baseline and os.path.isfile(baseline):
-                kb_p = os.path.join(d, 'g_kc_input.json')
-                refilled_drc(kc, baseline, kb_p, None, severity='error')
-                with open(kb_p) as f:
-                    viol, old = split_preexisting(viol, json.load(f).get('violations', []))
-                g['kc_preexisting'] = len(old)
-                g['kc_copper_preexisting'] = dict(collections.Counter(
-                    x['type'] for x in old if x['type'] in COPPER))
-            v = collections.Counter(x['type'] for x in viol)
-            g['kc_unconnected_items'] = len(kj.get('unconnected_items', []))
-            g['kc_open_nets'] = sorted(nets)
-            g['kc_copper'] = {k: n for k, n in v.items() if k in COPPER}
-            g['kc_other'] = {k: n for k, n in v.items() if k not in COPPER}
-        except (OSError, ValueError, KeyError) as e:
-            g['kc'] = f'? {e}'
-    else:
-        g['kc'] = 'not run: no kicad-cli found'
+    def errors(path, out):
+        """KiCad's report on the board PATH, its errors alone, kept as OUT"""
+        said = board_check(path)
+        said['violations'] = [v for v in said['violations'] if v['severity'] == 'error']
+        with open(os.path.join(d, out), 'w') as f:
+            json.dump(said, f)
+        return said
+    try:
+        kj = errors(board, 'g_kc.json')
+        viol, old = kj['violations'], []
+        if baseline and os.path.isfile(baseline):
+            viol, old = split_preexisting(viol, errors(baseline, 'g_kc_input.json')['violations'])
+            g['kc_preexisting'] = len(old)
+            g['kc_copper_preexisting'] = dict(collections.Counter(x['type'] for x in old if x['type'] in COPPER))
+        v = collections.Counter(x['type'] for x in viol)
+        g['kc_unconnected_items'] = len(kj['unconnected_items'])
+        named = (re.search(r'\[([^\]]+)\]', i['description']) for u in kj['unconnected_items'] for i in u['items'][:1])
+        g['kc_open_nets'] = sorted({m.group(1) for m in named if m})
+        g['kc_copper'] = {k: n for k, n in v.items() if k in COPPER}
+        g['kc_other'] = {k: n for k, n in v.items() if k not in COPPER}
+    except Exception as e:                  # noqa: BLE001 -- a grade that one of its parts cannot give is a grade
+        g['kc'] = f'? {type(e).__name__}: {e}'
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(board)
     g['vias'], g['segments'] = len(pcb.vias), len(pcb.segments)
