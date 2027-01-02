@@ -96,19 +96,20 @@ def test_endpoints_strap_the_track_cluster():
 def _run_oracle(exact_links, cli_links=None):
     """One stubbed oracle run over net A (routers fail); returns its log."""
     import board_check
+    import env_knobs
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
     import net_rescue
     from routing_config import GridRouteConfig
     saved = (kicad_exact_fill.exact_unconnected,
-             board_check.links,
+             board_check.links, env_knobs.ORACLE_UNION,
              kicad_exact_fill.refill_islands,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld)
     kicad_exact_fill.exact_unconnected = lambda *a, **k: list(exact_links)
-    board_check.links = \
-        lambda *a, **k: None if cli_links is None else list(cli_links)
+    env_knobs.ORACLE_UNION = cli_links is not None
+    board_check.links = lambda *a, **k: list(cli_links)
     kicad_exact_fill.refill_islands = \
         lambda *a, **k: {k_: [list(p) for p in v] for k_, v in ISLANDS.items()}
     plane_region_connector.route_plane_connection_wide = \
@@ -129,7 +130,7 @@ def _run_oracle(exact_links, cli_links=None):
                     board, ['A'], cfg, track_via_clearance=0.2,
                     hole_to_hole_clearance=0.2, max_rounds=2)
     finally:
-        (kicad_exact_fill.exact_unconnected, board_check.links,
+        (kicad_exact_fill.exact_unconnected, board_check.links, env_knobs.ORACLE_UNION,
          kicad_exact_fill.refill_islands,
          plane_region_connector.route_plane_connection_wide,
          net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld) = saved

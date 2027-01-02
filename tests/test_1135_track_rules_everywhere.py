@@ -187,7 +187,7 @@ def _run_oracle(dru):
     0.6 mm same-layer gap at y=10; B's track 0.48 away (flat need 0.405,
     under the 0.5 track rule 0.705). Returns (spied configs, sliver weld
     results, parsed ids)."""
-    import board_check
+    import env_knobs
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -218,13 +218,13 @@ def _run_oracle(dru):
         return r
 
     saved = (kicad_exact_fill.exact_unconnected,
-             board_check.links,
+             env_knobs.ORACLE_UNION,
              kicad_exact_fill.refill_islands,
              plane_region_connector.build_base_obstacles,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld)
     kicad_exact_fill.exact_unconnected = fake_exact
-    board_check.links = lambda *a, **k: None
+    env_knobs.ORACLE_UNION = False
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     plane_region_connector.build_base_obstacles = spy_bbo
     plane_region_connector.route_plane_connection_wide = \
@@ -259,7 +259,7 @@ def _run_oracle(dru):
                     project_from=proj)
             assert caller.track_clearances == {}, caller.track_clearances
     finally:
-        (kicad_exact_fill.exact_unconnected, board_check.links,
+        (kicad_exact_fill.exact_unconnected, env_knobs.ORACLE_UNION,
          kicad_exact_fill.refill_islands,
          plane_region_connector.build_base_obstacles,
          plane_region_connector.route_plane_connection_wide,

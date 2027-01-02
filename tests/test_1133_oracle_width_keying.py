@@ -197,7 +197,7 @@ def _run_oracle(widths_by_name=None, ids_by_name=None, caller_widths=None):
     stubbed to fail, so it reaches the sliver weld, which lays it) and C's
     pad-to-fragment link (the fragment is pad-less, so it is deleted).
     Returns (spied configs, oracle result, parsed ids)."""
-    import board_check
+    import env_knobs
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -224,13 +224,13 @@ def _run_oracle(widths_by_name=None, ids_by_name=None, caller_widths=None):
         return real_bbo(*a, **k)
 
     saved = (kicad_exact_fill.exact_unconnected,
-             board_check.links,
+             env_knobs.ORACLE_UNION,
              kicad_exact_fill.refill_islands,
              plane_region_connector.build_base_obstacles,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge)
     kicad_exact_fill.exact_unconnected = fake_exact
-    board_check.links = lambda *a, **k: None
+    env_knobs.ORACLE_UNION = False
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     plane_region_connector.build_base_obstacles = spy_bbo
     plane_region_connector.route_plane_connection_wide = \
@@ -261,7 +261,7 @@ def _run_oracle(widths_by_name=None, ids_by_name=None, caller_widths=None):
                     net_widths_by_name=widths_by_name,
                     net_ids_by_name=ids_by_name)
     finally:
-        (kicad_exact_fill.exact_unconnected, board_check.links,
+        (kicad_exact_fill.exact_unconnected, env_knobs.ORACLE_UNION,
          kicad_exact_fill.refill_islands,
          plane_region_connector.build_base_obstacles,
          plane_region_connector.route_plane_connection_wide,

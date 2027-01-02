@@ -76,7 +76,7 @@ def board(path, by_name):
 
 
 def run(by_name):
-    import board_check
+    import env_knobs
     import kicad_oracle
     import kicad_exact_fill
     from kicad_parser import parse_kicad_pcb, board_uses_name_nets
@@ -88,9 +88,9 @@ def run(by_name):
                  (26.0, 25.0, 'F.Cu', 'track'))]
 
     saved = (kicad_exact_fill.exact_unconnected,
-             board_check.links)
+             env_knobs.ORACLE_UNION)
     kicad_exact_fill.exact_unconnected = fake_exact
-    board_check.links = lambda *a, **k: None
+    env_knobs.ORACLE_UNION = False
     try:
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, 'b.kicad_pcb')
@@ -113,7 +113,7 @@ def run(by_name):
             left = [(s.start_x, s.end_x) for s in parse_kicad_pcb(path).segments]
     finally:
         (kicad_exact_fill.exact_unconnected,
-         board_check.links) = saved
+         env_knobs.ORACLE_UNION) = saved
     return dialect, out.getvalue(), err, res, left
 
 

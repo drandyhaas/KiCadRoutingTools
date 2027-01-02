@@ -198,7 +198,7 @@ def _v10_board(path, segments=(), pads=()):
 def test_a_path_that_lays_no_copper_is_not_a_weld():
     """The link routes, but its path only changes layer at one point: no
     leg, no via. That used to print OK 0 seg(s), 0 via(s) and count."""
-    import board_check
+    import env_knobs
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -210,11 +210,11 @@ def test_a_path_that_lays_no_copper_is_not_a_weld():
         return [('A', (10.0, 10.0, 'F.Cu', 'track'),
                  (10.6, 10.0, 'B.Cu', 'track'))]
     saved = (kicad_exact_fill.exact_unconnected,
-             board_check.links, kicad_exact_fill.refill_islands,
+             env_knobs.ORACLE_UNION, kicad_exact_fill.refill_islands,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge)
     kicad_exact_fill.exact_unconnected = fake_exact
-    board_check.links = lambda *a, **k: None
+    env_knobs.ORACLE_UNION = False
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     plane_region_connector.route_plane_connection_wide = \
         lambda *a, **k: (([(10.3, 10.0, 'F.Cu'), (10.3, 10.0, 'B.Cu')], []), 1)
@@ -235,7 +235,7 @@ def test_a_path_that_lays_no_copper_is_not_a_weld():
                     board, ['A'], cfg, track_via_clearance=0.2,
                     hole_to_hole_clearance=0.2, max_rounds=1)
     finally:
-        (kicad_exact_fill.exact_unconnected, board_check.links,
+        (kicad_exact_fill.exact_unconnected, env_knobs.ORACLE_UNION,
          kicad_exact_fill.refill_islands,
          plane_region_connector.route_plane_connection_wide,
          net_rescue._attempt_edge) = saved

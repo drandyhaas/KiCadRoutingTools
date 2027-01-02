@@ -2591,28 +2591,10 @@ def oracle_reconnect(board_file: str, net_names, config,
             progress_callback(0, 0,
                               f"KiCad-oracle: finding missing links via "
                               f"KiCad zone refill (round {rnd + 1})...")
-        links = None
-        # Where the gaps are (#490): exact_unconnected clusters the nets on
-        # KiCad's fill of the board and anchors each link at the true nearest
-        # approach.
-        _links_from_exact = False
-        _clusters, _islands = {}, {}
-        try:
-            from kicad_exact_fill import exact_unconnected
-            links = exact_unconnected(board_file, names,
-                                      project_from=project_from,
-                                      clusters_out=_clusters,
-                                      islands_out=_islands)
-            _links_from_exact = links is not None
-            if links is not None and rnd == 0:
-                print("  KiCad-oracle recheck: deterministic exact-fill "
-                      "link source (pcbnew refill)")
-        except Exception as _xe:
-            print(f"  (exact link source failed: {_xe}; the links of the "
-                  f"check alone)")
-            links = links_of(board_file, project_from)
         # SOURCE UNION (#648): our check, which has KiCad's links, is the
-        # DEMAND gate, the exact source the GEOMETRY (union_links). Measured
+        # DEMAND gate, the exact source the GEOMETRY (union_links): it
+        # clusters the nets on KiCad's fill of the board and anchors each link
+        # at the true nearest approach (#490). Measured
         # divergences, one in each direction: (a) blindness -- the
         # island-derived source saw 6 links where the check saw 66 (7 on GND
         # alone, sub-mm surface gaps), and every unseen link survived a whole
@@ -2620,23 +2602,43 @@ def oracle_reconnect(board_file: str, net_names, config,
         # thermal-spoke-bonded pads that are joined (champ: 4 links on
         # P1.1V/RAM_VDD that nobody demanded -> junk welds).
         # KICAD_ORACLE_UNION=0 restores the pure exact source for A/B.
-        _second = {}
-        if links is not None and _links_from_exact \
-                and env_knobs.ORACLE_UNION:
-            _checked = links_of(board_file, project_from)
-            if _checked is not None:
-                links, _dropped648, _unseen648, _left648 = union_links(
-                    links, _checked, names, _clusters)
-                if _left648:
-                    print(f"  KiCad-oracle recheck: {_left648} more link(s) "
-                          f"missing on these nets than are worked this round")
-                _second = second_ways([l for l in links if l[0] in names],
-                                      _clusters)
-                if _dropped648 or _unseen648:
-                    print(f"  KiCad-oracle recheck: source union -- "
-                          f"{_dropped648} exact link(s) dropped (the check "
-                          f"has the net whole), {_unseen648} link(s) of the "
-                          f"check added (unseen by the exact source)")
+        links = _checked = None
+        _clusters, _islands, _second = {}, {}, {}
+        try:
+            from kicad_exact_fill import exact_unconnected
+            if env_knobs.ORACLE_UNION:
+                _checked = links_of(board_file, project_from)
+            # (without a fill there is nothing to cluster either; and the
+            # exact links of a net the check has whole would go, while its
+            # clusters take seconds on a large board)
+            if _checked is not None or not env_knobs.ORACLE_UNION:
+                links = exact_unconnected(
+                    board_file, names if _checked is None
+                    else names & {l[0] for l in _checked},
+                    project_from=project_from, clusters_out=_clusters,
+                    islands_out=_islands)
+            if links is not None and rnd == 0:
+                print("  KiCad-oracle recheck: deterministic exact-fill "
+                      "link source (pcbnew refill)")
+        except Exception as _xe:
+            print(f"  (exact link source failed: {_xe}; the links of the "
+                  f"check alone)")
+            links = _checked = (_checked if _checked is not None
+                                else links_of(board_file, project_from))
+        _links_from_exact = links is not None and links is not _checked
+        if _links_from_exact and _checked is not None:
+            links, _dropped648, _unseen648, _left648 = union_links(
+                links, _checked, names, _clusters)
+            if _left648:
+                print(f"  KiCad-oracle recheck: {_left648} more link(s) "
+                      f"missing on these nets than are worked this round")
+            _second = second_ways([l for l in links if l[0] in names],
+                                  _clusters)
+            if _dropped648 or _unseen648:
+                print(f"  KiCad-oracle recheck: source union -- "
+                      f"{_dropped648} exact link(s) dropped (the check "
+                      f"has the net whole), {_unseen648} link(s) of the "
+                      f"check added (unseen by the exact source)")
         if links is None and env_knobs.RASTER_ORACLE:
             # THIRD BRANCH (#648): our own fill-aware model, no KiCad at all.
             # OPT-IN, and deliberately not a silent fallback: making the leg

@@ -411,7 +411,7 @@ def _run_oracle(by_name, caller_ids_map=None):
     A=1, B=2, C=3. Link: A's 0.6 mm same-layer gap at y=10, B's track 0.48
     away. The routers are stubbed to fail, so the link reaches the sliver
     weld. Returns (spy records, weld results, caller config, parsed ids)."""
-    import board_check
+    import env_knobs
     import kicad_oracle
     import kicad_exact_fill
     import plane_region_connector
@@ -443,13 +443,13 @@ def _run_oracle(by_name, caller_ids_map=None):
         return r
 
     saved = (kicad_exact_fill.exact_unconnected,
-             board_check.links,
+             env_knobs.ORACLE_UNION,
              kicad_exact_fill.refill_islands,
              plane_region_connector.build_base_obstacles,
              plane_region_connector.route_plane_connection_wide,
              net_rescue._attempt_edge, kicad_oracle._direct_sliver_weld)
     kicad_exact_fill.exact_unconnected = fake_exact
-    board_check.links = lambda *a, **k: None
+    env_knobs.ORACLE_UNION = False
     kicad_exact_fill.refill_islands = lambda *a, **k: None
     plane_region_connector.build_base_obstacles = spy_bbo
     plane_region_connector.route_plane_connection_wide = \
@@ -480,7 +480,7 @@ def _run_oracle(by_name, caller_ids_map=None):
                     hole_to_hole_clearance=0.2, max_rounds=1,
                     net_clearances_by_name=by_name)
     finally:
-        (kicad_exact_fill.exact_unconnected, board_check.links,
+        (kicad_exact_fill.exact_unconnected, env_knobs.ORACLE_UNION,
          kicad_exact_fill.refill_islands,
          plane_region_connector.build_base_obstacles,
          plane_region_connector.route_plane_connection_wide,
