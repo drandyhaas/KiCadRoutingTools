@@ -32,6 +32,7 @@ import net_rescue as R  # noqa: E402
 from kicad_parser import BoardInfo  # noqa: E402
 from plane_pad_tap import make_local_window  # noqa: E402
 from routing_config import GridCoord, GridRouteConfig  # noqa: E402
+from routing_utils import cells_of  # noqa: E402
 from synth import make_net, make_pcb, make_seg, make_via  # noqa: E402
 
 BAD, N = [], [0]
@@ -142,8 +143,11 @@ def main():
         for x, a, b in rows:
             cells[x, a:b + 1] = True
         near = ndimage.distance_transform_edt(~cells) <= m
-        got = R._columns_mask(*np.array(rows).T, shape, m)
-        if not np.array_equal(got, near) or not np.array_equal(R._rim(got), near & ~ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1)):
+        x0, y0 = rnd.randint(-50, 3000), rnd.randint(-50, 3000)
+        box = x0, y0, x0 + shape[0] - 1, y0 + shape[1] - 1
+        got = R._near(np.array(rows) + (x0, y0, y0), m, box)
+        rim = near & ~ndimage.binary_erosion(near, np.ones((3, 3), dtype=bool), border_value=1)
+        if not np.array_equal(cells_of(got) - (x0, y0), np.argwhere(near)) or not np.array_equal(R._rim(got, box) - (x0, y0), np.argwhere(rim)):
             wrong.append((shape, m, rows))
     check('5. the cells near columns of cells, and their rim, are those of the measured distance, 300 times', not wrong, wrong[:1])
     small = R._Kept()

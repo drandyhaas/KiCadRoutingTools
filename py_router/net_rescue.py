@@ -1634,31 +1634,47 @@ class _Kept(OrderedDict):
         return ground
 
 
-def _columns_mask(xs, lo, hi, shape, m=0.0):
-    """the cells of the columns (x, lo..hi) as a mask of `shape`, and those within `m` cells of one: each column once more at every
-    column of a disc of that radius, so much longer as the disc is high there"""
+def _near(columns, m, box):
+    """the cells of the COLUMNS (x, y from, y to) and those within M cells of one, as far as the BOX (x from, y from, x to, y to) goes, in as few columns as there
+    are, by x and y: each once more at every column of a disc of that radius, so much longer as the disc is high there"""
     import numpy as np
+    from routing_utils import joined_columns
+    x0, y0, x1, y1 = box
     if m > 0:
         off = np.arange(-int(m), int(m) + 1)
         high = np.count_nonzero(np.sqrt(off[:, None] ** 2 + off[off >= 0] ** 2) <= m, axis=1) - 1
-        xs, lo, hi = ((a[:, None] + b).ravel() for a, b in ((xs, off), (lo, -high), (hi, high)))
-        on = (xs >= 0) & (xs < shape[0])
-        xs, lo, hi = xs[on], np.maximum(lo[on], 0), np.minimum(hi[on], shape[1] - 1)
-    ends = np.zeros((shape[0], shape[1] + 1), dtype=np.int32)
-    np.add.at(ends, (xs, lo), 1)
-    np.subtract.at(ends, (xs, hi + 1), 1)
-    return np.cumsum(ends, axis=1, dtype=np.int32, out=ends)[:, :-1] > 0
+        xs, lo, hi = ((a[:, None] + b).ravel() for a, b in zip(columns.T, (off, -high, high)))
+        on = (xs >= x0) & (xs <= x1)
+        columns = np.column_stack([xs[on], np.maximum(lo[on], y0), np.minimum(hi[on], y1)])
+    return joined_columns([columns.astype(np.int32)], 3)
 
 
-def _rim(mask):
-    """the cells of a mask with a cell beside them, over a corner too, that is none of it; past its edge all are"""
-    inner = mask.copy()
-    inner[1:] &= mask[:-1]
-    inner[:-1] &= mask[1:]
-    three = inner.copy()
-    inner[:, 1:] &= three[:, :-1]
-    inner[:, :-1] &= three[:, 1:]
-    return mask & ~inner
+def _each_of(first, n):
+    """the numbers of runs of N from FIRST on, run after run"""
+    import numpy as np
+    return np.repeat(first - (np.cumsum(n) - n), n) + np.arange(int(n.sum()))
+
+
+def _rim(columns, box):
+    """the cells of the COLUMNS (as `_near` gives them, one at least) with a cell beside them, over a corner too, that is in none; past the BOX all are. (N, 2), by
+    x and y"""
+    import numpy as np
+    x0, y0, x1, y1 = box
+    x0, x1, high = max(x0, int(columns[0, 0]) - 1), min(x1, int(columns[-1, 0]) + 1), y1 - y0 + 3
+    # (all cells in one row, column after column, with one more at either end of each, past the box)
+    at = (columns[:, 0].astype(np.int64) - x0) * high - y0 + 1
+    ends = np.arange(x1 - x0 + 2) * high
+    first, past = at + columns[:, 1], at + columns[:, 2] + 1
+    # what lies between two of them is in none: those cells and the ones beside them, here and in the columns beside ..
+    f, p = np.sort(np.concatenate((first, ends[:-1], ends[1:] - 1))), np.sort(np.concatenate((past, ends[:-1] + 1, ends[1:])))
+    free = f[1:] > p[:-1]
+    f, p = ((a[free] + np.array([[-high], [0], [high]])).ravel() for a in (p[:-1] - 1, f[1:] + 1))
+    # .. and where one of the columns (8) and one of these (1, up to three at once) both last
+    at = np.concatenate((first, past, f, p))
+    order = np.argsort(at, kind='stable')
+    at, both = at[order], np.cumsum(np.repeat([8, -8, 1, -1], [len(first), len(past), len(f), len(p)])[order]) > 8
+    x, y = np.divmod(_each_of(at[:-1][both[:-1]], np.diff(at)[both[:-1]]), high)
+    return np.column_stack([x + x0, y + y0 - 1]).astype(np.int32)
 
 
 def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
@@ -1682,44 +1698,37 @@ def _lifted_ground(nid, copper, bare, cfg, margins, box, kept, asked):
             kept.move_to_end(k)
             return got
     data = precompute_net_obstacles(bare, nid, cfg, _items=items)
-    shape, inner, boxes = (gx1 - gx0 + 1, gy1 - gy0 + 1), True, []
+    inner, boxes, nothing = True, [], np.zeros((0, 3), dtype=np.int32)
 
     def patch(columns, m=0.0):
-        """the cells of the `columns` the window holds and what lies within `m` cells of one -> (x, y of the box they lie in, a cell more
-        round them where the window has it; their mask there); None where there are none"""
+        """the cells of the COLUMNS that the window holds and what lies within M cells of one, as `_near` has them; the box they lie in, a cell more round them where
+        the window has it, goes to `boxes`"""
         nonlocal inner
         xs, lo, hi = columns[:, :3].T.astype(np.int64)
         if not len(xs):
-            return None
+            return nothing
         r = int(math.ceil(m)) + 1
         inner = inner and gx0 + r <= xs.min() and xs.max() + r <= gx1 and gy0 + r <= lo.min() and hi.max() + r <= gy1
-        xs, lo, hi = xs - gx0, np.maximum(lo - gy0, 0), np.minimum(hi - gy0, shape[1] - 1)
-        held = (xs >= 0) & (xs < shape[0]) & (lo <= hi)
+        lo, hi = np.maximum(lo, gy0), np.minimum(hi, gy1)
+        held = (xs >= gx0) & (xs <= gx1) & (lo <= hi)
         if not held.any():
-            return None
-        xs, lo, hi = xs[held], lo[held], hi[held]
-        i0, i1 = max(int(xs.min()) - r, 0), min(int(xs.max()) + r + 1, shape[0])
-        j0, j1 = max(int(lo.min()) - r, 0), min(int(hi.max()) + r + 1, shape[1])
-        boxes.append((i0 + gx0, i1 - 1 + gx0, j0 + gy0, j1 - 1 + gy0))
-        return i0 + gx0, j0 + gy0, _columns_mask(xs - i0, lo - j0, hi - j0, (i1 - i0, j1 - j0), m)
+            return nothing
+        its = np.column_stack([xs[held], lo[held], hi[held]])
+        (i0, j0, _j), (i1, _j, j1) = its.min(axis=0).tolist(), its.max(axis=0).tolist()
+        boxes.append((max(i0 - r, gx0), min(i1 + r, gx1), max(j0 - r, gy0), min(j1 + r, gy1)))
+        return _near(its, m, box)
 
-    rims, columns = [], np.zeros((0, 3), dtype=np.int32)
+    rims = [nothing]
     closed = np.concatenate((data.cell_columns, data.blocked_cell_spans))
     for li in range(len(cfg.layers)):
         # (a net wider than the stamps reserve: its search's own margin)
-        got = patch(closed[closed[:, 3] == li], margins[li] if hasattr(margins, '__len__') else margins)
-        if got is not None:
-            x, y, near = got
-            at = np.argwhere(_rim(near))
-            rims.append(np.column_stack([np.full(len(at), li), at[:, 0] + x, at[:, 1] + y]).astype(np.int32))
-    got = patch(np.concatenate((data.via_columns, data.blocked_via_spans)))
-    if got is not None:
-        x, y, mask = got
-        ends = np.diff(np.pad(mask, ((0, 0), (1, 1))).astype(np.int8), axis=1)
-        a, b = np.argwhere(ends > 0), np.argwhere(ends < 0)
-        columns = np.column_stack([a[:, 0] + x, a[:, 1] + y, b[:, 1] - 1 + y]).astype(np.int32)
+        near = patch(closed[closed[:, 3] == li], margins[li] if hasattr(margins, '__len__') else margins)
+        if len(near):
+            at = _rim(near, box)
+            rims.append(np.column_stack([np.full(len(at), li, dtype=np.int32), at]))
+    columns = patch(np.concatenate((data.via_columns, data.blocked_via_spans)))
     lies = tuple(f(b[k] for b in boxes) for k, f in enumerate((min, max, min, max))) if boxes else (gx0, gx0, gy0, gy0)
-    return kept.keep(key if inner else (key, box), (lies, np.concatenate(rims) if rims else np.zeros((0, 3), dtype=np.int32), columns))
+    return kept.keep(key if inner else (key, box), (lies, np.concatenate(rims), columns))
 
 
 def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
@@ -1763,15 +1772,15 @@ def _price_lifted(obstacles, cfg, net_id, lifted, window, kept=None):
             cells, pay = cells[pay > 0], pay[pay > 0]
             obstacles.set_layer_region_cost_batch(np.column_stack(
                 [cells // high // wide, cells // high % wide + i0, cells % high + j0, pay]).astype(np.int32))
-        ends = np.zeros((wide, high + 1), dtype=np.int32)
-        for (_lies, _rim, columns), times in grounds:
-            price = int(round(unit * times / _VIA_TIMES))
-            ends[columns[:, 0] - i0, columns[:, 1] - j0] += price
-            ends[columns[:, 0] - i0, columns[:, 2] + 1 - j0] -= price
-        via = np.cumsum(ends, axis=1, dtype=np.int32, out=ends).reshape(-1)
-        rows = np.flatnonzero(via > 0)
-        prices = np.empty((len(rows), 3), dtype=np.int32)
-        prices[:, 0], prices[:, 1], prices[:, 2] = rows // (high + 1) + i0, rows % (high + 1) + j0, via[rows]
+        # (the vias' places, all in one row, a cell more at the end of each column: what each place costs changes where one of the nets' columns begins or ends)
+        its, price = np.concatenate([g[2] for g, _times in grounds]).astype(np.int64), np.repeat([int(round(unit * times / _VIA_TIMES)) for _g, times in grounds], [len(g[2]) for g, _times in grounds])
+        at = (its[:, 0] - i0) * (high + 1) - j0
+        at = np.concatenate((at + its[:, 1], at + its[:, 2] + 1))
+        order = np.argsort(at, kind='stable')
+        at, via = at[order], np.cumsum(np.concatenate((price, -price))[order])
+        n = np.diff(at, append=at[-1:]) * (via > 0)
+        rows = _each_of(at, n)
+        prices = np.column_stack([rows // (high + 1) + i0, rows % (high + 1) + j0, np.repeat(via, n)]).astype(np.int32)
         obstacles.set_stub_proximity_batch(prices)
     return replace(cfg, heuristic_weight=1.0, direction_preference_cost=0, via_proximity_cost=float(_VIA_TIMES),
                    stub_proximity_cost=0), prices
