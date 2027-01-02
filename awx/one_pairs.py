@@ -10,6 +10,7 @@ at a dive and nowhere else: it owes one.
 Its copper is one piece of two nets: whoever stands in one leg's way puts the pair off, once, and a lane that crosses both owes that
 once. Its own two legs are found each by itself; where they meet in the array, one of them is asked again with the other's copper there,
 the cheaper way about."""
+import collections
 import math
 
 import numpy as np
@@ -41,7 +42,7 @@ class Pair(Leg):
 WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))           # (one_search's)
 LATER = 1e-4            # (so much cheaper a point of its way a leg that stands goes on from there than from the one before)
 TOLD = 1 << 26          # (bytes: Told)
-ENOUGH = 2              # (one in so many places of a lattice looked at for one place to come out, and the question is settled for all: as long as that takes)
+ENOUGH = 1              # (so many places looked at for each point of the lattice, and a question is settled for every place to come out at once: that takes no more than three times as long)
 
 
 def before(x, a, b):
@@ -53,11 +54,11 @@ def before(x, a, b):
 
 class Told:
     """WHAT EVERY PLACE OF A ROW COSTS TWO LEGS at one end, as long as a pair is asked (Walk.settle), `its` {question: tables} as far as TOLD bytes go, one that has gone settled again: as they were found
-    ((row, hand): that), and round one that is held to its way, where that is too far to look for (Pairs.both: each leg's by itself too). `rim`: what those say of the rim alone, small, for good -- by
-    that the most are ruled out"""
+    ((row, hand): that), and with one of them kept off a stretch of the other's way (Pairs.round_it: with that one's own ways). `rim`: what those say of the rim alone, small, for good: by that the most
+    are ruled out; `off` {(leg, row, hand, via): the stretches for which that is known}"""
 
     def __init__(self):
-        self.its, self.rim = Held(TOLD), {}
+        self.its, self.rim, self.off = Held(TOLD), {}, collections.defaultdict(list)
 
 
 class Asked:
@@ -308,55 +309,70 @@ class Pairs:
     def both(self, W, legs, told, r, i, h, most, key=None):
         """(P's end, N's end, how many of their points each runs alone, what they pay for walking together too far apart, what it all costs) of their cheapest way, P out at edge point i of row r by
         hand h; None: `most` or more. `legs`: [(leg (Asked), where it begins (begins), None, the points shut to it or None) or, of one that stands (held_to), (leg, the prices {c: ..} of the points on row r
-        it may go on from, its way to there (points, via), None)]; `told` (Told); `key`: what one leg stands by, where one does.
-        LOOKED FOR BACK FROM THAT PLACE by what the two were found to cost, which is next to nothing where little is in the way. Where there is much -- somebody to put off, another way out for the ball --
-        that looks at half the lattice, and again for the next place: then the question is settled for every place of the row (anew), and they are read from that"""
+        it may go on from, its way to there (points, via), None)]; `told` (Told); `key` (which leg stands, row, hand, its via, its way), where one does"""
+        q = W.rim[h][0][i]
         its = [(L, [(c, x[0] if way is None else x) for c, x in on.items()], way is not None, shut) for L, on, way, shut in legs]
-        sure, got = False, None
-        if key is None or key not in told.rim:
-            found = told.its((r, h), lambda: W.settle(legs[0][0], legs[1][0], r, (h,))[h][1])
-            less = [0.0 if way is None else LATER * len(way[0]) for _L, _on, way, _shut in legs]
-            sure, got = W.place([(*t, (t[0].D[0], t[0].D[r]), x) for t, x in zip(its, less)], found, r, h, i, most, 1 << 60 if key is None else W.s.n // ENOUGH)
-        if not sure:
-            if key in told.rim and told.rim[key][W.rim[h][0][i], i] >= most + 1e-6:
-                return None
-            D, found = told.its(key, lambda: self.anew(W, legs, told, r, h, key))
-            got = W.place([(*t, d, 0.0) for t, d in zip(its, D)], found, r, h, i, most)[1]
+
+        def look(D, found, less, enough=1 << 60):
+            return W.place([(*t, d, x) for t, d, x in zip(its, D, less)], found, r, h, i, most, enough)
+
+        def as_found():
+            return [(L.D[0], L.D[r]) for L, *_ in legs], told.its((r, h), lambda: W.settle(legs[0][0], legs[1][0], r, (h,))[h][1])
+        got = look(*as_found(), (0.0, 0.0))[1] if key is None else self.round_it(W, legs, told, r, h, q, i, most, key, look, as_found)
         if got is None:
             return None
         x, alone, beside, far = got
         ends, n = [], []
         for (_L, on, way, _shut), (pts, v), p in zip(legs, alone, beside):
             if way is None:
-                pts = [(0, q) for q in on[pts[0][1]][1]] + pts
+                pts = [(0, c) for c in on[pts[0][1]][1]] + pts
             else:
                 # (on from a point of the way it was found on, and that way to there: another as cheap to it would take another via)
                 stood, v = way
-                pts = stood[:max(k for k, q in enumerate(stood) if q == pts[0]) + 1] + pts[1:]
+                pts = stood[:max(k for k, t in enumerate(stood) if t == pts[0]) + 1] + pts[1:]
             ends.append((pts + [(r, c) for c in p[1:]], v))
             n.append(len(pts))
         return *ends, n, far, x
 
-    def anew(self, W, legs, told, r, h, key):
-        """([leg] what its way to each point of the pads' row and of r costs by itself, what each place of r costs the two) as `both` asks it, settled over all of the two rows; told.rim's `key` with it"""
-        s, its = W.s, []
-        for L, on, way, shut in legs:
-            q = Asked(L.start, SomeRows((x, L.T[x]) for x in (0, r)), L.V, L.E, SomeRows((x, L.alone[x]) for x in (0, r)))
-            if way is not None:
-                q.D = SomeRows({r: s.through(on, r, q.alone, L.E, W.leg_go)})
-            else:
-                st, sv = shut
-                for x in {0, r}:
-                    a, b = np.searchsorted(st, (x * s.n, (x + 1) * s.n))
-                    for T in (q.T, q.alone):
-                        T[x] = T[x].copy()
-                        T[x][st[a:b] - x * s.n] += SHUT
-                q.V = L.V.copy()
-                q.V[sv] += SHUT
-                q.D = s.reach(L.start, q.alone, q.V, E=L.E, rows=[r], go=W.leg_go)
-            its.append(q)
-        told.rim[key], found = W.settle(*its, r, (h,))[h]
-        return [(q.D.get(0, q.D[r]), q.D[r]) for q in its], found
+    def round_it(self, W, legs, told, r, h, q, i, most, key, look, as_found):
+        """`both` of a leg that is held to its way and one that goes round it. LOOKED FOR BACK FROM THE ONE PLACE by what the two were found to cost (Walk.place), which is next to nothing where little is in
+        the way. Where much is -- both had one via, somebody else has to be put off -- that looks at half the lattice, and so again for the next place. Then what the other leg and the two cost with that
+        one kept off A STRETCH of the first's way is settled for every place of the row: its way to its via, or all of it where it has none. No way that goes on from there leaves more room, so
+        each such is looked for by that; where one is too far off again, by what it costs off all of its own"""
+        k, _r, _h, v, pts = key
+        s, (L, o), known = W.s, (legs[k][0], legs[1 - k][0]), told.off[key[:4]]
+        less = [LATER * len(pts) if n == k else 0.0 for n in (0, 1)]
+        off = max((f for f in known if pts[:len(f)] == f), key=len, default=None)
+        if off is None:
+            sure, got = look(*as_found(), less, ENOUGH * s.n)
+            if sure:
+                return got
+            off = pts[:pts.index((0, v)) + 1] if r else pts
+            known.append(off)
+        while True:
+            name = *key[:4], off
+            if name in told.rim and told.rim[name][q, i] - less[k] >= most + 1e-6:
+                return None
+            D, found = told.its(name, lambda off=off, name=name: self.settled_off(W, L, o, s.shadow(self.bare(s, list(off), L.start), v), told, name))
+            sure, got = look([(L.D[0], L.D[r]), D][::-1 if k else 1], found, less, ENOUGH * s.n if len(off) < len(pts) else 1 << 60)
+            if sure:
+                return got
+            off = pts
+            known.append(off)
+
+    def settled_off(self, W, L, o, shut, told, name):
+        """(what leg o's way to each point of the pads' row and of row r costs by itself with the points `shut` shut to it, what each place of r costs the two then, leg L as it was found), settled over all of
+        the two rows; what that says of the rim: told.rim's `name`"""
+        s, (k, r, h, *_off), (st, sv) = W.s, name, shut
+        q = Asked(o.start, SomeRows((x, o.T[x].copy()) for x in (0, r)), o.V.copy(), o.E, SomeRows((x, o.alone[x].copy()) for x in (0, r)))
+        for x in {0, r}:
+            a, b = np.searchsorted(st, (x * s.n, (x + 1) * s.n))
+            q.T[x][st[a:b] - x * s.n] += SHUT
+            q.alone[x][st[a:b] - x * s.n] += SHUT
+        q.V[sv] += SHUT
+        q.D = s.reach(o.start, q.alone, q.V, E=o.E, rows=[r], go=W.leg_go)
+        told.rim[name], found = W.settle(*(L, q)[::-1 if k else 1], r, (h,))[h]
+        return (q.D[0], q.D[r]), found
 
     def held_to(self, L, pts, v, r):
         """leg L (Asked) held to the way `pts` it was found on, from any point of which on row r it may go on by itself -- but from none in the middle of a long

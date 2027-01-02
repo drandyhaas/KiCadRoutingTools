@@ -326,12 +326,18 @@ check(f'11. of {n} ways out, by either hand, none that comes nearer itself than 
 check('11. ...both hands among them, to the same places', len({h for _d, h, _c in near}) == 2 and len({c for _d, h, c in near if h > 0} & {c for _d, h, c in near if h < 0}) > 20, len(near))
 
 # ---- 12: P by a via one, two or three steps from its ball, as cheap each
+def round_(one, pts, v, r, i, h, told):
+    """the way of the two with P held to its way `pts`, by a via at v, and N kept off it"""
+    shut = A.shadow(Q.bare(A, pts, one.start), v)
+    return Q.both(W, [Q.held_to(one, pts, v, r), (two, Q.begins(A, two, shut), None, shut)], told, r, i, h, OS.NONE, (0, r, h, v, tuple(pts)))
+
+
 got = []
 for k in range(4):
     pts = [(0, (7 + t) * 15 + 7) for t in range(k + 1)] + [(1, (7 + t) * 15 + 7) for t in range(k, 5)]
     told = W.settle(one, two, 1)
     e = min((float(told[1][0][q, i]), i) for i, q in enumerate(W.rim[1][0]) if q >= 0)[1]
-    way, via = Q.both(W, [Q.held_to(one, pts, pts[k][1], 1), (two, Q.begins(A, two), None, None)], OP.Told(), 1, e, 1, OS.NONE)[0]
+    way, via = round_(one, pts, pts[k][1], 1, e, 1, OP.Told())[0]
     got.append((via, way[:k + 2] == pts[:k + 2]))
 check('12. the leg that stands goes on from its own via', got == [((7 + k) * 15 + 7, True) for k in range(4)], got)
 
@@ -349,7 +355,7 @@ for h, (q, _js) in W.rim.items():
     for i, c in enumerate(W.edge):
         if q[i] < 0 or told[h][0][q[i], i] >= OS.NONE:
             continue
-        got_ = Q.both(W, [Q.held_to(long_, pts, None, 0), (two, Q.begins(A, two), None, None)], kept_, 0, i, h, OS.NONE)
+        got_ = round_(long_, pts, None, 0, i, h, kept_)
         if got_ is None:
             continue
         way = got_[0][0]
@@ -429,11 +435,11 @@ OP.Walk.settle, OP.Walk.place, found = settle_, place_, 0
 rng = np.random.default_rng(5)
 for t in range(60):
     shut = [{(int(L), int(c)) for L, c in zip(rng.integers(0, 3, 190), rng.integers(0, 192, 190))} - {(L, q) for L in range(3) for q in (5 * 16 + 8, 5 * 16 + 6, 6 * 16 + 8, 6 * 16 + 6)} for _ in 'AB']
-    flip, OP.ENOUGH = t % 2, (2, 1 << 60, 8)[t % 3]           # (one in three settled for every place at once, whatever there is to go round)
+    flip, OP.ENOUGH = t % 2, t % 3 > 0           # (one in three settled for every place at once, whatever there is to go round)
     # (one in three where the lattice's steps are longer than its legs may stand apart; every other two where no two steps cost the same)
     Q, A, B = bus((((5, 8), (5, 6)), ((6, 6), (6, 8)) if flip else ((6, 8), (6, 6))), shutA=shut[0], shutB=shut[1], most=0.35 if t % 3 == 0 else 0.59, rng=rng if t % 4 > 1 else None)
     found += Q.ask('D_N') is not None
-OP.Walk.settle, OP.Walk.place, OP.ENOUGH = settle, place, 2
+OP.Walk.settle, OP.Walk.place, OP.ENOUGH = settle, place, 1
 kinds = {k: (sum(k_ == k for k_, _ok in ways), [n for n, (k_, ok) in enumerate(ways) if k_ == k and not ok][:3]) for k in ('as found', 'round the other', 'settled for all', 'too dear', 'too far', 'none')}
 check('15. what two legs cost side by side is the plain walk\'s to the last digit, by both hands and by one', len(alike) > 300 and all(alike) and found > 30, (len(alike), alike.count(False), found))
 check('15. ...and the way to one place the one that tables settled for it say', all(ok for _k, ok in ways) and min(kinds[k][0] for k in ('as found', 'round the other', 'settled for all', 'too dear', 'too far')) > 15, (kinds, max(apart)))
