@@ -136,8 +136,23 @@ def setup_bga_exclusion_zones(
                         if abs(_x - _p.global_x) < 0.05 and abs(_y - _p.global_y) < 0.05:
                             return False
                     return True
+                # ...and that of a part without any fan-out where a selected net ends
+                # in it: no stub leads out of it, so the zone shuts its pads in (a
+                # connector of four rows, none of them as deep inside as that)
+                _spot = lambda x, y: (round(x, 1), round(y, 1))                                                 # noqa: E731
+                _ends = {_spot(x, y) for q in pcb_data.segments for x, y in ((q.start_x, q.start_y), (q.end_x, q.end_y))}
+                _ends |= {_spot(v.x, v.y) for v in pcb_data.vias}
+                _poured = {z.net_id for z in getattr(pcb_data, 'zones', None) or ()}
+
+                def _without_fanout(fp):
+                    own = [_p for _p in fp.pads if not _p.drill and _p.net_id not in _poured
+                           and len(pcb_data.pads_by_net.get(_p.net_id, ())) >= 2]
+                    return any(_p.net_id in _sel for _p in own) and not any(_spot(_p.global_x, _p.global_y) in _ends for _p in own)
                 _keep, _keep_fps = [], []
                 for fp, zone in zip(bga_components, bga_exclusion_zones):
+                    if _without_fanout(fp):
+                        print(f"  {fp.reference}: zone DISABLED -- it has no fan-out, and nets of this run end in it")
+                        continue
                     # Only balls ENTOMBED beyond the zone's edge-tolerance
                     # band trigger: outer-ring bare balls (the #472 deferral
                     # targets) are reachable through the band + the endpoint
