@@ -4,7 +4,7 @@
 A fan-out led a crystal's two pins past the crystal with all others, crossed, and the router brought them back over one another with vias.
 
 1. whole, on the chip's side, with no via, and clear of the ground straight ahead of every other pin; CONTROL: without that ground shut the same line runs across it; and as far off the
-   board's edge as its project asks;
+   board's edge as its project asks; no narrower than a rule of the board lets a track be in the chip's courtyard;
 2. what is not laid here: a net the step was not asked for, one that has copper, an oscillator's, and a line with no way on its side; the board that was given stays as it is;
 3. a radio line through its matching parts, as wide as its ohms ask, narrower only beside the pins of the chip and the ground kept ahead of them; one from chip to chip clear of that
    ground at its other end too;
@@ -83,6 +83,14 @@ def the_lines(td):
     ok('at 0, 45 or 90 degrees alone', all(min(abs(s.end_x - s.start_x), abs(s.end_y - s.start_y), abs(abs(s.end_x - s.start_x) - abs(s.end_y - s.start_y))) < 1e-3 for its in got.values() for s in its if math.dist(
         (s.start_x, s.start_y), (s.end_x, s.end_y)) > 0.1))
     ok('the board that was given stays as it is', len(pcb.segments) == before)
+    import area_clearance
+    real = area_clearance.part_region_floors
+    area_clearance.part_region_floors = lambda _pcb, fp, _layers, clearance, track, *_a: (clearance, max(track, 0.18) if fp.reference == 'U1' else track, [])
+    try:
+        ruled = lines_first.with_them(pcb.footprints['U1'], pcb, dict(SIZES), lambda _board, _nets: ([], []))[0]
+    finally:
+        area_clearance.part_region_floors = real
+    ok("as wide as a rule asks in the chip's courtyard, as its escape is", ruled and {t['width'] for t in ruled} == {0.18}, sorted({t['width'] for t in ruled}))
     was, lines_first._mouths = lines_first._mouths, lambda *_a: []
     try:
         control = lay(pcb)

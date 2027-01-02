@@ -1469,7 +1469,7 @@ def _gnd_vias_clear(config, gnd_net_id, pair_segs, pair_vias=(), board_copper=()
 
 
 def _settle_gnd_via(x, y, ux, uy, pair_segs, config, gnd_net_id, pcb_data,
-                    pair_net_ids, pair_vias=(), board_copper=(), recheck=False):
+                    pair_net_ids, pair_vias=(), board_copper=()):
     """Move a companion GND via outward along (ux, uy) until it clears the
     pair's own copper AS DRAWN (#1207). Returns the site, or None when no
     site within `_GND_SETTLE_MAX_MM` clears it.
@@ -1478,9 +1478,11 @@ def _settle_gnd_via(x, y, ux, uy, pair_segs, config, gnd_net_id, pcb_data,
     the smoothed float path, which can sit tens of microns off it beside the
     via (measured 0.035 mm on a converging exit), and the pair may turn
     toward the via right after it (see `_create_gnd_vias`). The pair's own
-    copper is `_gnd_via_pair_shortfall`'s. A moved site -- and any site with
-    `recheck`, which the router never checked -- must also clear every other
-    net's copper (`via_barrel_clear_of_foreign_copper`), or it is refused.
+    copper is `_gnd_via_pair_shortfall`'s. The site must also clear every
+    other net's copper (`via_barrel_clear_of_foreign_copper`), or it is
+    refused: the router checked the planned one on its grid alone, up to half a
+    step beside the place the via stands at, and vias shipped 0.014 mm inside
+    the clearance of another part's pad.
 
     Before this returned None the planned site came back whenever the settle
     failed, and was placed: one board shipped 5 GND vias up to 0.050 mm
@@ -1500,10 +1502,10 @@ def _settle_gnd_via(x, y, ux, uy, pair_segs, config, gnd_net_id, pcb_data,
         x, y, moved = x + ux * step, y + uy * step, moved + step
         if moved > _GND_SETTLE_MAX_MM:
             return None
-    if (moved > 0.0 or recheck) and pcb_data is not None:
+    if pcb_data is not None:
         from stub_layer_switching import via_barrel_clear_of_foreign_copper
         ok, _why = via_barrel_clear_of_foreign_copper(
-            x, y, gnd_net_id, pcb_data, config,
+            x, y, gnd_net_id, _board_window(pcb_data, [(x, y)], 2.0), config,
             {n for n in pair_net_ids if n is not None})
         if not ok:
             return None
@@ -1780,8 +1782,7 @@ def _create_gnd_vias(simplified_path, coord, config, layer_names, spacing_mm, gn
                     site = _settle_gnd_via(sx, sy, ox, oy, pair_segs, config,
                                            gnd_net_id, pcb_data, pair_net_ids,
                                            pair_vias=pair_vias,
-                                           board_copper=_board_copper,
-                                           recheck=(along != gnd_dir))
+                                           board_copper=_board_copper)
                     if site is not None:
                         break
                 if site is None and tried:

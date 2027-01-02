@@ -138,14 +138,17 @@ def lay(footprint, pcb_data, track_width, clearance, via_size, via_drill, grid_s
 def with_them(footprint, pcb_data, sizes, fan):
     """FAN(the board, the nets whose lines are on it), a fan-out of the chip -> (tracks, vias, ..), asked on the board with these lines laid, their tracks among those it returns.
     SIZES: the fan-out's arguments by name. None is laid of a net its filter leaves out, nor on a via span"""
+    from area_clearance import part_region_floors
     from list_nets import fab_floors
     from net_queries import board_net_names, matches_net_filter
     from qfn_fanout import resolve_class_clearances
     asked, names = sizes.get('net_filter'), board_net_names(pcb_data)
     # (no track narrower than the fab draws one, as the fan-outs hold their own)
     track = max(sizes['track_width'], fab_floors(len(pcb_data.board_info.copper_layers) or 2).get('track_width', 0.0))
+    # (...and none nearer or narrower than a rule of the board lets copper be in the chip's courtyard, as its escape is drawn)
+    clearance, track, _said = part_region_floors(pcb_data, footprint, [footprint.layer], sizes['clearance'], track)
     first = [] if sizes.get('via_span') else lay(
-        footprint, pcb_data, track, sizes['clearance'], sizes['via_size'], sizes['via_drill'], sizes.get('grid_step') or 0.0,
+        footprint, pcb_data, track, clearance, sizes['via_size'], sizes['via_drill'], sizes.get('grid_step') or 0.0,
         lambda: resolve_class_clearances(pcb_data, sizes.get('net_clearances'), sizes.get('clearance_ceiling'))[0],
         lambda net: not asked or net in pcb_data.nets and matches_net_filter(pcb_data.nets[net].name, asked, names), sizes.get('board_edge_clearance') or 0.0)
     LAID[footprint.reference] = sorted({pcb_data.nets[s.net_id].name for s in first})
