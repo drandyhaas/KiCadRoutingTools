@@ -2939,7 +2939,7 @@ def _shape_near_drill(hx: float, hy: float, required_dist: float, grid_step: flo
         its = np.column_stack([exs[ii], eys[jj]])
         gap = capsule_axis_gap_cells(hx, hy, hx, hy, required_dist, grid_step) if axis_steps else ()
         return np.vstack([its, gap]) if len(gap) else its
-    return kept_shape(('drill', hx, hy, required_dist, grid_step, axis_steps), cells)
+    return kept_shape(('drill', hx, hy, required_dist, grid_step, axis_steps), lambda: columns_of(cells()))
 
 
 def block_via_cells_near_drills(obstacles: GridObstacleMap,
@@ -5794,7 +5794,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
                 def cells():
                     got = _raster(poly, m, via_pass)
                     return cells_of(_columns_of_mask(got[3].reshape(-1, got[2]), *got[:2])) if got else np.empty((0, 2))
-                shape = kept_shape(('outline', np.asarray(poly, dtype=np.float64).tobytes(), via_pass, m, poly_corner_buffer, coord.grid_step), cells)
+                shape = kept_shape(('outline', np.asarray(poly, dtype=np.float64).tobytes(), via_pass, m, poly_corner_buffer, coord.grid_step), lambda: columns_of(cells()))
                 for li in ((stamps.PLACES,) if via_pass else layer_idxs) if len(shape) else ():
                     stamps.add(shape, li)
                 return
