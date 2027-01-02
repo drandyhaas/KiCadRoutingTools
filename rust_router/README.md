@@ -513,6 +513,8 @@ src/
 ├── dubins.rs             # Dubins path length, the PoseRouter heuristic
 ├── pose_router.rs        # PoseRouter: orientation-aware A* for diff-pair centerlines
 ├── place_model.rs        # the placer's objective: one arrangement of the parts, its sums, and what a move changes
+├── place_grid.rs         # its grid of routing demand, by cells and by blocks of them
+├── place_tree.rs         # its trees of nets of many pads
 ├── place_anneal.rs       # Placement: the placer's moves and its run down the temperatures
 ├── placement_kernels.rs  # the airwire trees and crossings the quench and the router measure
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
@@ -544,7 +546,7 @@ src/
 - **Hash function**: Uses rustc-hash (FxHash) for faster integer hashing than default SipHash
 - **Costs**: ORTHO_COST=1000, DIAG_COST=1414 (sqrt(2) * 1000), DEFAULT_TURN_COST=1000
 - **lane_search / pair_search / plan_search**: each orders its queue as Python's tuples order, so the states are expanded in the order the Python they were ported from had
-- **Placement**: the grid of routing demand is held in whole numbers, so that what a move adds and another takes away leaves nothing behind; a rail's tree is a Prim eight points at a time; the matching of decaps to pins goes on from the last one's prices
+- **Placement**: a move pays for what it changes. The grid of routing demand is held in whole numbers, so that what a move adds and another takes away leaves nothing behind, and a block of cells wholly inside a net's box is reckoned from five numbers kept for it; a rail's length with one pad moved comes from the tree it had, its whole tree (a Prim sixteen points at a time) only for a move that is taken; the matching of decaps to pins goes on from the last one's prices
 
 ## Version History
 

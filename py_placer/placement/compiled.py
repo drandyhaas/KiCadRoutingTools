@@ -180,6 +180,17 @@ class Compiled:
         names = self.names
         return lambda r, x, y, rot: ctx.keepout_excess(names[r], x, y, rot)
 
+    def _areas(self):
+        """Those rule areas as rings (the outline, then its holes), and how far
+        from one a part's copper cannot be in its band: every landing the
+        measure looks at lies on a pad or within half a grid cell's diagonal
+        of its middle (`RuleAreaKeepouts.landings`)."""
+        if self._band() is None:
+            return [], 0.0
+        k = self.state.legality_ctx.keepouts
+        return ([[[tuple(map(float, q[:2])) for q in ring] for ring in a['rings']] for a in k.areas],
+                k.band + k.grid_step * 0.7072 + 1e-5)
+
     def _heights(self):
         """What the heights say of a pair (#1443): (one fits under the other,
         mm2 their bodies share under a raised one), or None; None on a board
@@ -249,6 +260,7 @@ class Compiled:
         self.net = {n: i for i, n in enumerate(nets)}
         priced, spread = m.signal | set(m.rnets), set(m.cnets) if m.qw > 0 else set()
         frames = sorted(r for r in st.container_refs if r in st.frame_refs and r in st.parts)
+        areas, near = self._areas()
         from .simple import HALO_SMALL_PADS, KEEP_AWAY_WEIGHT
         from .simple_anneal import FLOOR
         fine = sorted(m._fine)
@@ -282,6 +294,7 @@ class Compiled:
             'weights': (m.cw, m.pw_pad, m.kw, m.klw, m.dw, m.limit_weight, m.gw, m.tw,
                         KEEP_AWAY_WEIGHT, m.halo_weight, m.qw),
             'grid': (*m.grid, m.pitch, len(m.layers)), 'gate': self._gate(),
+            'areas': areas, 'near': near,
             'frames': self.ids(frames)}
         spec['shapes'] = [s for _i, s in sorted(self._shapes.values(), key=lambda q: q[0])]
         return spec
@@ -410,7 +423,8 @@ class Compiled:
         bodies = [r for r in self.names if r not in st.container_refs]
         drilled = {r for r in bodies if P[r].tht_by_rot is not None}
         with_leads, on = {P[r].side for r in drilled}, {P[r].side for r in bodies}
-        outline, bands = st.edge_gate.active, self._band() is not None
+        outline = st.edge_gate.active
+        copper = st.legality_ctx.parts if self._band() is not None else {}
         out = []
         for r in self.names:
             p = P[r]
@@ -437,7 +451,8 @@ class Compiled:
                     if r in frames else [],
                     'cover': tuple(st.cover_reach(r)) if body and r in st.covers else None,
                     'roof': union_boxes(shape_boxes(self._past(r))) if r in self.roofs else [],
-                    'solid': self._under(r) if self.roofs else None}
+                    'solid': self._under(r) if self.roofs else None,
+                    'copper_box': copper[r].extent(0.0, 0.0, p.rot) if r in copper else None}
             layers = [q[4] for q in m._pad_shapes(r)]
             out.append({
                 'side': int(p.side == 'B'), 'sides': _faces(p.sides), 'faces': _faces(p.sides) if body else 0,
@@ -456,7 +471,7 @@ class Compiled:
                 'deep': float(m._reach[r]), 'intent': self._claims_on(r),
                 'open': _faces(p.sides if r in st._open_pads() else p.side),
                 'probe': bool(st._open_pads().get(r)),
-                'rings': sorted(st._owned_rings(r)) if outline else [], 'banded': bands,
+                'rings': sorted(st._owned_rings(r)) if outline else [],
                 'tabs': [{'turn': t, **q} for t, q in self._at_turns(r, read)]})
         return out
 

@@ -31,14 +31,14 @@ def part(rect, pads=(), **over):
         tab = {'turn': k, 'rect': box, 'boxes': [], 'grade': box, 'far': [], 'padbox': None,
                'pads': at, 'copper': sq, 'rows': sq, 'uses': sq, 'fronts': [(0.0, 0.0, 0.0)] * 4,
                'facing': [0] * len(pads), 'holes': [], 'pins': [], 'court': [], 'cover': None,
-               'roof': [], 'solid': None}
+               'roof': [], 'solid': None, 'copper_box': None}
         tab.update({name: read(k) for name, read in extra.items()})
         tabs.append(tab)
     return {'side': 0, 'sides': 1, 'faces': 1, 'locked': False, 'movable': True, 'seated': False,
             'container': False, 'fence': False, 'far': False, 'drilled': False, 'wide': False,
             'pad_net': [n for _x, _y, n in pads], 'pad_weight': [1] * len(pads),
             'pad_layers': [1] * len(pads), 'deep': 0.0, 'intent': [], 'rings': [], 'open': 1, 'probe': False,
-            'banded': False, 'tabs': tabs, **over}
+            'tabs': tabs, **over}
 
 
 def placement(parts, poses, nets=0, board=(0.0, 0.0, 40.0, 40.0), **over):
@@ -51,7 +51,7 @@ def placement(parts, poses, nets=0, board=(0.0, 0.0, 40.0, 40.0), **over):
             'clusters': [], 'templates': [], 'shapes': [], 'limits': [], 'limit_reach': 0.0, 'keep': [],
             'fine': [], 'touching': [], 'weights': (2.0, 2.0, 1.0, 10.0, 2.0, 10.0, 5.0, 100.0, 500.0, 10.0, 0.0),
             'grid': (board[0], board[1], 0.5, int((board[2] - board[0]) * 2), int((board[3] - board[1]) * 2),
-                     0.33, 2), 'gate': None, 'frames': [], **over}
+                     0.33, 2), 'gate': None, 'areas': [], 'near': 0.0, 'frames': [], **over}
     from placement.simple_anneal import rules
     nums = rules()
     nums['weights'] = list(nums['weights'].values())

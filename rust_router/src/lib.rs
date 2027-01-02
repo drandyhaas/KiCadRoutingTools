@@ -47,6 +47,8 @@ mod pair_walk;
 mod ends_choice;
 mod way_book;
 mod way_out;
+mod place_grid;
+mod place_tree;
 mod place_model;
 mod place_anneal;
 
