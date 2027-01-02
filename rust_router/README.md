@@ -3,7 +3,7 @@
 The compiled half of KiCad Routing Tools: the Python extension module
 `grid_router`, built from this crate with PyO3. It holds the router's A*
 searches and obstacle map, the search of the nets planned together, the placer's
-per-move kernels, and the inner loops of the `awx/` bus step. The rest is Python
+anneal, and the inner loops of the `awx/` bus step. The rest is Python
 that calls in here.
 
 **Current Version: 0.26.0** (the crate version in `Cargo.toml`)
@@ -54,9 +54,9 @@ the original pure-Python A* it replaced (measured then; there is no Python A* le
 - **Frontier analysis**: a failed search returns the cells that stopped it, and `identify_blocking_obstacles` maps those cells to the nets that own them, for rip-up
 - A reference-counted obstacle map that nets are stamped into and removed from incrementally, a bitmap for permanent board geometry (#422), and column-span batch stamping (#815)
 
-Placement (`placement_kernels.rs`): the airwire trees, crossings, foreign-pad
-hits, group gaps, courtyard overlaps and congestion that the placer prices for
-every candidate move.
+Placement: the placer's whole anneal. One arrangement of the parts with every sum
+a move is priced against (`place_model.rs`), and the moves, drawn, weighed and
+taken or refused, on one thread (`place_anneal.rs`).
 
 All nets planned together (`plan_search.rs`): the search behind the route step's
 [joint plan](../docs/configuration.md#planning-the-nets-together), which gives every
@@ -401,29 +401,35 @@ gx2, gy2, layer, net_id), `vias` V x 3 (gx, gy, net_id), `pads` P x 6 (gx, gy,
 expansion x, expansion y, net_id, layer bitmask), all foreign to the net being
 routed. Used by the rip-up blocking analysis in `single_ended_routing.py`.
 
+### Placement
+
+`Placement(spec, moves, poses)` holds one arrangement of a board's parts and every
+sum of the placer's cost (`py_placer/placement/README.md` lists the terms).
+`py_placer/placement/compiled.py` fills `spec` and `moves` from the placer's state.
+The placer has no Python fallback, so placement needs a binary that has it.
+
+| Method | Does |
+|---|---|
+| `put(poses)`, `poses()`, `best()` | Puts every part, reads them, and the best arrangement without an overlap so far |
+| `totals()` | The cost and each of its terms |
+| `weigh(new)` | What moving the parts of `new`, [(part, x, y, degrees)], would change: (cost, overlap) |
+| `step(new, most=None)` | The same, done if it costs less than `most`: what it changed, or None |
+| `overlap(parts=None)` | The overlap of the parts that may move, or of `parts` |
+| `seed(n)`, `begin()`, `run(start, stop, moves, t0, late)` | The anneal: moves `start` to `stop` of `moves` |
+| `repair(...)` | The mending of a run that never comes clean |
+
+A move is refused as soon as what has been weighed of it, with a least value for the
+rest, costs more than the draw allows; the dear terms come last.
+
 ### Placement kernels
 
-Called by `py_placer/placement/` for every candidate move. Each computes the
-Python expression its docstring names, with the same tie rules; arrays are
-numpy `float64` (labels, owners and net ids `int64`, `pad_use`'s `on` bool). The placer has no Python
-fallback, so placement needs a binary that has all of them.
+Arrays are numpy `float64`.
 
 | Function | Computes | Used by |
 |---|---|---|
 | `crossing_pairs(a, b, net_w=None)` | The airwire pairs (rows x1, y1, x2, y2, net) of `a` and `b` that cross -- never two of one net, never two sharing an end -- as (ii, jj, w), `w` the larger `net_w` of the two | `quench.py` |
-| `mst_prim(xs, ys)` | `compute_mst_edges`' Euclidean Prim tree in O(n) memory, as [(i, j, d)] | `quench.py` |
-| `mst_l1(xs, ys)` | A net's Manhattan Prim tree: (total, [(i, j)]) | `simple.py` |
-| `mst_l1_tree(xs, ys, owners)` | The same over sorted pad points, with each edge's end parts: (total, edges m x 4, ends m x 2); over 160 points by octant neighbours and Kruskal | `simple.py` |
-| `gap_tree(rects)` | A group's Prim tree over courtyard gaps: (total, [(i, j, gap)]) | `simple.py` |
-| `seg_rect_hits(s, p)` | Segments that touch rects (box test, then Liang-Barsky): (ii, jj) | `simple.py` |
-| `seg_crossings(a, b=None, labels=None)`, `seg_cross_pairs(a, b=None, labels=None)` | Proper crossings between two segment sets, or within one across `labels`: the count, or (ii, jj) | `simple.py` |
-| `seg_cross_counts(m, mlab, o=None, olab=None, skip=None)` | Crossings tallied per pair of labels: (pairs, [(a, b, count)]) | `simple.py` |
-| `pad_hit_sums(s, ends, labs, p, w, pnets, owners, skip_nets=None, skip_owners=None)` | Tree edges over foreign pads, pad weight summed per (net, owner) | `simple.py` |
-| `net_box(e, length, h, ex, ey, gx0, gy0, cell, nx, ny)` | A net's congestion demand on the grid, as its two factors | `simple.py` |
-| `pad_use(a, on, ex, ey, gx0, gy0, cell, nx, ny)` | A part's pad copper per layer on the congestion grid | `simple.py` |
-| `cong_delta(d, c, uses, win, dem, usev, cell2, pitch)` | The change a move makes to the congestion overflow total, over the cells it reaches | `simple.py` |
-| `cong_block_slack(d, c, pitch, block, win, out)`, `cong_delta_blocks(d, c, uses, win, dem, usev, cell2, pitch, slack, block)` | Each block's least slack, and `cong_delta` visiting only the blocks that can overflow | `simple.py` |
-| `overlap_sum(total, h, mine, live, crects, faces)` | The courtyard overlap of the moving parts against every other part, added to `total` | `simple_anneal.py` |
+| `mst_prim(xs, ys)` | `compute_mst_edges`' Euclidean Prim tree in O(n) memory, as [(i, j, d)] | `quench.py`, `connectivity.py` |
+| `mst_l1(xs, ys)` | The Manhattan one: (total, [(i, j)]) | `connectivity.py` |
 
 ### lane_search, pair_search, pair_reach
 
@@ -506,7 +512,9 @@ src/
 ├── geometry_kernels.rs   # the cells near a segment or a polygon, a graph's connected pieces
 ├── dubins.rs             # Dubins path length, the PoseRouter heuristic
 ├── pose_router.rs        # PoseRouter: orientation-aware A* for diff-pair centerlines
-├── placement_kernels.rs  # the placer's per-move kernels
+├── place_model.rs        # the placer's objective: one arrangement of the parts, its sums, and what a move changes
+├── place_anneal.rs       # Placement: the placer's moves and its run down the temperatures
+├── placement_kernels.rs  # the airwire trees and crossings the quench and the router measure
 ├── lane_search.rs        # awx whole-route snap: a single lane's grid search
 ├── pair_search.rs        # awx whole-route snap: a pair's grid search, and whether it has any way at all
 ├── cell_table.rs         # CellTable, CellMask: the tables of the routes planned together, in tiles
@@ -536,7 +544,7 @@ src/
 - **Hash function**: Uses rustc-hash (FxHash) for faster integer hashing than default SipHash
 - **Costs**: ORTHO_COST=1000, DIAG_COST=1414 (sqrt(2) * 1000), DEFAULT_TURN_COST=1000
 - **lane_search / pair_search / plan_search**: each orders its queue as Python's tuples order, so the states are expanded in the order the Python they were ported from had
-- **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
+- **Placement**: the grid of routing demand is held in whole numbers, so that what a move adds and another takes away leaves nothing behind; a rail's tree is a Prim eight points at a time; the matching of decaps to pins goes on from the last one's prices
 
 ## Version History
 
