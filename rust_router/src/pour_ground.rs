@@ -1325,7 +1325,10 @@ impl Ground {
             let way = |a: usize, b: usize| self.way(&pieces[tips[a].part as usize], &pieces[succ[tips[b].part as usize] as usize], 4.0 * least);
             let both = |a: usize, b: usize| way(a, b).zip(way(b, a)).map(|w| (a, b, w));
             let found = both(i, j).or_else(|| {
-                let mut all: Vec<(usize, usize)> = on_the_way(i, j).into_iter().flat_map(|a| on_the_way(j, i).into_iter().map(move |b| (a, b))).skip(1).collect();
+                // (they point at each other as those two do: the way from each leads out of D over both its sides; and they are no bend of one edge)
+                let bend = |a: usize, b: usize| [false, true].iter().any(|&on| { let mut k = tips[a].part; (0..2 * FAR).any(|_| { k = if on { succ[k as usize] } else { pred[k as usize] }; tip[k as usize] == b as u32 }) });
+                let out_of = |a: usize, b: usize| { let (t, d, l) = (&tips[a], (tips[b].q.0 - tips[a].q.0, tips[b].q.1 - tips[a].q.1), 0.02 * apart(a, b)); d.0 * t.n1.0 + d.1 * t.n1.1 < l && d.0 * t.n2.0 + d.1 * t.n2.1 < l };
+                let mut all: Vec<(usize, usize)> = on_the_way(i, j).into_iter().flat_map(|a| on_the_way(j, i).into_iter().map(move |b| (a, b))).skip(1).filter(|&(a, b)| out_of(a, b) && out_of(b, a) && !bend(a, b)).collect();
                 all.sort_by(|a, b| apart(a.0, a.1).partial_cmp(&apart(b.0, b.1)).unwrap());
                 all.into_iter().find_map(|(a, b)| both(a, b))
             });
