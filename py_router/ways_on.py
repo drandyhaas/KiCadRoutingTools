@@ -849,9 +849,16 @@ def ways_from(board, nets, pairs=(), last=False, since=None, tried=False, **size
             from kicad_parser import parse_kicad_pcb
             first = parse_kicad_pcb(since)
             drawn = {o.uuid for o in [*first.segments, *first.vias] if o.uuid}
-        rooms, asks = lambda n: ways.apart(n, good=False, afresh=True), iter(range(ASKS))        # noqa: E731
-
+        asks, told = iter(range(ASKS)), {}
         first, touched = (pcb.segments, pcb.vias), set()
+
+        def rooms(n):
+            """the groups of the net's pieces that can meet past all copper there is now, asked once of the same copper: what is put back is the two lists there were"""
+            now = pcb.segments, pcb.vias
+            key = n, *map(id, now)
+            if key not in told:
+                told[key] = now, ways.apart(n, good=False, afresh=True)
+            return told[key][1]
 
         def lay(segments, vias, its):
             pcb.segments, pcb.vias = segments, vias
