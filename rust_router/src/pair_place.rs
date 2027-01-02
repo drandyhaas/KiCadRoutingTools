@@ -273,11 +273,11 @@ impl Search<'_, '_> {
         let (n, c0) = (self.n, self.at(p));
         let of = |z: usize| (2 * l + z) as u32 * n as u32;              // (a place's number among the known: the field's own plus this)
         let Room { alone: f, known, marks, left, .. } = room;
-        if self.least(l, z, c0) >= most {
-            return None;
-        }
         if let Ok(x) = Self::known(known, of(z) + c0 as u32, most) {
             return x;
+        }
+        if self.least(l, z, c0) >= most {
+            return None;
         }
         f.begin(2 * n);
         f.come((z * n + c0) as u32, 0.0, NOWHERE, self.least(l, z, c0), most);
@@ -356,11 +356,11 @@ impl Search<'_, '_> {
         let (n, w) = (self.n, self.g.w);
         let of = 4 * n as u32;
         let s0 = (q * n + self.at(p)) as u32;
-        if self.least_of_two(q, self.at(p)) >= most {
-            return None;
-        }
         if let Ok(x) = Self::known(&room.known, of + s0, most) {
             return x;
+        }
+        if self.least_of_two(q, self.at(p)) >= most {
+            return None;
         }
         room.two.begin(4 * n);
         room.two.come(s0, 0.0, NOWHERE, self.least_of_two(q, self.at(p)), most);
@@ -461,8 +461,10 @@ impl Search<'_, '_> {
         'on: for _ in 0..8 * (self.n + 1) {
             let (c, o) = (self.at(p), self.mate(q, p));
             if !w.unfit[q].as_ref().is_some_and(|no| no[c]) {
-                let most = d + HAIR;
-                let x = self.alone(room, 0, 1, p, most - self.least(1, 1, self.at(o)));
+                // (what is known by now says it to the last digit, a settled table to some)
+                let (most, b) = (d + HAIR, self.at(o));
+                let y = room.known.get(&((3 * self.n + b) as u32)).filter(|y| y.1).map_or(self.least(1, 1, b), |y| y.0);
+                let x = self.alone(room, 0, 1, p, most - y);
                 if x.is_some_and(|x| self.alone(room, 1, 1, o, most - x).is_some()) {
                     return Some((its, far));
                 }
