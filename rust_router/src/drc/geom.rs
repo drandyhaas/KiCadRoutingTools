@@ -331,17 +331,6 @@ pub fn gap(pool: &[P], s: &Prim, t: &Prim, limit: f64) -> Option<f64> {
     (g <= limit).then_some(g)
 }
 
-/// the same of a shape and a ring that is in no pool
-pub fn gap_ring(pool: &[P], s: &Prim, ring: &[P], limit: f64) -> Option<f64> {
-    let reach = limit + s.r as f64 + 1.0;
-    let d = match s.core {
-        Core::Poly => rings_off2(s.ring(pool), ring, reach * reach),
-        _ => line_ring2(s.a, s.b, ring, reach * reach),
-    };
-    let g = (d.sqrt() - s.r as f64).max(0.0);
-    (g <= limit).then_some(g)
-}
-
 /// Does a shape come into a filled ring by more than BY (one with square corners: by so much)
 pub fn comes_in(pool: &[P], s: &Prim, ring: &[P], by: f64) -> bool {
     let left = s.r as f64 - by;

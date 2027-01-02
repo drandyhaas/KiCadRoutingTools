@@ -1304,9 +1304,14 @@ impl Board {
             for &o in of.get(&i.net).map_or(&[][..], |v| v) {
                 let q = &self.items[o as usize];
                 let on = q.cu & i.cu & !ring;
-                if o as usize != k && on != 0 && q.bx.meets(&i.bx) {
+                // (of two such pads neither keeps the other's ring)
+                let both = i.kind == Kind::Pad && q.kind == Kind::Pad && self.pads[q.of as usize].cut_unused;
+                if o as usize != k && on != 0 && !both && q.bx.meets(&i.bx) {
+                    // (a track has to come to the hole, a pad or via to the ring)
+                    let hole = [i.hole.unwrap().prim()];
                     for l in 0..self.copper.len() as u8 {
-                        if on >> l & 1 == 1 && super::checks::touch(&self.pool, self.shape_on(i, l), self.shape_on(q, l)) {
+                        let held = if matches!(q.kind, Kind::Track | Kind::Arc) { &hole[..] } else { self.shape_on(i, l) };
+                        if on >> l & 1 == 1 && super::checks::touch(&self.pool, held, self.shape_on(q, l)) {
                             ring |= 1 << l;
                         }
                     }

@@ -383,7 +383,9 @@ impl Rules {
 
     /// what the project says of a kind, else what KiCad takes by itself
     pub fn severity(&self, key: &str) -> &str {
-        self.severities.get(key).map_or(match key {
+        // (an older project has another name for the distance of two holes)
+        let older = if key == "hole_to_hole" { self.severities.get("hole_near_hole") } else { None };
+        self.severities.get(key).or(older).map_or(match key {
             "hole_to_hole" | "holes_co_located" | "isolated_copper" | "track_dangling" | "via_dangling" => "warning",
             "track_not_centered_on_via" => "ignore",
             _ => "error",
@@ -682,7 +684,8 @@ impl Rules {
             "netname" | "net_name" => text(&b.nets[q.net() as usize]),
             "netclass" | "net_class" => text(&self.classes[self.class_of[q.net() as usize] as usize].name),
             "type" => text(match q {
-                Thing::Zone(..) => "Zone",
+                // (KiCad's rules take a teardrop for a track)
+                Thing::Zone(_, z) => if z.teardrop { "Track" } else { "Zone" },
                 Thing::Line(_) | Thing::Of(_) | Thing::Any => "Graphic",
                 Thing::Item(_, i) => match i.kind {
                     Kind::Track | Kind::Arc => "Track",
