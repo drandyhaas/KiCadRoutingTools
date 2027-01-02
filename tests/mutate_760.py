@@ -43,8 +43,8 @@ TEST = os.path.join(ROOT, 'tests/test_760_hole_local_clearance.py')
 
 ROWS = [
   ('distance-fn-ignores-the-override', SER,
-   "        d = d - np.maximum(0.0, hlc[near] - base_clearance)",
-   "        d = d - 0.0 * np.maximum(0.0, hlc[near] - base_clearance)"),
+   "        more = np.maximum(0.0, hlc - base_clearance) if base_clearance is not None else np.zeros(1)",
+   "        more = 0.0 * np.maximum(0.0, hlc - base_clearance) if base_clearance is not None else np.zeros(1)"),
   ('detector-drops-the-excess', PCM,
    "            d = d - hex_[None, :]  # #760 per-hole local_clearance excess",
    "            d = d - 0.0 * hex_[None, :]"),
