@@ -8157,11 +8157,13 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     # copper splits another net's pour so that pads it joined fall apart is
     # kept as routed (_pour_split below; the docstring has the measured
     # case). Its view is the fill the run started from, the copper since
-    # knocked out locally. The fill-model caches are still invalidated
+    # knocked out locally, and a piece of it that one chain has parted counts
+    # as parted for the next: of two layers that join a pad, one chain took
+    # the first and another the second. The fill-model caches are still invalidated
     # below so the oracle's zone credit sees the smoothed copper, never a
     # stale pre-smoothing fill.
     from pour_guard import PourSplitCheck
-    _pour_split = PourSplitCheck(pcb_data, pair_base, by_layer=last)
+    _pour_split = PourSplitCheck(pcb_data, pair_base, follow=not last, by_layer=last, sure=True)
     if not _pour_split.zones:
         _pour_split = None
 
