@@ -442,8 +442,10 @@ class _Rows:
         off = {'track': lambda c: cd._seg_seg_dist_coords(x1, y1, x2, y2, *self.ends(c)) - cd.copper_width(c) / 2, 'via': lambda c: cd.point_to_segment_distance(c.x, c.y, x1, y1, x2, y2) - c.size / 2,
                'pad': lambda c: cd.segment_pad_gap(x1, y1, x2, y2, c)}[kind]
         b = min(copper, key=off) if len(copper) > 1 else copper[0]
-        # (KiCad says of copper over the hole that there is nothing between them: the row has how far over it is)
-        short = round(need - (r['found'] or off(b) - wide), 6)
+        # (KiCad says of copper over the hole that there is nothing between them: the row has how far over it is, and in the middle of a filled drawing how deep)
+        shape = self.filled.get(b.uuid) if kind == 'track' and b.graphic else None
+        deep = max((shape.boundary_distance(*q) for q in ((x1, y1), (x2, y2)) if shape.contains(*q)), default=None) if shape else None
+        short = round(need - (r['found'] or (off(b) if deep is None else -deep) - wide), 6)
         if not self.meant(a.net_id, b.net_id) or short <= cd._grade_tol(need, self.margin):
             return
         row = {'type': NAMES['hole_clearance', kind], 'net1': self.net(a.net_id), 'net2': self.net(b.net_id), 'hole_ref': 'via' if via else self.pad_name(a), 'hole_kind': 'via' if via else 'pad',
