@@ -4739,8 +4739,13 @@ def _rect_to_segments(x1, y1, x2, y2, radius: float = 0.0,
     return segs
 
 
-def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
-    """Parse all gr_line, gr_arc, and gr_rect segments on Edge.Cuts from file content."""
+def _collect_edge_cuts_segments(content: str, curve_eps: float = 0.0
+                                ) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """Parse all gr_line, gr_arc, and gr_rect segments on Edge.Cuts from file content.
+
+    A drawn curve comes in 16 pieces, as `board_bounds` reads it, so that no
+    ring stands past the bounds; with `curve_eps` (mm) in as many as come that
+    near to it."""
     content = _mask_pad_primitives(content)  # pad primitives are not board graphics
     segments = []
 
@@ -4788,7 +4793,7 @@ def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float],
     for m in re.finditer(_GR_CURVE_PATTERN, content, re.DOTALL):
         g = [float(v) for v in m.groups()]
         segments.extend(_bezier_to_segments((g[0], g[1]), (g[2], g[3]),
-                                            (g[4], g[5]), (g[6], g[7]), chord_eps=EDGE_CHORD_EPS))
+                                            (g[4], g[5]), (g[6], g[7]), chord_eps=curve_eps))
 
     # gr_circle - a standalone ring (mounting hole / round cutout)
     for m in re.finditer(_GR_CIRCLE_PATTERN, content, re.DOTALL):
@@ -4804,20 +4809,20 @@ def _collect_edge_cuts_segments(content: str) -> List[Tuple[Tuple[float, float],
     # side-resolved; transform = footprint position + rotation with the KiCad
     # negate convention (verified against pcbnew GraphicalItems on crkbd
     # LED16, flipped + rot 180).
-    segments.extend(_collect_footprint_edge_segments(content))
+    segments.extend(_collect_footprint_edge_segments(content, curve_eps))
 
     return segments
 
 
-def _collect_footprint_edge_segments(content: str):
+def _collect_footprint_edge_segments(content: str, curve_eps: float = 0.0):
     """Edge.Cuts fp_line/fp_arc/fp_circle/fp_rect segments inside footprints,
     transformed to global coordinates (issue #304)."""
     return [s for segs in
-            _collect_footprint_edge_segments_by_ref(content).values()
+            _collect_footprint_edge_segments_by_ref(content, curve_eps).values()
             for s in segs]
 
 
-def _collect_footprint_edge_segments_by_ref(content: str):
+def _collect_footprint_edge_segments_by_ref(content: str, curve_eps: float = 0.0):
     """The same scan, keyed by owning ref (#829).
 
     The classifier needs SEGMENTS rather than the bounds scan's points: a
@@ -4875,7 +4880,7 @@ def _collect_footprint_edge_segments_by_ref(content: str):
         for m in re.finditer(_FP_CURVE_PATTERN, block, re.DOTALL):
             g = [float(v) for v in m.groups()]
             for p1, p2 in _bezier_to_segments((g[0], g[1]), (g[2], g[3]),
-                                              (g[4], g[5]), (g[6], g[7]), chord_eps=EDGE_CHORD_EPS):
+                                              (g[4], g[5]), (g[6], g[7]), chord_eps=curve_eps):
                 out.append((to_g(*p1), to_g(*p2)))
         # fp_poly: a closed polygon outline drawn inside a footprint. The bbox
         # scan already read it, so bounds looked right while board_outlines came
@@ -11902,7 +11907,7 @@ def _extract_board_contours_from_pcbnew(board, to_mm, include_footprints=True,
             c1, c2 = drawing.GetBezierC1(), drawing.GetBezierC2()
             segs.extend(_bezier_to_segments(
                 (to_mm(p0.x), to_mm(p0.y)), (to_mm(c1.x), to_mm(c1.y)),
-                (to_mm(c2.x), to_mm(c2.y)), (to_mm(p3.x), to_mm(p3.y)), chord_eps=EDGE_CHORD_EPS))
+                (to_mm(c2.x), to_mm(c2.y)), (to_mm(p3.x), to_mm(p3.y))))
         elif shape_type == getattr(pcbnew, 'SHAPE_T_POLY', getattr(pcbnew, 'S_POLYGON', -2)):
             # A free-form (gr_poly) board outline loads as a polygon PCB_SHAPE.
             # Without this branch it contributes ZERO segments, so the GUI/pcbnew

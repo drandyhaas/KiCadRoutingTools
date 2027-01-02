@@ -222,14 +222,15 @@ def _text_box(block: str) -> Tuple[Optional[Point], float, List[Point]]:
             float(at.group(3) or 0.0), box)
 
 
-def _geoms(kind: str, block: str, xform, exact: bool = False) -> list:
+def _geoms(kind: str, block: str, xform, exact: bool = False, error: float = math.inf) -> list:
     """The shapely geometries (board coordinates) a mask graphic covers, text
     excepted: ONE per graphic, each containing the true shape. A stroke is the
     centre line buffered by half its width with mitred joins and square caps
     (both contain KiCad's round ones); a filled shape is its outline grown by
     the same half width; an arc is its chord path, widened by the chord's
     sagitta. `xform` maps the block's own coordinates to the board's.
-    `exact`: the shape as KiCad draws it, its caps and joins round."""
+    `exact`: the shape as KiCad draws it, its caps and joins round, an arc in
+    no fewer chords than come within `error` (mm) of it."""
     from shapely.geometry import LineString, Point as Dot, Polygon
     from kicad_parser import find_matching_paren, kicad_poly_shape_points
     half = _stroke(block) / 2.0
@@ -284,7 +285,7 @@ def _geoms(kind: str, block: str, xform, exact: bool = False) -> list:
         a, m, b = _xy(block, 'start'), _xy(block, 'mid'), _xy(block, 'end')
         if not (a and m and b) or half <= 0:
             return []
-        pts, sag = _arc_points(*xform([a, m, b]), *((0.001,) if exact else ()))
+        pts, sag = _arc_points(*xform([a, m, b]), error)
         return [LineString(pts).buffer(half) if exact else
                 LineString(pts).buffer(half + sag, cap_style='square', join_style='mitre')]
     return []

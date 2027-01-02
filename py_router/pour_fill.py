@@ -27,7 +27,6 @@ from types import SimpleNamespace
 import numpy as np
 from shapely import Polygon
 
-import margin_layer
 import plane_fill_model as model
 from check_drc import board_design_rules, board_edge_geometry, graphic_own_pad_nets
 from connectivity import pad_unflashed_layers
@@ -35,9 +34,10 @@ from design_rules import parse_dru
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
 from kicad_exact_fill import _without_fills
-from kicad_parser import (_collect_edge_cuts_segments, _iter_zone_spans, find_matching_paren, pad_drill_capsule, pad_is_plated_through,
+from kicad_parser import (EDGE_CHORD_EPS, _collect_edge_cuts_segments, _iter_zone_spans, find_matching_paren, pad_drill_capsule, pad_is_plated_through,
                           parse_kicad_pcb, read_board_text, release_text_caches, text_to_read, uuid_or_tstamp)
 from list_nets import net_clearance_map_by_id
+from mask_artwork import _graphics
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
@@ -314,13 +314,17 @@ def _bent(segments):
     return out
 
 
-def _in_the_file(board_file):
+def _in_the_file(board_file, footprints):
     """What the fill needs of the file itself: what is drawn on the board's edge, in straight pieces with their own ends (KiCad keeps off
-    each by itself, and the outline made of them moves an end to where the next one begins), and the vias without their unused rings."""
+    each by itself, and the outline made of them moves an end to where the next one begins), the shapes on the Margin layer, and the vias
+    without their unused rings."""
     if not os.path.isfile(board_file):
-        return [], {}
+        return [], [], {}
     text = text_to_read(board_file)
-    its = _collect_edge_cuts_segments(text), _bare_vias(text)
+    on_margin = re.compile(r'\(layer\s+"?(Margin)"?[\s)]')
+    its = (_collect_edge_cuts_segments(text, curve_eps=EDGE_CHORD_EPS),
+           [g for *_, draw in _graphics(text, footprints, on_margin) if draw for g in draw(error=0.001) if not g.is_empty] if on_margin.search(text) else [],
+           _bare_vias(text))
     release_text_caches()
     return its
 
@@ -348,8 +352,7 @@ def board_arrays(pcb_data, board_file=None):
     zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads (JOIN; 4 a teardrop), relief, spoke width, islands (0 go, 1 stay, 2
               go below the area), that area in mm2, the board edge's clearance
     asked     see `_asked`"""
-    on_edge, bare = _in_the_file(getattr(pcb_data, 'source_path', '') or '')
-    on_margin = margin_layer.drawn(pcb_data)
+    on_edge, on_margin, bare = _in_the_file(getattr(pcb_data, 'source_path', '') or '', pcb_data.footprints)
     if board_file:
         # (the same board, read beside that file's project and rules)
         pcb_data = copy.copy(pcb_data)
