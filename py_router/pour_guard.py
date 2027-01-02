@@ -879,7 +879,8 @@ class PourSplitCheck:
     WINDOW_MM = 1.0
     WINDOW_GROWTH = 4.0
 
-    def __init__(self, pcb_data, clearance_of, web: float = 0.0, follow: bool = False, by_layer: bool = False):
+    def __init__(self, pcb_data, clearance_of, web: float = 0.0, follow: bool = False, by_layer: bool = False,
+                 sure: bool = False):
         """`clearance_of(net_id, layer)` -> mm: the clearance the caller holds
         between that net's copper and another's on the layer. `web`: the
         narrowest copper web the board is graded at
@@ -893,8 +894,10 @@ class PourSplitCheck:
         `by_layer`: a pour is cut where it joins on its layer no longer what it
         joined there, pads and vias, whatever joins them on another layer. For
         a change that nobody needs (the last look at the tracks): it cuts no
-        pour in two."""
-        self.follow, self.by_layer = follow, by_layer
+        pour in two.
+        `sure`: a neck is asked for at 0.01 mm above the pour's least width as
+        well (`cut`), for a change that nobody needs. `by_layer` always does."""
+        self.follow, self.by_layer, self.sure = follow, by_layer, sure or by_layer
         self._parted = set()         # {(zone net, layer, index of the piece)}: parted by the change asked about last
         self.pcb = pcb_data
         self.web = float(web or 0.0)
@@ -1160,6 +1163,9 @@ class PourSplitCheck:
         left = left if ko is None else left.difference(ko)
         parts = [shapely.intersection(shapely.buffer(p, half, quad_segs=4), left) for p in _eroded(left, half)]
         parts = [p for p in parts if not p.is_empty]
+        # (a part with no copper of the net on it is none: KiCad takes it away, and of a ground cut up by tracks most are such, 81 of 95)
+        tree = self._copper[zn].tree.get(layer) if zn in self._copper else None
+        parts = [p for p in parts if tree is None or len(tree.query(p, predicate='intersects'))] or parts[:1]
         if not parts:
             return
         at = [k, *range(len(pieces), len(pieces) + len(parts) - 1)]
@@ -1358,7 +1364,7 @@ class PourSplitCheck:
         width. KiCad shrinks the pour by half of it, less 1 um, and joins again
         what then lies nearer than it: a neck longer than 0.1 mm lives to 1.4 um
         below any least width, a short one, at a track's round end, to 14 um
-        below 0.2 but only to 2 below 0.1 (measured, 10.0.6). `by_layer`, for a
+        below 0.2 but only to 2 below 0.1 (measured, 10.0.6). `sure`, for a
         change that nobody needs, asks a second time from 0.01 mm above it (a
         round knock-out is a polygon inside the circle here, in KiCad's fill one
         outside): a neck of 0.0915 mm that KiCad dropped at 0.1 passed here, and
@@ -1410,7 +1416,7 @@ class PourSplitCheck:
                     hit = self._split(zn, layer, k, P, net_id, removed, added,
                                       bx, reach, half, zclr,
                                       web / 2.0 if web > least + 1e-6 else None,
-                                      half + 0.01 if self.by_layer else None)
+                                      half + 0.01 if self.sure else None)
                     if hit:
                         self._told[asked] = None
                         return hit
