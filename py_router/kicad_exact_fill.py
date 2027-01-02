@@ -1203,7 +1203,7 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
     # never adopted this: all three of its call sites -- kicad_oracle's rounds
     # loop and its for-else refetch, and repair_planes -- still pass no
     # pcb_data, so from the oracle this branch is dead and every round pays a
-    # file round-trip + pcbnew refill. Audit finding; left as-is rather than
+    # file round-trip + a fill. Audit finding; left as-is rather than
     # wired blind, because the oracle mutates the board FILE between rounds
     # and a live provider would have to be re-derived each round to match.)
     provider = getattr(pcb_data, 'exact_fill_provider', None)

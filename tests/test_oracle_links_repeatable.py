@@ -189,7 +189,7 @@ def test_a_gap_inside_one_cluster_is_worked():
     inside = [('A', _end(5, 20), _end(10, 20)), ('A', _end(5, 20), _end(1, 1))]
     joined = {('A', 'B.Cu'): [_rect(1.0, 1.0, 39.0, 39.0)]}
     log, _rows = _run_oracle(inside, islands=joined)
-    assert "reports 2 missing link(s)" in log, \
+    assert "our check finds 2 missing link(s)" in log, \
         f"the check's links must stand:\n{log}"
     print("  PASS: a gap that our clusters do not show is worked")
 
@@ -204,7 +204,7 @@ def test_an_island_of_bare_fill_does_not_hide_an_open_net():
     from kicad_oracle import union_links
     ask = ('A', _end(10, 20), _end(1, 1, 'zone'))
     log, _ = _run_oracle([ask], no_route=True, islands=BARE)
-    assert 'complete' not in log and 'reports 1 missing link(s)' in log, \
+    assert 'complete' not in log and 'our check finds 1 missing link(s)' in log, \
         f"the check calls the net open, the oracle calls it complete:\n{log}"
     # beside a gap we do hold a link for, the island's link is counted
     gap = ('A', _end(20, 20), _end(21, 20))

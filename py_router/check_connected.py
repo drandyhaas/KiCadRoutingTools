@@ -2423,12 +2423,12 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                 _between_boards = between_boards_test(pcb_data, _exact_islands)
 
                 def _kicad_stranded_pads(nid, name):
-                    """The pads KiCad's own fill leaves off the net's main
+                    """The pads the fill leaves off the net's main
                     cluster (#1581). A KiCad-only link names its ends as KiCad
                     reports them, and a zone island's end is the ZONE (its
                     first corner), so the pad it strands went unnamed:
                     `stranded_pads: []` for a GND pad cut off in a fill
-                    pocket. One pcbnew refill (memoised per file, shared with
+                    pocket. One fill of the board (memoised per file, shared with
                     the multi-outline test above) and the same deterministic
                     clusters the oracle straps from; main = the cluster with
                     the most pads, as the copper grade picks it. [] when the

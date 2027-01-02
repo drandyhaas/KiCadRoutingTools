@@ -2648,13 +2648,13 @@ def _build_exact_stitch_validator(pcb_data, stitch_net_ids, net_display,
     exact fill does not place on the main cluster must be REJECTED, never
     placed-then-strapped-to.
 
-    One pcbnew refill of a temp board carrying the input copper (minus nets
+    One fill of a temp board carrying the input copper (minus nets
     ripped this run), this run's zone s-exprs and tap copper -- everything
     except the stitch vias themselves, so anchoring cannot mask a sliver.
     In the plugin the board is a copy of the LIVE one: the file on disk is the
     board as last saved, without the pours and tracks of the session.
     Returns None (caller falls back to the model-only gate, with a printed
-    warning) when there is no source file or no KiCad python.
+    warning) when there is no source file or the board cannot be filled.
     """
     import shutil as _sh
     import tempfile as _tf
@@ -4754,8 +4754,8 @@ Examples:
              "with a periodic via lattice. Applies to the --nets that own "
              ">= 2 of the --plane-layers (no separate net selection). Every "
              "site is gated by the predicted zone fill (no pour necking, no "
-             "island taps), validated against KiCad's own exact fill (one "
-             "pcbnew refill; a site off the net's main filled cluster is "
+             "island taps), validated against the exact fill of the board (a "
+             "site off the net's main filled cluster is "
              "rejected rather than anchoring an isolated island), and the "
              "same obstacle/hole-to-hole/edge checks as any routed via.")
     parser.add_argument("--stitch-pitch", type=float, default=defaults.STITCH_PITCH,

@@ -2605,7 +2605,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                     islands_out=_islands)
             if links is not None and rnd == 0:
                 print("  KiCad-oracle recheck: deterministic exact-fill "
-                      "link source (pcbnew refill)")
+                      "link source (the pours filled)")
         except Exception as _xe:
             print(f"  (exact link source failed: {_xe}; the links of the "
                   f"check alone)")
@@ -2705,9 +2705,9 @@ def oracle_reconnect(board_file: str, net_names, config,
         routing_layers = pcb_data.board_info.copper_layers
         layer_map = {name: i for i, name in enumerate(routing_layers)}
 
-        # EXACT-FILL cache (one pcbnew refill per round, fetched lazily only
-        # when some link exhausts the approximate tiers below): KiCad's own
-        # filled_polygon islands, for nearest-approach strapping.
+        # EXACT-FILL cache (one fill of the board per round, fetched lazily only
+        # when some link exhausts the approximate tiers below): its islands,
+        # for nearest-approach strapping.
         _exact_cache = {'fetched': False, 'islands': None}
 
         def _exact_islands_map():
@@ -2716,11 +2716,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                 try:
                     from kicad_exact_fill import refill_islands
                     print("  KiCad-oracle recheck: fetching exact fill "
-                          "islands (pcbnew refill)...")
-                    # A whole-board pcbnew refill: seconds to minutes on a
-                    # dense board, and it used to run with no status of its
-                    # own (the caller's last per-link label stayed frozen
-                    # on screen for its whole duration).
+                          "islands...")
+                    # (with a status of its own: the caller's last per-link
+                    # label stood on screen for its whole duration)
                     if progress_callback:
                         progress_callback(
                             0, 0, "KiCad-oracle: refilling zones for "
