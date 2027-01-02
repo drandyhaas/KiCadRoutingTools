@@ -100,7 +100,7 @@ def _fan(p, nets):
     def cb(cur, tot, what):
         if 'escape ' in what and not snap and _GRIDS:
             o = _GRIDS[-1]
-            snap.append(([bytes(g) for g in o.grid], [bytes(g) for g in o.soft],
+            snap.append(([bytes(g) for g in o.grid], [b'' if g is None else g.tobytes() for g in o.soft],
                          o.nx, o.ny))
     with contextlib.redirect_stdout(io.StringIO()):
         tracks, vias, _rm, failed = generate_bga_fanout(

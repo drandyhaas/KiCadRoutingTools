@@ -594,7 +594,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             keep-out also close both ends of an axis step that passes inside
             the reach between two centres it leaves open (a round end off the
             grid: routing_utils.axis_gap_cells), and a pad's the nearer end of
-            such a step (routing_utils.shut_by_steps; on the router's maps, of
+            such a step (routing_utils.pad_columns; on the router's maps, of
             every step).
             Or a FUNCTION of the reach, mm -> mm, that grows it in the place of
             the router's own growth: for a pair's centreline, whose legs stand
@@ -5713,7 +5713,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
             True are left unblocked (used for connector-region exemptions)
         stamps: a build's _Stamps the keep-outs go to, not the map
         steps: the steps of a track measured round the pad's corners
-            (routing_utils.shut_by_steps)
+            (routing_utils.pad_columns)
     """
     gx, gy = coord.to_grid(pad.global_x, pad.global_y)
     # Sub-cell offset of the real pad center from its quantized cell, so blocking
@@ -5843,7 +5843,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
     expanded_layers = expand_pad_layers(pad.layers, config.layers)
 
     # A track's keep-out measures its steps round the pad's corners
-    # (routing_utils.shut_by_steps); a via takes none. Diff pair routing
+    # (routing_utils.pad_columns); a via takes none. Diff pair routing
     # (extra_clearance > 0) generates the P/N tracks as sub-grid offsets from
     # the centerline, which adds a few um of deviation: more is kept round the
     # corners there, so that diagonal passes by round pads cannot shave below

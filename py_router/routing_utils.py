@@ -190,7 +190,7 @@ def iter_pad_blocked_cells(
     Yields (gx, gy) tuples for all cells within margin distance of the pad edge.
     Uses rectangular-with-rounded-corners shape matching the actual pad geometry.
     `steps` (ALL_STEPS, AXIS_STEPS): and those from which such a step of a track
-    would pass the pad's corner too near (shut_by_steps). For a track's
+    would pass the pad's corner too near (pad_columns). For a track's
     keep-out alone: a via takes no step.
 
     rotation_deg rotates the rectangle in the global frame (pad.rect_rotation)

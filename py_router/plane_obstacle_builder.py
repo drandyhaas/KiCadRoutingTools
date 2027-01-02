@@ -1115,7 +1115,7 @@ def build_routing_obstacle_map(
                             pad=pad),
                         pad, layer=route_layer)
                     # (as the signal map stamps a pad: every step of a track is
-                    # measured round its corners, routing_utils.shut_by_steps and
+                    # measured round its corners, routing_utils.pad_columns and
                     # obstacle_map.polygon_pad_track_mask. The segment capsule
                     # below carries no more than its clearance either)
                     margin = route_track_w / 2 + pad_clr
