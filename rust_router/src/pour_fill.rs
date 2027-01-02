@@ -15,6 +15,7 @@ use numpy::{ndarray::Array2, PyArray2, PyReadonlyArray2};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 
 /// An outline goes counterclockwise, a hole clockwise; nm.
 pub(crate) type Ring = Vec<Pt>;
@@ -365,9 +366,9 @@ impl Board {
         if p.own > 0.0 { p.own.max(self.least) } else { z.asked.get(&(PAD, i as i32)).copied().unwrap_or_else(|| self.gap(z, NONE, p.net)) }
     }
 
-    /// How the pour joins a pad of its net: 0 not at all, 1 by spokes, 2 solid.
+    /// How the pour joins a pad of its net: 0 not at all, 1 by spokes, 2 solid (a teardrop, whatever the pad says).
     fn joined(&self, z: &Zone, p: &Pad) -> i32 {
-        match if p.join >= 0 { p.join } else { z.join } { 3 => if p.plated { 1 } else { 2 }, m => m }
+        match if p.join >= 0 && z.join != 4 { p.join } else { z.join } { 4 => 2, 3 => if p.plated { 1 } else { 2 }, m => m }
     }
 
     /// The form as segments and a radius round them.
@@ -699,35 +700,40 @@ impl Board {
     }
 }
 
-/// The fill without the holes `drills` (counterclockwise): only the rings that come near one are taken apart.
+/// The fill without the holes `drills` (counterclockwise): only the rings that come near one are taken apart, piece by piece (one may
+/// lie in a hole of another).
 fn bored(f: Vec<Ring>, drills: &[Ring]) -> Vec<Ring> {
     if drills.is_empty() { return f; }
     let f = Fill::new(f);
-    let n = f.rings.len();
     let mut out: Vec<Ring> = vec![];
-    let mut near = vec![false; n];
-    let mut cut: Vec<(&Ring, Vec<u32>)> = vec![];
+    let mut near = vec![false; f.rings.len()];
+    // the drills that come near a ring of each piece
+    let mut by: BTreeMap<u32, Vec<&Ring>> = BTreeMap::new();
     for d in drills {
         let b = bounds(d.iter());
-        let mut by: Vec<u32> = vec![];
+        let mut of: Vec<u32> = vec![];
         for k in f.rows.row(b[1])..=f.rows.row(b[3]) {
-            for &(a, c, q, _) in &f.rows.side[f.rows.first[k] as usize..f.rows.first[k + 1] as usize] { if meet(&box_of(a, c, 0.0), &b, 1.0) && !by.contains(&q) { near[q as usize] = true; by.push(q); } }
+            for &(a, c, q, _) in &f.rows.side[f.rows.first[k] as usize..f.rows.first[k + 1] as usize] {
+                if meet(&box_of(a, c, 0.0), &b, 1.0) { near[q as usize] = true; if !of.contains(&f.of[q as usize]) { of.push(f.of[q as usize]); } }
+            }
         }
-        if !by.is_empty() { cut.push((d, by)); } else if f.at(d[0]).is_some() { out.push(cw(d)); }
+        if of.is_empty() && f.at(d[0]).is_some() { out.push(cw(d)); }
+        for p in of { by.entry(p).or_default().push(d); }
     }
-    // an outline that comes near is cut, with those of its holes that do; holes whose outline does not grow together with the drills
-    let solid = |q: usize| whole(&ccw(&f.rings[q]));
-    let edge: FxHashSet<u32> = (0..n).filter(|&q| near[q] && area(&f.rings[q]) > 0.0).map(|q| f.of[q]).collect();
-    let lone = |q: usize| !edge.contains(&f.of[q]);
-    let drill = |alone: bool| cut.iter().filter(move |c| c.1.iter().any(|&q| lone(q as usize) == alone)).map(|c| whole(c.0));
-    for q in 0..n { if !near[q] { out.push(f.rings[q].clone()); } }
-    let holes: Vec<Contour> = (0..n).filter(|&q| near[q] && lone(q)).map(solid).chain(drill(true)).collect();
-    // (what is hole there is turned into fill, and the other way round)
-    if !holes.is_empty() { out.extend(overlay(&holes, &[], OverlayRule::Subject, FillRule::NonZero).into_iter().flatten().map(|mut r| { r.reverse(); r })); }
-    let (outer, inner): (Vec<usize>, Vec<usize>) = (0..n).filter(|&q| near[q] && !lone(q)).partition(|&q| area(&f.rings[q]) > 0.0);
-    if !outer.is_empty() {
-        let c: Vec<Contour> = inner.into_iter().map(solid).chain(drill(false)).collect();
-        out.extend(overlay(&outer.into_iter().map(solid).collect::<Vec<_>>(), &c, OverlayRule::Difference, FillRule::NonZero).into_iter().flatten());
+    let mut rings: FxHashMap<u32, (Vec<Contour>, Vec<Contour>)> = FxHashMap::default();
+    for (q, r) in f.rings.iter().enumerate() {
+        if !near[q] { out.push(r.clone()); continue; }
+        let its = rings.entry(f.of[q]).or_default();
+        if area(r) > 0.0 { its.0.push(whole(r)); } else { its.1.push(whole(&ccw(r))); }
+    }
+    for (p, d) in by {
+        let (edge, mut holes) = rings.remove(&p).unwrap_or_default();
+        holes.extend(d.into_iter().map(|r| whole(r)));
+        if edge.is_empty() {            // (its outline stays: the holes grown together, each turned into one again)
+            out.extend(overlay(&holes, &[], OverlayRule::Subject, FillRule::NonZero).into_iter().flatten().map(|mut r| { r.reverse(); r }));
+        } else {
+            out.extend(overlay(&edge, &holes, OverlayRule::Difference, FillRule::NonZero).into_iter().flatten());
+        }
     }
     out.into_iter().filter(|r| r.len() > 2 && area(r).abs() > SLIVER).collect()
 }

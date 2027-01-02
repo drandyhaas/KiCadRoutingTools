@@ -56,11 +56,10 @@ def fill_board(board_file, out_file=None, project_from=None):
     if project_from:
         pcb.source_path = os.path.abspath(project_from)
     fills = fill_pours(**board_arrays(pcb))
-    islands, pours = {}, {}
+    islands = {}
     for i, z in enumerate(pcb.zones):
         islands.setdefault((z.uuid, z.layer), []).extend(r / NM for r in fills.islands(i))
-        pours.setdefault(z.uuid, []).append((i, z.layer))
-    text = _with_fills(read_board_text(board_file, quiet=True), fills, pours)
+    text = _with_fills(read_board_text(board_file, quiet=True), fills, pcb.zones)
     if out_file:
         with open(out_file, 'w', encoding='utf-8') as fh:
             fh.write(text)
@@ -75,15 +74,22 @@ def fill(pcb_data, board_file=None):
     return [fills.pieces(i) for i in range(len(fills))]
 
 
-def _with_fills(text, fills, pours):
-    """The board's TEXT with the fills of its POURS, {uuid: [(its number, its layer)]}, in their blocks."""
-    out, at = [], 0
+def _with_fills(text, fills, zones):
+    """The board's TEXT with the FILLS of its ZONES in their blocks. Both stand in the same order, one zone for each layer of a
+    block; an old file's have no uuid, and a copied one has that of the first."""
+    out, at, i = [], 0, 0
     for start, _, _ in _iter_zone_spans(text):
         stop = find_matching_paren(text, start)
         block = text[start:stop]
-        mine = pours.get(uuid_or_tstamp(block.split('(polygon', 1)[0]))
+        head = block.split('(polygon', 1)[0]
+        mine = []
+        if '(keepout' not in head:      # (an area with rules, no pour)
+            while i < len(zones) and zones[i].uuid == uuid_or_tstamp(head) and (not mine or zones[i].polygon == zones[i - 1].polygon) \
+                    and zones[i].layer not in [l for _, l in mine]:
+                mine.append((i, zones[i].layer))
+                i += 1
         if not mine:
-            continue                    # (an area with rules, no pour)
+            continue
         tab = text[text.rfind('\n', 0, start) + 1:start]
         body = re.sub(r'\(fill\b(?:\s+(?:yes|no)\b)?', '(fill yes', _without_fills(block)[:-1].rstrip(), count=1)
         out += [text[at:start], body, '\n', *(fills.text(i, layer, tab + '\t') for i, layer in mine), tab, ')']
@@ -173,7 +179,7 @@ def board_arrays(pcb_data, board_file=None):
     plates    a filled drawing: its ring, layers
     bans      where no pour may be: the ring of its outline, how many rings with its holes' behind it, layers
     free      a drawing that is copper of a net as well: 0 a track or 1 a plate, its number, the net
-    zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads, relief, spoke width, islands (0 go, 1 stay, 2
+    zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads (JOIN; 4 a teardrop), relief, spoke width, islands (0 go, 1 stay, 2
               go below the area), that area in mm2, the board edge's clearance
     asked     see `_asked`"""
     if board_file:
@@ -292,7 +298,7 @@ def board_arrays(pcb_data, board_file=None):
     rank = {i: k for k, i in enumerate(sorted(range(len(pcb_data.zones)), key=lambda i: (pcb_data.zones[i].priority or 0, pcb_data.zones[i].uuid.lower(), i)))}
     other = {}          # (a pour on a layer without copper meets none of the copper)
     zones = [(num[z.layer] if z.layer in num else other.setdefault(z.layer, len(layers) + len(other)), z.net_id, rank[i],
-              (z.clearance or 0) * NM, or_else(z.min_thickness, .25) * NM, JOIN[z.pad_connection or 'thermal'],
+              (z.clearance or 0) * NM, or_else(z.min_thickness, .25) * NM, 4 if z.teardrop else JOIN[z.pad_connection or 'thermal'],
               or_else(z.thermal_gap, model.KICAD_THERMAL_GAP) * NM, or_else(z.thermal_bridge_width, model.KICAD_THERMAL_WIDTH) * NM, z.island_removal_mode, z.island_area_min,
               (model.zone_edge_gap(pcb_data, z.net_id, z.layer) if ruled else edge_rule) * NM) for i, z in enumerate(pcb_data.zones)]
     outline, outer, cutouts = board_edge_geometry(info, rect_ring=True)
