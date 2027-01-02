@@ -636,12 +636,17 @@ impl Board {
         for (i, z) in self.zones.iter().enumerate() {
             let Some(f) = fills[i].as_ref().filter(|f| f.n > 0 && poured.contains(&z.net)) else { continue };
             let b = bounds(f.rings.iter().flatten());
+            let boxes: Vec<Box4> = f.pieces().iter().map(|p| bounds(p[0].iter())).collect();
             // the pieces and the copper they lie on
             for it in &its {
                 if it.net != z.net || it.layers >> z.layer & 1 == 0 || !meet(&it.bx, &b, 0.0) { continue; }
+                // (a pad without its ring here is held by what comes to its hole, and not by what lies in it)
+                let bare = it.pad && self.pads[it.id as usize].ring >> z.layer & 1 == 0;
+                let drill = if bare { let h = self.pads[it.id as usize].hole; box_of(h.0, h.1, h.2 + 1000.0) } else { [0.0; 4] };
+                let within = |p: u32| { let q = &boxes[p as usize]; bare && q[0] >= drill[0] && q[1] >= drill[1] && q[2] <= drill[2] && q[3] <= drill[3] };
                 let mid = match &it.form { Form::Cap(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), Form::Box(c, ..) => *c, Form::Poly(q) => self.rings[*q][0] };
-                if let Some(p) = f.at(mid) { l.join(first[i] + p, it.id); }
-                f.near(&it.bx, |a, c, p| if self.meets(&Form::Cap(a, c, 0.0), &it.form) { l.join(first[i] + p, it.id); });
+                if let Some(p) = f.at(mid).filter(|&p| !within(p)) { l.join(first[i] + p, it.id); }
+                f.near(&it.bx, |a, c, p| if !within(p) && self.meets(&Form::Cap(a, c, 0.0), &it.form) { l.join(first[i] + p, it.id); });
             }
             // the pieces of two pours of one net that touch
             for (j, o) in self.zones.iter().enumerate().skip(i + 1) {
