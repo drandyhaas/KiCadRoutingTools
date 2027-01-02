@@ -21,13 +21,15 @@ import math
 import os
 import re
 import sys
+from dataclasses import replace
 
 import numpy as np
+from shapely import Polygon
 
 import margin_layer
 import plane_fill_model as model
 from check_drc import board_design_rules, board_edge_geometry, graphic_own_pad_nets
-from connectivity import copper_reaches_pad_hole, pad_unflashed_layers
+from connectivity import pad_unflashed_layers
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
 from kicad_exact_fill import _without_fills
@@ -129,26 +131,32 @@ def _disc(ring):
     return (tuple(c), float(r.mean())) if np.ptp(r) < 2e-5 and np.ptp(sides) < 4e-5 else None
 
 
-def _asked(pcb_data, pads, hole_rule, edge_rule):
-    """What the clearance rules beside the board set, in place of the clearances: rows of pour, kind (0 a track, 1 a via, 2 a
-    via's hole, 3 a pour: by net; 4 a pad, 5 its hole: by its number), which, nm."""
+def _asked(pcb_data, laid, pads, hole_rule, edge_rule):
+    """What the clearance rules beside the board set, in place of the clearances: rows of pour, kind, which, nm. By net: 0 a track, 1 a via,
+    2 a via's hole, 3 a pour. By its number: 4 a pad, 5 its hole; and where a rule goes by a courtyard or an area (`_placed`), 6 a track
+    (LAID: the track of each row), 7 a via, 8 its hole, 9 a pour."""
     rows, held, at = [], {}, None
     for i, z in enumerate(pcb_data.zones):
         nc = model.zone_net_clearances(pcb_data, z)
         if not isinstance(nc, model._Asked):
             continue
-        for k, kind in enumerate(('track', 'via', 'hole')):
-            rows += [(i, k, n, mm * NM) for n, mm in model._ruled(nc)[kind].items()]
-        others = {o.net_id for o in pcb_data.zones if o.layer == z.layer and o.net_id != z.net_id}
-        rows += [(i, 3, n, mm * NM) for n in others if (mm := nc.of(n, 'zone')) is not None]
-        # the pads that come as near as any rule asks
         if at is None:
+            # the pads that come as near as any rule asks
             at = np.array([(p.global_x, p.global_y, math.hypot(p.size_x, p.size_y) / 2 + (p.drill or 0)) for p in pads]).reshape(-1, 3)
             far = max([float((r.constraints.get(k) or {}).get('min') or 0) for r in nc.rules.rules for k in ('clearance', 'hole_clearance')] + [edge_rule])
+            placed = _placed(pcb_data, nc.rules, laid, far)
+        if placed:
+            nc, more = placed(i, z, nc)
+            rows += [(i, *row) for row in more]
+        else:
+            for k, kind in enumerate(('track', 'via', 'hole')):
+                rows += [(i, k, n, mm * NM) for n, mm in model._ruled(nc)[kind].items()]
+            others = {o.net_id for o in pcb_data.zones if o.layer == z.layer and o.net_id != z.net_id}
+            rows += [(i, 3, n, mm * NM) for n in others if (mm := nc.of(n, 'zone')) is not None]
         ring = np.array(z.polygon, float)
         lo, hi = ring.min(0) - far, ring.max(0) + far
         near = (at[:, 0] + at[:, 2] >= lo[0]) & (at[:, 0] - at[:, 2] <= hi[0]) & (at[:, 1] + at[:, 2] >= lo[1]) & (at[:, 1] - at[:, 2] <= hi[1])
-        said = held.setdefault((z.net_id, z.layer), {})
+        said = held.setdefault((nc.at, z.layer), {})
         for k in np.flatnonzero(near).tolist():
             p = pads[k]
             if p.net_id == z.net_id and p.net_id:
@@ -158,6 +166,47 @@ def _asked(pcb_data, pads, hole_rule, edge_rule):
                 said[k] = nc.of_pad(p), None if hole == hole_rule else max(hole, edge_rule) if _unplated_slot(p) else hole
             rows += [(i, 4 + j, k, mm * NM) for j, mm in enumerate(said[k]) if mm is not None]
     return rows
+
+
+def _placed(pcb_data, rules, laid, far):
+    """Where a clearance rule goes by a part's courtyard or a rule area, each thing is asked by itself: f(a pour's number, the pour, its
+    clearances) -> (the same, which read the pads so too; the rows of the tracks, vias and pours near it). A pour whose outline comes
+    over a courtyard is in it, for all it meets and wherever that lies; in an area it never is. None where no rule goes by a place."""
+    kinds = 'clearance', 'hole_clearance'
+    yards, areas = rules.courtyard_index(pcb_data, rules.source, kinds=kinds), rules.area_index(pcb_data)
+    if yards is None and areas is None:
+        return None
+
+    def pour(z):
+        ring = Polygon(z.polygon, [q for q in z.holes or () if len(q) > 2]).buffer(0)
+        over = frozenset((ref, lib, side) for ref, lib, side, g, _ in yards.parts if g.intersects(ring) and g.intersection(ring).area > 0) if yards else None
+        return replace(rules.item_for_net(z.net_id, type='zone', layer=z.layer), courtyards=over, area_layers=frozenset(), area_enclosed=frozenset())
+
+    class Read(model._Asked):
+        def of_pad(self, pad):
+            return None if pad.local_clearance else self._asked(rules.pad_item(pad, yards))
+
+        def hole_of_pad(self, pad, board):
+            mm = self._asked(rules.pad_item(pad, yards), 'hole_clearance')
+            return board if mm is None else mm
+
+    pours = [pour(z) for z in pcb_data.zones]
+    tracks = [rules.track_item(s, yards) for s in laid]
+    vias = [rules.via_item(v, yards) for v in pcb_data.vias]
+    box = np.array([(min(s.start_x, s.end_x), min(s.start_y, s.end_y), max(s.start_x, s.end_x), max(s.start_y, s.end_y), s.width) for s in laid], float).reshape(-1, 5)
+    disc = np.array([(v.x, v.y, v.x, v.y, v.size) for v in pcb_data.vias], float).reshape(-1, 5)
+
+    def near(b, ring):
+        lo, hi = ring.min(0) - far, ring.max(0) + far
+        return np.flatnonzero((b[:, 2] + b[:, 4] >= lo[0]) & (b[:, 0] - b[:, 4] <= hi[0]) & (b[:, 3] + b[:, 4] >= lo[1]) & (b[:, 1] - b[:, 4] <= hi[1])).tolist()
+
+    def asked(i, z, nc):
+        nc, ring = Read(nc, rules, pours[i]), np.array(z.polygon, float)
+        its = [(6, k, tracks[k], 'clearance') for k in near(box, ring) if laid[k].layer == z.layer]
+        its += [(kind, k, vias[k], what) for k in near(disc, ring) for kind, what in ((7, 'clearance'), (8, 'hole_clearance'))]
+        its += [(9, k, o, 'clearance') for k, o in enumerate(pours) if pcb_data.zones[k].layer == z.layer]
+        return nc, [(kind, k, mm * NM) for kind, k, item, what in its if item.net_id != z.net_id and (mm := nc._asked(item, what)) is not None]
+    return asked
 
 
 def _bent(segments):
@@ -210,8 +259,8 @@ def board_arrays(pcb_data, board_file=None):
     the stack (a track's and a pour's as that place itself), one row each:
     tracks    x1, y1, x2, y2, half the width, layer, net (a drawing's lines too, net 0)
     vias      x, y, radius, hole's radius, net, layers
-    pads      net, its own clearance, its hole x1, y1, x2, y2, radius, the hole's clearance, layers, the layers its ring is
-              on for other nets, how it is joined (JOIN), its relief, spoke width and angle (NaN: as the pour says), its turn,
+    pads      net, its own clearance, its hole x1, y1, x2, y2, radius, the hole's clearance, layers, those it has a ring on
+              whether it is used there or not, how it is joined (JOIN), its relief, spoke width and angle (NaN: as the pour says), its turn,
               whether it is round, its two sides, the middle of its copper, whether it is plated through
     forms     a pad's copper: pad, layers, kind, and for 0 a capsule x1, y1, x2, y2, radius; for 1 a rectangle its middle, half
               sides, direction, corner radius; for 2 the number of its ring
@@ -261,7 +310,7 @@ def board_arrays(pcb_data, board_file=None):
     edge_rule = model.board_edge_rule(pcb_data) if ruled else float(or_else(rules.get('min_copper_edge_clearance'), model.KICAD_FACTORY_EDGE_CLEARANCE))
 
     # tracks and drawings; one of a part that ties pads is copper of every net whose pad of that part it touches
-    tracks, plates, free, drawn, tied, bent = [], [], [], set(), {}, _bent(pcb_data.segments)
+    tracks, laid, plates, free, drawn, tied, bent = [], [], [], [], set(), {}, _bent(pcb_data.segments)
     own = graphic_own_pad_nets(pcb_data)
     for s in pcb_data.segments:
         if s.graphic and s.owner_ref in pcb_data.footprints and pcb_data.footprints[s.owner_ref].net_tie_groups:
@@ -287,6 +336,7 @@ def board_arrays(pcb_data, board_file=None):
                 plates.append((ring(s.graphic_ring), 1 << num[s.layer]))
             free += [(0, len(tracks), n) for n in nets]
         tracks.append((*(v * NM for v in ends), half * NM, num[s.layer], s.net_id))
+        laid.append(s)
     vias = [(v.x * NM, v.y * NM, v.size * NM / 2, (v.drill or 0) * NM / 2, v.net_id, every if v.via_type == 'through' else mask([l for l in layers if via_on_layer(v, l)]))
             for v in pcb_data.vias]
 
@@ -294,15 +344,11 @@ def board_arrays(pcb_data, board_file=None):
     for p in (p for of_net in pcb_data.pads_by_net.values() for p in of_net):
         k, hole = len(pads), (0.0,) * 5
         on = 0 if p.pad_type == 'np_thru_hole' and _bare_hole(p) else mask(p.layers)
-        # the layers on which other nets find its ring: an unused one is left out where nothing of its net comes to the hole
-        there = on
+        # the layers on which it has its ring whatever there is: the compiled side adds those where an unused one is used
+        there = on & ~mask(pad_unflashed_layers(p, layers))
         if p.drill:
             (ax, ay), (bx, by), r = pad_drill_capsule(p)
             hole = (ax * NM, ay * NM, bx * NM, by * NM, r * NM)
-            for l in pad_unflashed_layers(p, layers):
-                if not any(s.layer == l and s.net_id == p.net_id and (copper_reaches_pad_hole(s.start_x, s.start_y, s.width / 2, p) or copper_reaches_pad_hole(s.end_x, s.end_y, s.width / 2, p))
-                           for s in pcb_data.segments):
-                    there &= ~(1 << num[l])
         gap = max(p.local_clearance or 0.0, hole_rule, edge_rule if _unplated_slot(p) else 0.0)
         said = [math.nan if v is None else v for v in (p.thermal_gap, p.thermal_bridge_width, p.thermal_bridge_angle)]
         pads.append((p.net_id, (p.local_clearance or 0) * NM, *hole, gap * NM, on, there, JOIN[p.zone_connection], said[0] * NM, said[1] * NM, said[2], math.radians(p.rect_rotation or 0.0),
@@ -364,7 +410,7 @@ def board_arrays(pcb_data, board_file=None):
 
     return dict(
         tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 21), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 4), free=table(free, 3),
-        zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, held, hole_rule, edge_rule) if ruled else [], 4),
+        zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, laid, held, hole_rule, edge_rule) if ruled else [], 4),
         outlines=[whole(q) for q in outer or ()], cutouts=[whole(q) for q in cutouts],
         edges=table([(*a, *b) for a, b in _edge_lines(at) or [s for q in outline for s in zip(q, [*q[1:], q[0]])] if a != b], 4) * NM,
         net_gap=net_gap, least=float(rules.get('min_clearance') or 0) * NM, hole_gap=hole_rule * NM, max_error=float(rules.get('max_error') or MAX_ERROR) * NM)

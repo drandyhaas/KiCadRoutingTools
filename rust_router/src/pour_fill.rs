@@ -53,7 +53,8 @@ pub(crate) struct Pad {
     pub(crate) size: Pt,
     pub(crate) at: Pt,
     pub(crate) plated: bool,
-    /// the layers on which other nets find its ring (an unused one may be left out); its own net's pours see it on all its layers
+    /// the layers on which other nets find its ring: those it has in any case, and (`flash`) those where it is used; its own net's
+    /// pours see it on all its layers
     pub(crate) ring: u64,
 }
 /// A piece of copper: a capsule, a rectangle (middle, half sides, direction, corner radius), or a ring of the board's list.
@@ -82,6 +83,10 @@ pub(crate) const VIA_HOLE: u32 = 2;
 pub(crate) const POUR: u32 = 3;
 pub(crate) const PAD: u32 = 4;
 pub(crate) const PAD_HOLE: u32 = 5;
+pub(crate) const TRACK_AT: u32 = 6;
+pub(crate) const VIA_AT: u32 = 7;
+pub(crate) const VIA_HOLE_AT: u32 = 8;
+pub(crate) const POUR_AT: u32 = 9;
 
 #[derive(Default)]
 pub(crate) struct Board {
@@ -474,13 +479,15 @@ impl Board {
     fn keeps(&self, z: &Zone, f: &mut dyn FnMut(&Form, f64, f64)) {
         let on = 1u64 << z.layer;
         let own = |net: i32| net == z.net && net > 0;
+        // (a rule by a place holds for the thing itself)
+        let placed = |what: u32, i: usize| z.asked.get(&(what, i as i32)).copied();
         for (i, t) in self.tracks.iter().enumerate() {
-            if t.layer == z.layer && !own(t.net) && !(!self.free.is_empty() && self.free.contains(&(0, i as u32, z.net))) { f(&Form::Cap(t.a, t.b, t.h), self.gap(z, TRACK, t.net), 8.0); }
+            if t.layer == z.layer && !own(t.net) && !(!self.free.is_empty() && self.free.contains(&(0, i as u32, z.net))) { f(&Form::Cap(t.a, t.b, t.h), placed(TRACK_AT, i).unwrap_or_else(|| self.gap(z, TRACK, t.net)), 8.0); }
         }
-        for v in &self.vias {
+        for (i, v) in self.vias.iter().enumerate() {
             if v.layers & on == 0 || own(v.net) { continue; }
-            let hole = if v.hole > 0.0 { v.hole + z.asked.get(&(VIA_HOLE, v.net)).copied().unwrap_or(self.hole_gap) } else { 0.0 };
-            f(&Form::Cap(v.at, v.at, 0.0), (v.r + self.gap(z, VIA, v.net)).max(hole), 8.0);
+            let hole = if v.hole > 0.0 { v.hole + placed(VIA_HOLE_AT, i).or_else(|| z.asked.get(&(VIA_HOLE, v.net)).copied()).unwrap_or(self.hole_gap) } else { 0.0 };
+            f(&Form::Cap(v.at, v.at, 0.0), (v.r + placed(VIA_AT, i).unwrap_or_else(|| self.gap(z, VIA, v.net))).max(hole), 8.0);
         }
         for &(a, b) in &self.edges { f(&Form::Cap(a, b, 0.0), z.edge, 8.0); }
         for (pi, p) in self.pads.iter().enumerate() {
@@ -496,8 +503,11 @@ impl Board {
         }
     }
 
-    /// How far two pours of different nets stay apart.
-    fn apart(&self, z: &Zone, o: &Zone) -> f64 { z.asked.get(&(POUR, o.net)).copied().unwrap_or_else(|| self.gap(z, NONE, o.net).max(o.clearance)) }
+    /// How far the pour stays from the pour `j`, of another net.
+    fn apart(&self, z: &Zone, j: usize) -> f64 {
+        let o = &self.zones[j];
+        z.asked.get(&(POUR_AT, j as i32)).or_else(|| z.asked.get(&(POUR, o.net))).copied().unwrap_or_else(|| self.gap(z, NONE, o.net).max(o.clearance))
+    }
 
     /// The form grown by w, into k, and what its round goes by; None for one that is not convex.
     fn grown(&self, f: &Form, w: f64, least: f64, k: &mut Ring) -> Option<Round> {
@@ -530,9 +540,9 @@ impl Board {
             if self.grown(form, w + MORE, least, &mut k).is_none() { if let Form::Poly(q) = form { rounded(&ccw(&self.rings[*q]), w + MORE, self.e, &mut k); } }
             bad.push(whole(&ccw(&k)));
         });
-        for (o, h) in self.zones.iter().zip(above) {
+        for (j, (o, h)) in self.zones.iter().zip(above).enumerate() {
             let Some(h) = h.as_ref().filter(|h| h.n > 0 && o.layer == z.layer && o.net != z.net && o.rank > z.rank) else { continue };
-            let w = self.apart(z, o);
+            let w = self.apart(z, j);
             let hb = wide(&bounds(h.rings.iter().flatten()), w);
             if !meet(&hb, &b, 0.0) { continue; }
             for (r, &q) in f.rings.iter().zip(&f.of) { if q != NONE {
@@ -550,9 +560,9 @@ impl Board {
         bad
     }
 
-    /// Lays everything the pour keeps clear of, and round its own pads the reliefs, which it gives back: the pad, the ring. And the
-    /// holes of those pads that are still to be cut out of the fill, and whether the pour is opened twice.
-    fn lay(&self, z: &Zone, ground: &[Ring], above: &[Option<Fill>], bx: &Box4, r: f64, g: &mut Ground) -> (Vec<(u32, Ring)>, Vec<Ring>, bool) {
+    /// Lays everything the pour keeps clear of, and round its own pads the reliefs, which it gives back: the pad, the ring, whether the
+    /// pad has spokes. And the holes of those pads that are still to be cut out of the fill, and whether the pour is opened twice.
+    fn lay(&self, z: &Zone, ground: &[Ring], above: &[Option<Fill>], bx: &Box4, r: f64, g: &mut Ground) -> (Vec<(u32, Ring, bool)>, Vec<Ring>, bool) {
         let on = 1u64 << z.layer;
         let all = KEEP | RELIEF | PIECE;
         let higher: Vec<(usize, &Zone, &Fill)> = self.zones.iter().enumerate().filter(|(_, o)| o.layer == z.layer && o.net != z.net && o.rank > z.rank)
@@ -590,27 +600,26 @@ impl Board {
             if twice { g.convex(&k, PIECE | UPPER, Round::Seg(a, b)); } else { drills.push(k); }
         }
         // the copper of its own pads
-        let mut reliefs: Vec<(u32, Ring)> = vec![];
+        let mut reliefs: Vec<(u32, Ring, bool)> = vec![];
         for (pi, ls, f) in &self.forms {
             let p = &self.pads[*pi as usize];
             if ls & on == 0 || !own(p.net) { continue; }
-            let (w, class) = match self.joined(z, p) {
+            // (one that is not joined is kept off; a spoke of another pad parts that as it parts a relief)
+            let (w, spokes) = match self.joined(z, p) {
                 2 => continue,
                 1 if !reaches[*pi as usize] => continue,
-                1 => (if p.gap.is_nan() { z.gap } else { p.gap }, RELIEF),
-                _ => (z.clearance + MORE, KEEP),
+                1 => (if p.gap.is_nan() { z.gap } else { p.gap }, true),
+                _ => (z.clearance + MORE, false),
             };
             if !near(&self.form_box(f), w) { continue; }
             if let Some(core) = self.grown(f, w, 16.0, &mut k) {
-                if class == RELIEF { reliefs.push((*pi, k.clone())); }
-                g.convex(&k, class, core);
+                reliefs.push((*pi, k.clone(), spokes));
+                g.convex(&k, RELIEF, core);
             } else if let Form::Poly(q) = f {
-                let q = ccw(&self.rings[*q]);
+                // (an outline of its own, to be parted)
                 id += 1;
-                if class == KEEP { g.region(&simple(vec![whole(&q)]), Off::Outside(w, tangents_of(w, self.e)), false, KEEP, true, id); continue; }
-                // (its relief is an outline of its own, to be parted by the spokes)
-                rounded(&q, w, self.e, &mut k);
-                if let Some(c) = simple(vec![whole(&k)]).into_iter().next() { g.region(&[c.clone()], Off::Nothing, false, RELIEF, true, id); reliefs.push((*pi, c)); }
+                rounded(&ccw(&self.rings[*q]), w, self.e, &mut k);
+                if let Some(c) = simple(vec![whole(&k)]).into_iter().next() { g.region(&[c.clone()], Off::Nothing, false, RELIEF, true, id); reliefs.push((*pi, c, spokes)); }
             }
         }
         for (i, (q, ls)) in self.plates.iter().enumerate() {
@@ -625,8 +634,8 @@ impl Board {
         }
         for q in &self.cutouts { if near(&bounds(q.iter()), 0.0) { id += 1; g.region(&simple(vec![whole(&ccw(q))]), Off::Nothing, false, KEEP, true, id); } }
         // the fills of the higher pours of other nets
-        for &(j, o, f) in &higher {
-            let w = self.apart(z, o) + MORE + self.e;
+        for &(j, _, f) in &higher {
+            let w = self.apart(z, j) + MORE + self.e;
             if meet(&bounds(f.rings.iter().flatten()), bx, w + r) { g.region(&f.rings, Off::Inside(w, corners_of(w, self.e).max(8.0)), false, KEEP | UPPER, true, 1_000_000 + j as u64); }
         }
         (reliefs, drills, twice)
@@ -634,9 +643,9 @@ impl Board {
 
     /// The reliefs as they are cut: each less the spokes over it. A spoke is drawn where its end, half the least width past the
     /// relief, lies in the fill, or in a spoke of another pad.
-    fn bridge(&self, z: &Zone, reliefs: &[(u32, Ring)], drawn: &mut Option<Vec<bool>>, g: &mut Ground) {
+    fn bridge(&self, z: &Zone, reliefs: &[(u32, Ring, bool)], drawn: &mut Option<Vec<bool>>, g: &mut Ground) {
         let mut all: Vec<Spoke> = vec![];
-        for (pi, _) in reliefs {
+        for (pi, ..) in reliefs.iter().filter(|r| r.2) {
             let p = &self.pads[*pi as usize];
             let width = (if p.width.is_nan() { z.width } else { p.width }).min(p.size.0).min(p.size.1);
             if width < z.mw { continue; }
@@ -663,7 +672,7 @@ impl Board {
         *drawn = Some(on);
         let mut id = 10_000u64;
         let piece = |g: &mut Ground, p: &Ring| if p.len() > 2 { g.convex(p, PIECE, Round::Nothing); };
-        for (pi, rel) in reliefs {
+        for (pi, rel, _) in reliefs {
             let rel = ccw(rel);
             let bx = bounds(rel.iter());
             let own: Vec<&Spoke> = there.iter().filter(|t| t.0.pad == *pi).map(|t| t.0).collect();
@@ -757,8 +766,37 @@ impl Board {
         if keep.iter().all(|&b| b) { None } else { Some(f.only(&keep)) }
     }
 
+    /// Gives a pad without its unused rings back those that are used: on every layer of a thing of its net that touches it, by its hole
+    /// or by a ring it has in any case; and where the uppermost of the pours over its middle is its net's.
+    fn flash(&mut self) {
+        let has: Vec<u64> = self.pads.iter().map(|p| p.ring).collect();
+        for i in 0..self.pads.len() {
+            let p = &self.pads[i];
+            let (bare, net) = (p.layers & !p.ring, p.net);
+            if bare == 0 || net <= 0 || !p.plated { continue; }
+            let hole = Form::Cap(p.hole.0, p.hole.1, p.hole.2);
+            let its: Vec<(u64, &Form)> = self.forms.iter().filter(|f| f.0 as usize == i).map(|f| (f.1 & has[i], &f.2)).collect();
+            let bx = its.iter().map(|f| self.form_box(f.1)).fold(self.form_box(&hole), |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+            let on = |f: &Form, ls: u64| meet(&self.form_box(f), &bx, 0.0) && (self.meets(f, &hole) || its.iter().any(|(l, g)| l & ls != 0 && self.meets(f, g)));
+            let mut ring = 0u64;
+            for t in &self.tracks { if t.net == net && bare >> t.layer & 1 == 1 && on(&Form::Cap(t.a, t.b, t.h), 1 << t.layer) { ring |= 1 << t.layer; } }
+            for v in &self.vias { if v.net == net && v.layers & bare != 0 && on(&Form::Cap(v.at, v.at, v.r), v.layers) { ring |= v.layers; } }
+            for (j, ls, f) in &self.forms {
+                let ls = ls & has[*j as usize];
+                if *j as usize != i && self.pads[*j as usize].net == net && ls & bare != 0 && on(f, ls) { ring |= ls; }
+            }
+            let mid = ((p.hole.0 .0 + p.hole.1 .0) / 2.0, (p.hole.0 .1 + p.hole.1 .1) / 2.0);
+            for l in (0..64).filter(|l| bare >> l & 1 == 1) {
+                let over = self.zones.iter().filter(|z| z.layer == l && !z.rings.is_empty() && inside(&z.rings[0], mid) && !z.rings[1..].iter().any(|q| inside(q, mid))).max_by_key(|z| z.rank);
+                if over.is_some_and(|z| z.net == net) { ring |= 1 << l; }
+            }
+            self.pads[i].ring |= ring & bare;
+        }
+    }
+
     /// The fill of every pour, in the order of `zones`. An error names the pour whose edge did not close, which none should.
-    pub(crate) fn fills(&self) -> Result<Vec<Fill>, String> {
+    pub(crate) fn fills(&mut self) -> Result<Vec<Fill>, String> {
+        self.flash();
         let n = self.zones.len();
         let mut rank: Vec<usize> = (0..n).collect();
         rank.sort_by_key(|&i| -self.zones[i].rank);
