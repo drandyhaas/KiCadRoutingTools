@@ -13,12 +13,12 @@ is asked again and the two fills are held against each other, edge to edge.
 - two pours of one priority: the one with the larger uuid keeps its ground;
 - an outline that runs out along a line and back on it.
 
-And `fill_board` writes the board with them: read back from the file each island is there, as large, its holes cut open.
+And `fill_board` writes the board with them: read back from the file each island is there, as large, its holes cut open. A
+clearance rule beside the board holds in place of the pour's own clearance, but not one of a file that KiCad refuses.
 
     python3 tests/test_pour_fill.py
 """
 import json
-import math
 import os
 import sys
 import tempfile
@@ -101,16 +101,12 @@ def size(piece):
     return sum(area(r) * (1 if k == 0 else -1) for k, r in enumerate(piece))
 
 
-#: the plated pads on spokes, and their radius: round their holes the two fills differ by up to 0.05 mm, on the pads' own copper
-ON_SPOKES, RADIUS = [(20, 6), (34, 8)], 0.8
-
-
 def far(a, b):
-    """How far the corners of the rings A lie from the sides of the rings B at most, those on a pad on spokes aside."""
+    """How far the corners of the rings A lie from the sides of the rings B at most."""
     sides = np.array([(*p, *q) for r in b for p, q in zip(r, [*r[1:], r[0]]) if p != q])
     d = sides[:, 2:] - sides[:, :2]
     worst = 0.0
-    for p in (p for r in a for p in r if all(math.dist(p, c) > RADIUS for c in ON_SPOKES)):
+    for p in (p for r in a for p in r):
         v = np.array(p) - sides[:, :2]
         t = np.clip((v * d).sum(1) / (d * d).sum(1), 0, 1)
         worst = max(worst, float(np.hypot(*(v - t[:, None] * d).T).min()))
@@ -126,7 +122,7 @@ def main():
         ours = {n: [[[(x / 1e6, y / 1e6) for x, y in r.tolist()] for r in piece] for piece in fill] for n, fill in zip(POURS, pour_fill.fill(parse_kicad_pcb(path)))}
         for n, (pieces, mm2) in KICAD.items():
             got = len(ours[n]), sum(map(size, ours[n]))
-            assert got[0] == pieces and abs(got[1] - mm2) < 0.02, f'{n}: {got[0]} pieces of {got[1]:.4f} mm2, KiCad {pieces} of {mm2}'
+            assert got[0] == pieces and abs(got[1] - mm2) < 0.002, f'{n}: {got[0]} pieces of {got[1]:.4f} mm2, KiCad {pieces} of {mm2}'
             print(f'PASS {n}: {got[0]} pieces, {got[1]:.4f} mm2, KiCad {mm2}')
         filled = os.path.join(folder, 'filled.kicad_pcb')
         islands, text = pour_fill.fill_board(path, filled)
@@ -140,6 +136,13 @@ def main():
             got = sorted(map(area, back[net, 'F.Cu']))
             assert len(got) == len(want) and all(abs(a - b) < 1e-4 for a, b in zip(got, want)), f'{net}: {got} in the file, {want} made'
         print(f'PASS the board written with them: {sum(map(len, back.values()))} islands in the file, as large as they were made')
+        for more, kept in (('', False), (' (constraint via_hole (min 0.2mm))', True)):          # (a constraint KiCad does not know)
+            with open(path[:-9] + 'kicad_dru', 'w', encoding='utf-8') as f:
+                f.write(f'(version 1)\n(rule "wide" (constraint clearance (min 0.4mm)){more})\n')
+            first = sum(map(size, next(iter([[[(x / 1e6, y / 1e6) for x, y in r.tolist()] for r in piece] for piece in fill] for fill in pour_fill.fill(parse_kicad_pcb(path))))))
+            assert (abs(first - KICAD['knock-outs'][1]) < 0.002) == kept, f'with the rule{more}: {first:.4f} mm2'
+        os.remove(path[:-9] + 'kicad_dru')
+        print('PASS a clearance rule holds, and none of a file that KiCad refuses')
         theirs = refill_islands(path)
         if theirs is None:
             print('SKIP the edges beside those of KiCad: no KiCad here')

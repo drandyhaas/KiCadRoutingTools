@@ -7,14 +7,15 @@ by how much, how its pads are joined and which pieces stay was measured on KiCad
 made for it.
 
 Where the two differ:
-- the hole of a pad on spokes is cut before the thin parts are taken out and not after: up to 0.08 mm, on the pad's own ring;
+- a neck a little thinner than the least width, which KiCad joins or not by an order of its own: two of a hundred or so, and
+  where it cannot be told, ours is open;
 - a piece within a micrometre or so of the least width may stay in the one and go in the other;
-- a neck a little thinner than the least width, which KiCad joins or not by an order of its own where several lie in a row;
 - two pours of one net that overlap grow together here also where a pour of another net comes between them in priority;
 - a pad without its unused rings, in another net's pour, where a pour of its own net reaches its hole.
 What is not read, and so not filled as KiCad does: hatched pours and smoothed corners, copper text, a via without its unused
 rings, a `.kicad_dru` rule on spokes or on how a pad is joined, an alignment target drawn on the board's edge.
 """
+import copy
 import json
 import math
 import os
@@ -24,7 +25,7 @@ import sys
 import numpy as np
 
 import plane_fill_model as model
-from check_drc import board_edge_geometry, graphic_own_pad_nets
+from check_drc import board_design_rules, board_edge_geometry, graphic_own_pad_nets
 from connectivity import copper_reaches_pad_hole, pad_unflashed_layers
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
@@ -174,8 +175,16 @@ def board_arrays(pcb_data, board_file=None):
     zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads, relief, spoke width, islands (0 go, 1 stay, 2
               go below the area), that area in mm2, the board edge's clearance
     asked     see `_asked`"""
-    path = board_file or getattr(pcb_data, 'source_path', '') or ''
+    if board_file:
+        # (the same board, read beside that file's project and rules)
+        pcb_data = copy.copy(pcb_data)
+        pcb_data.source_path = os.path.abspath(board_file)
+        for held in ('_zone_edge_rules', '_zone_rule_clearances', '_board_design_rules'):
+            vars(pcb_data).pop(held, None)
+    path = getattr(pcb_data, 'source_path', '') or ''
     rules, default = _project(path)
+    # a file of rules that KiCad finds a fault in it does not load at all: then none of them holds for a fill
+    ruled = not getattr(board_design_rules(pcb_data), 'model_refused', None)
     info = pcb_data.board_info
     layers = info.copper_layers
     num = {l: i for i, l in enumerate(layers)}
@@ -189,6 +198,9 @@ def board_arrays(pcb_data, board_file=None):
             m |= 1 << num[l] if l in num else 1 | 1 << len(layers) - 1 if l in ('F&B.Cu', 'F&B') else 0
         return m
 
+    def or_else(v, other):
+        return other if v is None else v
+
     rings = []
 
     def ring(points):
@@ -197,7 +209,8 @@ def board_arrays(pcb_data, board_file=None):
 
     classes = net_clearance_map_by_id(path, {n.net_id: n.name for n in pcb_data.nets.values()}) if path else {}
     net_gap = [classes.get(i, default) * NM for i in range(max(pcb_data.nets, default=0) + 1)]
-    hole_rule, edge_rule = model.kicad_fill_hole_clearance(pcb_data, board_file), model.board_edge_rule(pcb_data)
+    hole_rule = model.kicad_fill_hole_clearance(pcb_data)
+    edge_rule = model.board_edge_rule(pcb_data) if ruled else float(or_else(rules.get('min_copper_edge_clearance'), model.KICAD_FACTORY_EDGE_CLEARANCE))
 
     # tracks and drawings; one of a part that ties pads is copper of every net whose pad of that part it touches
     tracks, plates, free, drawn, tied = [], [], [], set(), {}
@@ -274,16 +287,13 @@ def board_arrays(pcb_data, board_file=None):
         holes = [ring(q) for q in area.get('holes') or () if len(q) >= 3]
         bans.append((first, 1 + len(holes), mask(area['layers']) if area.get('layers') else every))
 
-    def or_else(v, other):
-        return other if v is None else v
-
     # the order of the pours: by priority, and of two alike the one with the larger uuid goes first
     rank = {i: k for k, i in enumerate(sorted(range(len(pcb_data.zones)), key=lambda i: (pcb_data.zones[i].priority or 0, pcb_data.zones[i].uuid.lower(), i)))}
     other = {}          # (a pour on a layer without copper meets none of the copper)
     zones = [(num[z.layer] if z.layer in num else other.setdefault(z.layer, len(layers) + len(other)), z.net_id, rank[i],
               (z.clearance or 0) * NM, or_else(z.min_thickness, .25) * NM, JOIN[z.pad_connection or 'thermal'],
               or_else(z.thermal_gap, model.KICAD_THERMAL_GAP) * NM, or_else(z.thermal_bridge_width, model.KICAD_THERMAL_WIDTH) * NM, z.island_removal_mode, z.island_area_min,
-              model.zone_edge_gap(pcb_data, z.net_id, z.layer) * NM) for i, z in enumerate(pcb_data.zones)]
+              (model.zone_edge_gap(pcb_data, z.net_id, z.layer) if ruled else edge_rule) * NM) for i, z in enumerate(pcb_data.zones)]
     outline, outer, cutouts = board_edge_geometry(info, rect_ring=True)
 
     def table(rows, width):
@@ -294,7 +304,7 @@ def board_arrays(pcb_data, board_file=None):
 
     return dict(
         tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 21), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 3), free=table(free, 3),
-        zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, held, hole_rule, edge_rule), 4),
+        zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, held, hole_rule, edge_rule) if ruled else [], 4),
         outlines=[whole(q) for q in outer or ()], cutouts=[whole(q) for q in cutouts],
         edges=table([(*a, *b) for q in outline for a, b in zip(q, [*q[1:], q[0]]) if a != b], 4) * NM,
         net_gap=net_gap, least=float(rules.get('min_clearance') or 0) * NM, hole_gap=hole_rule * NM, max_error=float(rules.get('max_error') or MAX_ERROR) * NM)

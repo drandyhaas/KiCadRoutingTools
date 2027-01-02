@@ -429,11 +429,11 @@ impl Board {
         let big = ((bx[2] - bx[0]) * (bx[3] - bx[1])).sqrt();
         let r = (z.mw / 2.0 - 1000.0).max(1.0);
         let mut g = Ground::new(bx, r, self.e, (big / 200.0).clamp(4e5, 2e6), seed);
-        let (reliefs, twice) = self.lay(z, &ground, above, &bx, r, &mut g);
+        let (reliefs, drills, twice) = self.lay(z, &ground, above, &bx, r, &mut g);
         g.close();
         self.bridge(z, &reliefs, drawn, &mut g);
         g.close();
-        let f = g.fill(KEEP | PIECE, z.mw, twice)?;
+        let f = bored(g.fill(KEEP | PIECE, z.mw, twice)?, &drills);
         if friends.is_empty() { return Ok(Fill::new(f)); }
         // this pour's own share of the ground
         let positive = overlay(&f.iter().map(|q| whole(q)).collect::<Vec<_>>(), &[], OverlayRule::Subject, FillRule::Positive);
@@ -445,11 +445,14 @@ impl Board {
         Ok(Fill::new(s.into_iter().filter(|p| area(&p[0]) > SLIVER).flatten().filter(|r| area(r).abs() > SLIVER).map(|mut r| { r.reverse(); tidy(r) }).filter(|r| r.len() > 2).collect()))
     }
 
-    /// Lays everything the pour keeps clear of, and round its own pads the reliefs, which it gives back: the pad, the ring. And
-    /// whether the pour is opened twice.
-    fn lay(&self, z: &Zone, ground: &[Ring], above: &[Option<Fill>], bx: &Box4, r: f64, g: &mut Ground) -> (Vec<(u32, Ring)>, bool) {
+    /// Lays everything the pour keeps clear of, and round its own pads the reliefs, which it gives back: the pad, the ring. And the
+    /// holes of those pads that are still to be cut out of the fill, and whether the pour is opened twice.
+    fn lay(&self, z: &Zone, ground: &[Ring], above: &[Option<Fill>], bx: &Box4, r: f64, g: &mut Ground) -> (Vec<(u32, Ring)>, Vec<Ring>, bool) {
         let on = 1u64 << z.layer;
         let all = KEEP | RELIEF | PIECE;
+        let higher: Vec<(usize, &Zone, &Fill)> = self.zones.iter().enumerate().filter(|(_, o)| o.layer == z.layer && o.net != z.net && o.rank > z.rank)
+            .filter_map(|(j, o)| above[j].as_ref().filter(|f| !f.rings.is_empty()).map(|f| (j, o, f))).collect();
+        let twice = higher.iter().any(|(_, o, _)| touch(&z.rings[0], &o.rings[0], z.mw + BESIDE));
         let near = |b: &Box4, m: f64| meet(b, bx, m + r);
         let own = |net: i32| net == z.net && net > 0;
         let free = |kind: u32, i: usize| !self.free.is_empty() && self.free.contains(&(kind, i as u32, z.net));
@@ -479,11 +482,14 @@ impl Board {
         // (a pad of the pour's own net has a relief only where it comes onto the pour's outline)
         let mut reaches = vec![false; self.pads.len()];
         for (pi, ls, f) in &self.forms { if own(self.pads[*pi as usize].net) && ls & on != 0 && self.over(f, &z.rings) { reaches[*pi as usize] = true; } }
+        // (the hole of a pad on spokes is cut out of them once the thin parts are gone: of the fill, or between two openings)
+        let mut drills: Vec<Ring> = vec![];
         for (pi, p) in self.pads.iter().enumerate() {
             let (a, b, h) = p.hole;
             if h <= 0.0 { continue; }
             if own(p.net) {
-                if p.layers & on != 0 && reaches[pi] && self.joined(z, p) == 1 { round(g, a, b, h, PIECE); }
+                if p.layers & on == 0 || !reaches[pi] || self.joined(z, p) != 1 { continue; }
+                if twice { round(g, a, b, h, PIECE | UPPER); } else { let mut k = vec![]; capsule(a, b, h, self.e, 8.0, &mut k); drills.push(k); }
                 continue;
             }
             let mut w = z.asked.get(&(PAD_HOLE, pi as i32)).copied().unwrap_or(p.hole_gap);
@@ -536,15 +542,11 @@ impl Board {
         }
         for q in &self.cutouts { if near(&bounds(q.iter()), 0.0) { id += 1; g.region(&simple(vec![whole(&ccw(q))]), Off::Nothing, false, KEEP, edge, id); } }
         // the fills of the higher pours of other nets
-        let mut twice = false;
-        for (j, o) in self.zones.iter().enumerate() {
-            if o.layer != z.layer || o.net == z.net || o.rank <= z.rank { continue; }
-            let Some(f) = above[j].as_ref().filter(|f| !f.rings.is_empty()) else { continue };
-            twice = twice || touch(&z.rings[0], &o.rings[0], z.mw + BESIDE);
+        for &(j, o, f) in &higher {
             let w = z.asked.get(&(POUR, o.net)).copied().unwrap_or_else(|| self.gap(z, NONE, o.net).max(o.clearance)) + MORE + self.e;
             if meet(&bounds(f.rings.iter().flatten()), bx, w + r) { g.region(&f.rings, Off::Inside(w, corners_of(w, self.e).max(8.0)), false, KEEP | UPPER, true, 1_000_000 + j as u64); }
         }
-        (reliefs, twice)
+        (reliefs, drills, twice)
     }
 
     /// The reliefs as they are cut: each less the spokes over it. A spoke is drawn where its end, half the least width past the
@@ -690,6 +692,39 @@ impl Board {
         }
         Ok(fills.into_iter().flatten().collect())
     }
+}
+
+/// The fill without the holes `drills` (counterclockwise): only the rings that come near one are taken apart.
+fn bored(f: Vec<Ring>, drills: &[Ring]) -> Vec<Ring> {
+    if drills.is_empty() { return f; }
+    let f = Fill::new(f);
+    let n = f.rings.len();
+    let mut out: Vec<Ring> = vec![];
+    let mut near = vec![false; n];
+    let mut cut: Vec<(&Ring, Vec<u32>)> = vec![];
+    for d in drills {
+        let b = bounds(d.iter());
+        let mut by: Vec<u32> = vec![];
+        for k in f.rows.row(b[1])..=f.rows.row(b[3]) {
+            for &(a, c, q, _) in &f.rows.side[f.rows.first[k] as usize..f.rows.first[k + 1] as usize] { if meet(&box_of(a, c, 0.0), &b, 1.0) && !by.contains(&q) { near[q as usize] = true; by.push(q); } }
+        }
+        if !by.is_empty() { cut.push((d, by)); } else if f.at(d[0]).is_some() { out.push(cw(d)); }
+    }
+    // an outline that comes near is cut, with those of its holes that do; holes whose outline does not grow together with the drills
+    let solid = |q: usize| whole(&ccw(&f.rings[q]));
+    let edge: FxHashSet<u32> = (0..n).filter(|&q| near[q] && area(&f.rings[q]) > 0.0).map(|q| f.of[q]).collect();
+    let lone = |q: usize| !edge.contains(&f.of[q]);
+    let drill = |alone: bool| cut.iter().filter(move |c| c.1.iter().any(|&q| lone(q as usize) == alone)).map(|c| whole(c.0));
+    for q in 0..n { if !near[q] { out.push(f.rings[q].clone()); } }
+    let holes: Vec<Contour> = (0..n).filter(|&q| near[q] && lone(q)).map(solid).chain(drill(true)).collect();
+    // (what is hole there is turned into fill, and the other way round)
+    if !holes.is_empty() { out.extend(overlay(&holes, &[], OverlayRule::Subject, FillRule::NonZero).into_iter().flatten().map(|mut r| { r.reverse(); r })); }
+    let (outer, inner): (Vec<usize>, Vec<usize>) = (0..n).filter(|&q| near[q] && !lone(q)).partition(|&q| area(&f.rings[q]) > 0.0);
+    if !outer.is_empty() {
+        let c: Vec<Contour> = inner.into_iter().map(solid).chain(drill(false)).collect();
+        out.extend(overlay(&outer.into_iter().map(solid).collect::<Vec<_>>(), &c, OverlayRule::Difference, FillRule::NonZero).into_iter().flatten());
+    }
+    out.into_iter().filter(|r| r.len() > 2 && area(r).abs() > SLIVER).collect()
 }
 
 /// Half the sides of the rectangle that a rounded one is drawn round (2 nm at least: a side has a direction).
