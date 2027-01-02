@@ -9192,14 +9192,25 @@ def _stored_parse(key, value=None):
     return None
 
 
+#: {the folder: what this process has put into it since it last looked how much it holds}
+_PUT: Dict[str, int] = {}
+
+
 def _into_store(path, value):
     """`value` at `path` in the run's folder, whole or not at all; where the
-    folder holds too much, what nobody asked for the longest goes."""
-    part = f'{path}.{os.getpid()}.{threading.get_ident()}'
+    folder holds too much, what nobody asked for the longest goes (looked at the
+    first time and after each sixteenth part of what it may hold: a run keeps
+    thousands of small answers there)."""
+    part, folder = f'{path}.{os.getpid()}.{threading.get_ident()}', os.path.dirname(path)
     with open(part, 'wb') as f:
         pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        size = f.tell()
     os.replace(part, path)
-    its = sorted((s.st_mtime_ns, s.st_size, e.path) for e in os.scandir(os.path.dirname(path))
+    _PUT[folder] = _PUT.get(folder, _PARSE_STORE_BYTES) + size
+    if _PUT[folder] < _PARSE_STORE_BYTES // 16:
+        return
+    _PUT[folder] = 0
+    its = sorted((s.st_mtime_ns, s.st_size, e.path) for e in os.scandir(folder)
                  if e.name.endswith(('.parse', '.kept')) for s in (e.stat(),))
     over = sum(size for _t, size, _p in its) - _PARSE_STORE_BYTES
     for _t, size, old in its:

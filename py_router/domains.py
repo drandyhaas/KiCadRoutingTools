@@ -138,15 +138,15 @@ _KEPT = collections.OrderedDict()       # (_kept) {what something is made of: wh
 KEPT = 200
 
 
-def _kept(key, make, of_pads=True):
+def _kept(key, make):
     """What MAKE gives, KEPT under its KEY. Every sub-run of a step asks for the ground beside the other sides, on a board of two hundred routes some 180 times in a chain,
-    and what lies on a layer is mostly what lay there the time before: it took a second each time, up to five on a large board. What hangs on the pads and the vias alone (OF_PADS)
-    is the same for the thirty processes of a chain, step after step and check after check, and they share it"""
+    and what lies on a layer is mostly what lay there the time before: it took a second each time, up to five on a large board. The thirty processes of a chain share it (what hangs
+    on the pads is the same for all, and a board is read by three or four of them)"""
     if key in _KEPT:
         _KEPT.move_to_end(key)
         return _KEPT[key]
     from kicad_parser import kept
-    got = _KEPT[key] = kept(lambda: ('domains', key), make) if of_pads else make()
+    got = _KEPT[key] = kept(lambda: ('domains', key), make)
     while len(_KEPT) > KEPT:
         _KEPT.popitem(last=False)
     return got
@@ -169,7 +169,7 @@ class Domains(list):
         super().__init__(rows)
         self.pcb, self.parted, self.recorded, self.by = pcb, parted or {}, recorded, by
         self.at = {n: k for k, d in enumerate(self) for n in d['nets']}
-        self._cells, self._shut, self._own, self._name = None, {}, {}, b''      # (_name: of the board's pads and their sides, _drawn's)
+        self._cells, self._shut, self._own, self._rooms, self._name = None, {}, {}, {}, b''      # (_rooms: beside's; _name: of the board's pads and their sides, _drawn's)
 
     def apart(self, a, b):
         """mm a pour of domain A keeps from the copper of domain B: the least distance of the parts between the two; where none stands between them, as between two
@@ -210,17 +210,26 @@ class Domains(list):
             for layer, its in on.items():
                 laid.setdefault(layer, {})[k] = its
 
-        def near(layer):
-            """the shape on LAYER"""
-            tree, mine_, off = shapely.STRtree(ours), np.array(ours, dtype=object), []
+        def rooms(layer, told):
+            """[(the distance that side K keeps, its shapes on LAYER, half the width of each, how far each is from the pads of MINE)]; one set for every share"""
+            if self._rooms.get((mine, layer), (None,))[0] == told:
+                return self._rooms[mine, layer][1]
+            tree, mine_, out = shapely.STRtree(ours), np.array(ours, dtype=object), []
             for k, (vias, lines, pours) in laid[layer].items():
                 drawn = [] if layer is not None else [(g, 0.0) for g in sides[k][0]]
                 drawn += [(g, v[2] / 2) for g, v in zip(shapely.points([v[:2] for v in vias] or np.empty((0, 2))), vias)]
                 drawn += [(g, s[4] / 2) for g, s in zip(shapely.linestrings([(s[:2], (s[2] + 1e-6, s[3])) for s in lines] or np.empty((0, 2, 2))), lines)]
                 drawn += [(shapely.make_valid(shapely.Polygon(rim, holes)), 0.0) for rim, holes in pours]
                 shapes, half = np.array([g for g, _h in drawn], dtype=object), np.array([h for _g, h in drawn])
-                room = shapely.distance(shapes, mine_[tree.nearest(shapes)]) - half
-                far = half + np.minimum(self.apart(mine, k) * share, room)
+                out.append((self.apart(mine, k), shapes, half, shapely.distance(shapes, mine_[tree.nearest(shapes)]) - half))
+            self._rooms[mine, layer] = told, out
+            return out
+
+        def near(layer, told):
+            """the shape on LAYER"""
+            off = []
+            for apart, shapes, half, room in rooms(layer, told):
+                far = half + np.minimum(apart * share, room)
                 its = _octagons(shapes[room > 0], far[room > 0])
                 off += its[shapely.intersects(its, around)].tolist()
             if mine not in self._own:                      # (one shape for every share)
@@ -231,8 +240,8 @@ class Domains(list):
             shape = shapely.intersection(shapely.difference(_united(off), own, grid_size=GRID_MM), around, grid_size=GRID_MM)
             return _united(shapely.Polygon(g.exterior, [r for r in g.interiors if own.intersects(shapely.Polygon(r))]) for g in getattr(shape, 'geoms', [shape])
                            if g.geom_type == 'Polygon' and not g.is_empty)
-        return {layer: _kept((self._name, mine, share, layer, _told(*((self.apart(mine, k), its) for k, its in on.items()))), lambda: near(layer), layer is None)        # noqa: B023
-                for layer, on in laid.items()}
+        return {layer: _kept((self._name, mine, share, layer, told), lambda: near(layer, told))        # noqa: B023
+                for layer, on in laid.items() for told in (_told(*((self.apart(mine, k), its) for k, its in on.items())),)}
 
     def closest(self, a, b):
         """(mm, layer, x, y): how near a track or via of one of the domains A and B comes to the copper of the other, and where; None without any. Pads against pads
