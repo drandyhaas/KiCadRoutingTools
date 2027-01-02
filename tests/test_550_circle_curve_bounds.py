@@ -114,7 +114,7 @@ def test_curved_edge_gr_curve():
           b[2] < 59.0)
     rings = bi.board_outlines or []
     check("gr_curve board: bounds contain every ring vertex",
-          rings and _contains(b, [p for r in rings for p in r]))
+          rings and _contains(b, [p for r in rings for p in r], tol=BOUNDS_CHORD_EPS))
 
 
 # --------------------------------------------------------------------------
@@ -238,7 +238,7 @@ def test_footprint_rotation_parity():
         bi = _parse(_fp_board(shapes, at=at))
         rings = [r for r in (bi.board_outlines or []) if r]
         ok = bool(rings) and _contains(bi.board_bounds,
-                                       [p for r in rings for p in r], tol=1e-4)
+                                       [p for r in rings for p in r], tol=BOUNDS_CHORD_EPS)   # (as near as the bounds read a curve)
         check("fp rotation parity %-16s bbox contains the chained ring" % at, ok)
         # Rotation-invariant evidence that the CURVE itself survived the
         # transform: a ring built from the 3 fp_lines alone is 4 points. (An

@@ -4192,7 +4192,8 @@ def _footprint_edge_points_by_ref_uncached(
         for sm in re.finditer(_FP_CURVE_PATTERN, fp_text, re.DOTALL):
             g = [float(v) for v in sm.groups()]
             for seg in _bezier_to_segments((g[0], g[1]), (g[2], g[3]),
-                                           (g[4], g[5]), (g[6], g[7])):
+                                           (g[4], g[5]), (g[6], g[7]),
+                                           chord_eps=chord_eps):
                 local += list(seg)
         for lx, ly in local:
             pts.append(local_to_global(fx, fy, frot, lx, ly))
@@ -4615,12 +4616,13 @@ def extract_board_bounds(content: str, chord_eps: float = BOUNDS_CHORD_EPS
             found = True
 
     # gr_curve on Edge.Cuts (#550): a bezier's own control points do NOT bound
-    # it, so linearize exactly as the contour scan does -- a curved edge
-    # bulging outward otherwise leaves the bbox short by the whole bulge.
+    # it, so linearize it -- a curved edge bulging outward otherwise leaves the
+    # bbox short by the whole bulge.
     for m in re.finditer(_GR_CURVE_PATTERN, content, re.DOTALL):
         g = [float(v) for v in m.groups()]
         for seg in _bezier_to_segments((g[0], g[1]), (g[2], g[3]),
-                                       (g[4], g[5]), (g[6], g[7])):
+                                       (g[4], g[5]), (g[6], g[7]),
+                                       chord_eps=chord_eps):
             for px, py in seg:
                 min_x = min(min_x, px)
                 max_x = max(max_x, px)
@@ -4743,9 +4745,9 @@ def _collect_edge_cuts_segments(content: str, curve_eps: float = 0.0
                                 ) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
     """Parse all gr_line, gr_arc, and gr_rect segments on Edge.Cuts from file content.
 
-    A drawn curve comes in 16 pieces, as `board_bounds` reads it, so that no
-    ring stands past the bounds; with `curve_eps` (mm) in as many as come that
-    near to it."""
+    A drawn curve comes in 16 pieces, or with `curve_eps` (mm) in as many as
+    come that near to it, which the board's rings ask as an arc is read: tracks
+    at the edge's clearance from the 16 stood 3 um inside it from the curve."""
     content = _mask_pad_primitives(content)  # pad primitives are not board graphics
     segments = []
 
@@ -5504,7 +5506,7 @@ def extract_board_contours(content: str) -> Tuple[List[List[Tuple[float, float]]
         cutouts the truly-contained interior rings. outers is empty if no
         outline is found or if it's a simple axis-aligned rectangle.
     """
-    segments = _collect_edge_cuts_segments(content)
+    segments = _collect_edge_cuts_segments(content, curve_eps=EDGE_CHORD_EPS)
 
     if len(segments) < 3:
         return [], []
@@ -11896,7 +11898,7 @@ def _extract_board_contours_from_pcbnew(board, to_mm, include_footprints=True,
             c1, c2 = drawing.GetBezierC1(), drawing.GetBezierC2()
             segs.extend(_bezier_to_segments(
                 (to_mm(p0.x), to_mm(p0.y)), (to_mm(c1.x), to_mm(c1.y)),
-                (to_mm(c2.x), to_mm(c2.y)), (to_mm(p3.x), to_mm(p3.y))))
+                (to_mm(c2.x), to_mm(c2.y)), (to_mm(p3.x), to_mm(p3.y)), chord_eps=EDGE_CHORD_EPS))
         elif shape_type == getattr(pcbnew, 'SHAPE_T_POLY', getattr(pcbnew, 'S_POLYGON', -2)):
             # A free-form (gr_poly) board outline loads as a polygon PCB_SHAPE.
             # Without this branch it contributes ZERO segments, so the GUI/pcbnew
