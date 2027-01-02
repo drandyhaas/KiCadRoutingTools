@@ -27,7 +27,8 @@ import collections
 
 import numpy as np
 
-from lane_ways import across, as_they_stand, crossings, gone_over, lies_across, over, runs_beside
+import compiled
+from lane_ways import across, crossings, gone_over, lies_across, over, points, runs_beside
 from one_parties import Hang, Pad, seg_near
 from whole_joint import STRETCH
 
@@ -125,6 +126,30 @@ class Buses:
             self._line[k] = w, ({L: pieces(pts[on[0]:len(pts) - on[1]]) if any(on) else q for L, pts, q, on in its}, {L: q for L, _pts, q, _on in its})
         return self._line[k][1]
 
+    def at_layer(self, L):
+        """layer L's number in the book"""
+        return self._layers.setdefault(L, len(self._layers))
+
+    def book(self):
+        """what stands on no lattice, as it stands, for who asks whom it goes across (way_book.rs); `said` its parties, by their number there, in the order they were first laid. Whoever was laid or taken off
+        since it was asked last (`untold`) is told it now"""
+        if self._book_of is not self.way:
+            self._book, self._book_of, self.said, self._number, self.untold = compiled.WayBook(), self.way, [], {}, dict.fromkeys(self.way)
+        for k in self.untold:
+            n = self._number.get(k)
+            if n is None:
+                n = self._number[k] = len(self.said)
+                self.said.append(k)
+            w = self.way.get(k)
+            if w is None:
+                self._book.off(n)
+                continue
+            edge, inner = self.line(k) if self.bus_of(k) is not None else ({}, {})
+            self._book.put(n, self.nets(k), k in self.lanes, isinstance(self.others.get(k), Pad), [(self.at_layer(L), q[0], inner[L][0]) for L, q in edge.items()],
+                           [(self.at_layer(L), ls) for L, ls in self.drawn(k, w)], self.off_vias.get(k, []))
+        self.untold.clear()
+        return self._book
+
     def laid(self, inside=False):
         """{layer: ([m, 4] the pieces of every way between the parts, [m] whose, by its place in the list, the list, ([m], [m]) how far along its way each begins and how long that is)}
         as things stand; `inside`: from inside the parts (from_inside)"""
@@ -144,27 +169,15 @@ class Buses:
         """the pads of other nets whose track lies across the line `pts` of lane k on layer L"""
         if pts is None or len(pts) < 2:
             return set()
-        who, S = self.while_still(('tracks', L), lambda: self.pads_tracks(L))
-        if not who:
-            return set()
-        nets = self.nets(k)
-        return {who[i][0] for i in crossings(pts[:-1], pts[1:], S)[1].tolist() if who[i][1] not in nets}
-
-    def pads_tracks(self, L):
-        """([(pad, its net)], [m, 4]) of the tracks on layer L that lie on no lattice (drawn), as they stand"""
-        its = [(o, n, a, b) for o, (n, ls) in self.lines[L].items() if isinstance(self.others.get(o), Pad) for a, b in ls]
-        return [(o, n) for o, n, _a, _b in its], np.array([(*a, *b) for _o, _n, a, b in its], float).reshape(-1, 4)
+        return {self.said[n] for n in self.book().tracks_over(self.at_layer(L), points(pts), self.nets(k))}
 
     def ways_over(self, k, L, lines):
         """the lanes of other nets whose way between the parts the track `lines` [(a, b)] of pad k on layer L lies across; its own, where that is the pair's other leg"""
-        if L not in self.laid():
-            return self.before(k, L, lines)
-        seg, who, ks, _along = self.laid()[L]
         A = np.array(lines, float)
         hangs = self.others.get(k)
         mate = self.leg_ways(hangs.lane, 1 - hangs.leg, L) if isinstance(hangs, Hang) and self.lanes[hangs.lane].legs == 2 else []
         own = {hangs.lane} if any(across(A[:, 0], A[:, 1], np.concatenate([pts[:-1], pts[1:]], 1)).any() for pts in mate) else set()
-        return own | self.before(k, L, lines) | {ks[i] for i in np.unique(who[crossings(A[:, 0], A[:, 1], seg)[1]]).tolist() if ks[i] in self.lanes and self.net(k) not in self.nets(ks[i])}
+        return own | self.before(k, L, lines) | {self.said[n] for n in self.book().ways_over(self.at_layer(L), lines, self.net(k))}
 
     def comes_out(self, k, w):
         """[(which leg, layer, from, to)] THE WAY A PAIR k COMES OUT of its two parts by way w, each leg straight on from its tip (Pair.out): its lanes' route brings the two
@@ -257,22 +270,13 @@ class Buses:
     def met(self, k, L, pts, own, steps):
         """[(j, (own, j's))] of the agents j of other buses whose way the line `pts` of agent k goes over on layer L (lane_ways.gone_over), both as from_inside has them: what the two
         have (leave) -- and, once that is told (dives_told), no dive where they do too near an end of its own; `own` agent k's, `steps` pieces' of its line"""
-        if L not in self.laid(True) or len(pts) < 2:
-            return []
-        seg, who, ks, along = self.laid(True)[L]
-        i, s = over(pts[:-1], pts[1:], seg, seg[0, :2]) if self.inside else crossings(pts[:-1], pts[1:], seg)
-        if not len(i):
-            return []
-        n = np.bincount(who[s], minlength=len(ks))
-        hit = n % 2 > 0 if self.inside else n > 0
-        if (n[~hit] > 0).any():         # (over and back, or two that only touch)
-            hit[who[s[as_they_stand(pts[i], pts[i + 1], seg[s, :2], seg[s, 2:])]]] = True
-        its = [(m, ks[m]) for m in np.flatnonzero(hit).tolist() if ks[m] != k and self.other_bus(ks[m], k)]
+        its = [j for j in (self.said[n] for n in self.book().met(self.at_layer(L), points(pts), self.inside)) if j != k and self.other_bus(j, k)]
         if not its or not self.dives_told:
-            return [(j, (own, self.leave(j))) for _m, j in its]
+            return [(j, (own, self.leave(j))) for j in its]
+        seg, who, ks, along = self.laid(True)[L]
         m, mine, theirs = meet(pieces(pts, steps), (seg, *along), self.inside)
         by = who[m]
-        return [(j, tuple((*x[:2], None if near[by == q].any() else x[2], x[3]) for x, near in ((own, mine), (self.leave(j), theirs)))) for q, j in its]
+        return [(j, tuple((*x[:2], None if near[by == ks.index(j)].any() else x[2], x[3]) for x, near in ((own, mine), (self.leave(j), theirs)))) for j in its]
 
     def whole_line(self, k):
         """[[n, 2]] the lines of lane k as it stands, a pair's each leg's: from its via, or its pad, at the one part through that part's lattice, between the two, and in to

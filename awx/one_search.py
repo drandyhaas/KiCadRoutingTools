@@ -76,7 +76,8 @@ class Side:
         self.Ce, self.Pe = np.zeros((4, self.na * self.n), np.int32), np.zeros((4, self.na * self.n))
         self.Cw, self.Pw = np.zeros(self.n, np.int32), np.zeros(self.n)
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
-        self._in, self._entered, self._taken = np.zeros(self.na * self.n, bool), {}, {}
+        self.counts = compiled.SideCounts(ni, nj, self.na, (self.Ct, self.Pt), (self.Cv, self.Pv), (self.Ce, self.Pe), (self.Cw, self.Pw))         # (who lays on and takes off: ends_tables.rs)
+        self._in, self._taken = np.zeros(self.na * self.n, bool), {}
         self._foot = None           # (footing)
         self._xy = None             # (points)
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
@@ -171,7 +172,7 @@ class Side:
         """tracks come to vias on row r here too (a pad's on the far face), with nothing laid yet"""
         if r and r not in self.by_row:
             self.by_row[r] = np.zeros(self.n, np.int32), np.zeros(self.n)
-            self._entered.clear()
+            self.counts.row(r, *self.by_row[r])
 
     def via_entered(self, st, sv, r):
         """`entered`'s points of a via where the track to it comes on row r. (Told by row 0 alone, a via of the far face had the ground of every track on this one for
@@ -182,19 +183,9 @@ class Side:
         m[st] = False
         return ev
 
-    def enters(self, w):
-        """(`entered`'s two, [`via_entered` for each of `by_row`]) of the shadow of the copper `w`, which is laid on, taken off and weighed anew many times: said once"""
-        st, sv = w[3]
-        had = self._entered.get(id(st))
-        if had is None or had[0] is not st or had[1] is not sv:
-            if len(self._entered) > 2000:
-                self._entered.clear()
-            had = self._entered[id(st)] = st, sv, (*self.entered(st, sv), [self.via_entered(st, sv, r) for r in self.by_row])
-        return had[2]
-
     def taken_off(self, st, sv, hole, row):
         """what a party of the net that is asked (of_net) has in the tables a lane or a pad is priced by (Search.maps): (`sv`, its via's hole, its points on the rows of `lay`, on the first of them,
-        the points its shadow is entered at by a step, by way, and by a via whose track comes on `row`). Said once, as `enters`: a supply net has dozens of them, and was asked of all at each question"""
+        the points its shadow is entered at by a step, by way, and by a via whose track comes on `row`). Said once: a supply net has dozens of them, and was asked of all at each question"""
         had = self._taken.get((id(st), row))
         if had is None or had[0] is not st or had[1] is not hole:
             if len(self._taken) > 1000:
@@ -259,24 +250,12 @@ class Side:
     def lay_on(self, a, w, s, p):
         """the copper `w` (tracks, via, net, shadow) of agent a counted in (s 1) at weight p, or out (s -1)"""
         tr, v, net, (st, sv) = w[:4]
-        en, ev, others = self.enters(w)
         for x in {r * self.n + c for r, c in tr}:
             self.Nt[x] += s
             (self.on[x].add if s > 0 else self.on[x].discard)(a)
         if v is not None:
             self.Nv[v] += s
-        for k in range(4):
-            self.Ce[k][en[k]] += s
-            self.Pe[k][en[k]] += s * p
-        self.Ct[st] += s
-        self.Cv[sv] += s
-        self.Cw[ev] += s
-        self.Pt[st] += s * p
-        self.Pv[sv] += s * p
-        self.Pw[ev] += s * p
-        for (Cr, Pr), er in zip(self.by_row.values(), others):
-            Cr[er] += s
-            Pr[er] += s * p
+        self.counts.lay(st, sv, s, p)
         if s > 0:
             for x in st.tolist():
                 self.Ot[x].add(a)
@@ -303,14 +282,7 @@ class Side:
 
     def weigh(self, a, w, by, p=None):
         """the copper `w` of agent a, which stands, weighs `by` more -- `p`, where that is said last: so much in all from now on"""
-        (st, sv), (en, ev, others) = w[3], self.enters(w)
-        for k in range(4):
-            self.Pe[k][en[k]] += by
-        self.Pt[st] += by
-        self.Pv[sv] += by
-        self.Pw[ev] += by
-        for (_Cr, Pr), er in zip(self.by_row.values(), others):
-            Pr[er] += by
+        self.counts.weigh(*w[3], by)
         its = self.of_net.get(self.own(a, w[2]) if self.own is not None else w[2])
         if p is not None and its and a in its:
             its[a] = (*its[a][:3], p, its[a][4])
@@ -1097,7 +1069,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.stuck = False                              # (the queue went back to its best state: as many placings as parties with never fewer waiting)
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
-        self._boxes = {}                                # (...and their boxes: lines_near)
+        self._book_of, self.untold, self._layers, self._number = None, {}, {}, {}          # (book)
         self._still = None, {}                          # (while_still)
         self.moved, self._crossed = [], {}              # (whoever was laid or taken off, one after the other; {pad: Crossed})
         self._past, self._since = {}, (None, {})        # ({party: whom its ways past the edge meet}; who has moved since a count of `moved`: Parties.past)
@@ -1445,8 +1417,8 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         cu = cu or self.copper(k, w)
         for s, c in cu:
             s.lay_on(k, c, 1, self.p[k])
-        self.way[k], self._laid, self._through = w, None, None
-        self.moved.append(k)
+        self.way[k] = w
+        self.changed(k)
         if k in self.fellows_of:
             self.length_of[k] = self.long(k, w)
         if k in self.byte_of:
@@ -1472,12 +1444,19 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         self.off_vias.pop(k, None)
         for s, c in cu:
             s.lay_on(k, c, -1, p)
-        self.way[k], self._laid, self._through = None, None, None
-        self.moved.append(k)
+        self.way[k] = None
+        self.changed(k)
         for o in self.on_whom(k, w):
             self.leans[o].discard(k)
         for L, _ls in self.drawn(k, w):
             self.lines[L].pop(k, None)
+
+    def changed(self, k):
+        """party k was laid or taken off: what was read off those that stand"""
+        self.moved.append(k)
+        self.untold[k] = True
+        if self.bus_of(k) is not None:          # (who goes nowhere between the parts is in none of it)
+            self._laid = self._through = None
 
     def ask(self, k):
         self.tell()

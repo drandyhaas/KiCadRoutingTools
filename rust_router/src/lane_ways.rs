@@ -16,9 +16,9 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
-type P2 = [f64; 2];
+pub type P2 = [f64; 2];
 /// a straight piece: x0, y0, x1, y1
-type Seg = [f64; 4];
+pub type Seg = [f64; 4];
 
 /// (longer than this there is no way: awx/lane_ways.NONE, and what a way that there is none of is told as)
 const NO_WAY: f64 = 1e9;
@@ -55,11 +55,11 @@ fn boxed(s: &Seg) -> Seg {
 }
 
 #[inline(always)]
-fn apart(a: &Seg, b: &Seg) -> bool {
+pub fn apart(a: &Seg, b: &Seg) -> bool {
     a[0] > b[2] || a[2] < b[0] || a[1] > b[3] || a[3] < b[1]
 }
 
-fn box_of(its: &[Seg]) -> Seg {
+pub fn box_of(its: &[Seg]) -> Seg {
     its.iter().map(boxed).fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |a, b| {
         [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
     })
@@ -73,7 +73,7 @@ fn left(a: P2, u: P2, p: P2) -> bool {
 
 /// whether two straights cross: a point on the other's line is on its left, so that a way that turns right on it crosses it once
 #[inline(always)]
-fn across(l: &Seg, s: &Seg) -> bool {
+pub fn across(l: &Seg, s: &Seg) -> bool {
     let (a, b, c, d) = ([l[0], l[1]], [l[2], l[3]], [s[0], s[1]], [s[2], s[3]]);
     let (u, w) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
     left(a, u, c) != left(a, u, d) && left(c, w, a) != left(c, w, b)
@@ -81,7 +81,7 @@ fn across(l: &Seg, s: &Seg) -> bool {
 
 /// `across` once the first is moved by a hair (MOVED), both told from a point `o` among them
 #[inline(always)]
-fn over(l: &Seg, s: &Seg, o: P2) -> bool {
+pub fn over(l: &Seg, s: &Seg, o: P2) -> bool {
     let (a, c) = ([l[0] - o[0] + MOVED[0], l[1] - o[1] + MOVED[1]], [s[0] - o[0], s[1] - o[1]]);
     let (u, w) = ([l[2] - l[0], l[3] - l[1]], [s[2] - s[0], s[3] - s[1]]);
     let (p, q) = (u[0] * (c[1] - a[1]) - u[1] * (c[0] - a[0]), u[0] * w[1] - u[1] * w[0]);
@@ -90,7 +90,7 @@ fn over(l: &Seg, s: &Seg, o: P2) -> bool {
 }
 
 /// of two straights that cross moved by a hair, whether they do as they stand, no end of the one on the other
-fn stand_across(l: &Seg, s: &Seg) -> bool {
+pub fn stand_across(l: &Seg, s: &Seg) -> bool {
     let (a, b, c, d) = ([l[0], l[1]], [l[2], l[3]], [s[0], s[1]], [s[2], s[3]]);
     let (u, w) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
     let far = |v: P2, from: P2, to: P2| (v[0] * (to[1] - from[1]) - v[1] * (to[0] - from[0])).abs() > 1e-4 * v[0].hypot(v[1]);

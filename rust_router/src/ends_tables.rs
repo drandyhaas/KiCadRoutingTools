@@ -5,7 +5,7 @@
 //! gives it, every point once and in its order.
 
 use crate::lane_ways::Marks;
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap;
@@ -231,9 +231,117 @@ impl Footing {
     }
 }
 
+/// WHAT STANDS ON A SIDE, COUNTED (one_search.Side): how many foreign shadows lie on each point and what they weigh, the same where a way enters one alone, by way, and where a via stands in one
+/// and the track to it does not -- and that again for a track that comes to a via on another row than the pads' (`row`). The tables are Python's own
+#[pyclass]
+pub struct SideCounts {
+    ni: usize,
+    nj: usize,
+    na: usize,
+    tracks: (Py<PyArray1<i32>>, Py<PyArray1<f64>>),
+    vias: (Py<PyArray1<i32>>, Py<PyArray1<f64>>),
+    entered: (Py<PyArray2<i32>>, Py<PyArray2<f64>>),
+    alone: Vec<(usize, Py<PyArray1<i32>>, Py<PyArray1<f64>>)>,
+}
+
+impl SideCounts {
+    /// the shadow `st` [row * n + c], `sv` [c] counted `s` times more, and heavier by `by`
+    fn count(&self, py: Python, st: &[i64], sv: &[i64], s: i32, by: f64) -> PyResult<()> {
+        let bad = || PyValueError::new_err("SideCounts: the tables do not fit");
+        let (n, nj) = (self.ni * self.nj, self.nj);
+        let mut on = Marks::new(self.na * n);
+        for x in st {
+            on.put(*x)?;
+        }
+        if sv.iter().any(|c| *c < 0 || *c as usize >= n) {
+            return Err(bad());
+        }
+        {
+            let (mut c, mut p) = (self.tracks.0.bind(py).readwrite(), self.tracks.1.bind(py).readwrite());
+            let (mut e, mut w) = (self.entered.0.bind(py).readwrite(), self.entered.1.bind(py).readwrite());
+            let (c, p, e, w) = (c.as_slice_mut()?, p.as_slice_mut()?, e.as_slice_mut()?, w.as_slice_mut()?);
+            let m = self.na * n;
+            if c.len() != m || p.len() != m || e.len() != 4 * m || w.len() != 4 * m {
+                return Err(bad());
+            }
+            for x in st.iter().map(|x| *x as usize) {
+                c[x] += s;
+                p[x] += by;
+                let (i, j) = (x % n / nj, x % nj);
+                // (a step comes into the shadow where the point before it stands in none of it)
+                let before = [(i > 0, x.wrapping_sub(nj)), (i + 1 < self.ni, x + nj), (j > 0, x.wrapping_sub(1)), (j + 1 < nj, x + 1)];
+                for (k, (is, q)) in before.into_iter().enumerate() {
+                    if !(is && on.has(q as i64)) {
+                        e[k * m + x] += s;
+                        w[k * m + x] += by;
+                    }
+                }
+            }
+        }
+        let (mut c, mut p) = (self.vias.0.bind(py).readwrite(), self.vias.1.bind(py).readwrite());
+        let (c, p) = (c.as_slice_mut()?, p.as_slice_mut()?);
+        if c.len() != n || p.len() != n {
+            return Err(bad());
+        }
+        for x in sv {
+            c[*x as usize] += s;
+            p[*x as usize] += by;
+        }
+        for (r, c, p) in &self.alone {
+            let (mut c, mut p) = (c.bind(py).readwrite(), p.bind(py).readwrite());
+            let (c, p) = (c.as_slice_mut()?, p.as_slice_mut()?);
+            if c.len() != n || p.len() != n {
+                return Err(bad());
+            }
+            for x in sv.iter().filter(|x| !on.has((r * n) as i64 + **x)) {
+                c[*x as usize] += s;
+                p[*x as usize] += by;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[pymethods]
+impl SideCounts {
+    #[new]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        ni: usize,
+        nj: usize,
+        na: usize,
+        tracks: (Py<PyArray1<i32>>, Py<PyArray1<f64>>),
+        vias: (Py<PyArray1<i32>>, Py<PyArray1<f64>>),
+        entered: (Py<PyArray2<i32>>, Py<PyArray2<f64>>),
+        alone: (Py<PyArray1<i32>>, Py<PyArray1<f64>>),
+    ) -> Self {
+        SideCounts { ni, nj, na, tracks, vias, entered, alone: vec![(0, alone.0, alone.1)] }
+    }
+
+    /// tracks come to vias on row r here too
+    fn row(&mut self, r: usize, many: Py<PyArray1<i32>>, weight: Py<PyArray1<f64>>) -> PyResult<()> {
+        if r >= self.na {
+            return Err(PyValueError::new_err("SideCounts: no such row"));
+        }
+        self.alone.push((r, many, weight));
+        Ok(())
+    }
+
+    /// the shadow (`st`, `sv`) laid on (`s` 1) at weight p, or taken off (-1)
+    fn lay(&self, py: Python, st: PyReadonlyArray1<i64>, sv: PyReadonlyArray1<i64>, s: i32, p: f64) -> PyResult<()> {
+        self.count(py, st.as_slice()?, sv.as_slice()?, s, s as f64 * p)
+    }
+
+    /// the shadow (`st`, `sv`), which stands, weighs `by` more
+    fn weigh(&self, py: Python, st: PyReadonlyArray1<i64>, sv: PyReadonlyArray1<i64>, by: f64) -> PyResult<()> {
+        self.count(py, st.as_slice()?, sv.as_slice()?, 0, by)
+    }
+}
+
 /// this file's part of the module
 pub fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Footing>()?;
+    m.add_class::<SideCounts>()?;
     m.add_function(wrap_pyfunction!(cast, m)?)?;
     Ok(())
 }
