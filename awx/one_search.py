@@ -982,7 +982,8 @@ class Choice:
         self.table.fill(h, l, rows, new, self.terms(l, np.array(new)) if new else [], self.over_all(l, rows) if h.bounded else None)
 
     def leave(self, rough, work_out):
-        """`rough` {(end, row)}: what the ends of the tables put so far cost there is only known to be no less. `work_out(end, row)` renews them, once the choice falls on such a row"""
+        """`rough` {(end, row)}: what the ends of the tables put so far cost there is only known to be no less. `work_out(this, end, row)` renews them, once the choice falls on such a row
+        (told of this, and not to hold it: the two would hold one another, and all the tables of the question with them, until the collector came by)"""
         self.rough, self.work_out = set(rough), work_out
 
     def renew(self, h, e, r, to):
@@ -996,7 +997,7 @@ class Choice:
         late = [t for t in its if t in self.rough][:1]
         for t in late:
             self.rough.discard(t)
-            self.work_out(*t)
+            self.work_out(self, *t)
         return bool(late)
 
     def whole(self, h):
@@ -1226,7 +1227,7 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
             passes = lambda sh, at, line=None: self.beside(sh, [], k, at, line) + (self.meeting(k, line) if line is not None and self.several else 0.0)          # noqa: E731
             c = g.choice(L_, st, under, passes, self.at_least(k), drawn, owes)
             h = c.put(*rim)
-            c.leave(rough, lambda e, r: c.renew(h, e, r, got[e][4][r][g.edges[e]]))             # noqa: B023
+            c.leave(rough, lambda c, e, r: c.renew(h, e, r, got[e][4][r][g.edges[e]]))             # noqa: B023
             self.told_there(k, c, [h])
             ch = c.least(h)
             way = g.choose_under(L_, got[0][4], got[1][4], st, self.maps,

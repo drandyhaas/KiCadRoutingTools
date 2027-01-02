@@ -25,7 +25,8 @@
 13. a lattice whose steps are longer than two legs may stand and be a pair (balls a millimetre apart, fine tracks): the pair has its way there all
     the same, at a price: what it walks so is walked by each leg alone, and past the rim they come together over as much again; the farther apart,
     the dearer; and where the steps are short enough it pays nothing;
-14. what two legs cost to every place of a row is kept in so many bytes and no more: a row dropped is settled again, and says the same;
+14. what two legs cost to every place of a row is kept in so many bytes and no more: a row dropped is settled again, and says the same; and all of it goes with the question, as all that a lane's holds
+    does, no collector needed;
 15. what they cost side by side, by either hand or by both, is what plain numpy makes of it, to the last digit; and THE WAY TO ONE PLACE, looked for back from there, is the one that tables settled anew
     for that question say, both legs to the last point: as found, with one leg held to its way and the other kept off it, looked for alone or settled for all the places of the row at once, and where
     there is none;
@@ -404,6 +405,30 @@ K, made = held.Held(5 * 800), []
 for k in (0, 1, 2, 3, 4, 0, 5, 0, 1):
     K(k, lambda k=k: made.append(k) or [np.full(100, float(k))])
 check('14. ...the last ones asked stay, as far as the bytes go', made == [0, 1, 2, 3, 4, 5, 1] and list(K.its) == [3, 4, 5, 0, 1] and K.bytes <= K.room, (made, K.bytes, list(K.its)))
+
+import gc  # noqa: E402
+import weakref  # noqa: E402
+held_, asked_, told_ = [], OP.Asked, OP.Told
+
+
+class Seen(OS.Choice):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        held_.append(weakref.ref(self))
+
+
+OP.Asked = type('Asked', (asked_,), {'__slots__': ('__weakref__',), '__init__': lambda self, *a: (asked_.__init__(self, *a), held_.append(weakref.ref(self)))[0]})
+OP.Told = type('Told', (told_,), {'__init__': lambda self: (told_.__init__(self), held_.append(weakref.ref(self)))[0]})
+choice, OS.Choice = OS.Choice, Seen
+gc.disable()
+for few in (0, 9):              # (its rows each by itself once the choice falls there, and all at once)
+    Q, A, B = bus((((5, 8), (5, 6)), ((6, 8), (6, 6))), singles=(((2, 8), (9, 8)),))
+    A.FEW = B.FEW = few
+    Q.ask('D_N'), Q.ask('L0')
+left = sum(r() is not None for r in held_)
+gc.enable()
+OP.Asked, OP.Told, OS.Choice = asked_, told_, choice
+check('14. ...and nothing of a question stays once it is answered', len(held_) > 12 and not left, (left, len(held_)))
 
 # ---- 15: on lattices with a third of their points shut at random: every question of two legs by plain tables too
 settle, place, alike, ways, apart = OP.Walk.settle, OP.Walk.place, [], [], []

@@ -254,7 +254,7 @@ class Pairs:
         C = g.choice(P, st, under, passes, None if bare else self.at_least(k), None if bare else self.by_length(k, None), None if bare else self.owes_layer(k))
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
 
-        def work_out(e, r):
+        def work_out(C, e, r):
             for h, row in P.walk[e].rims(got[0][e], got[1][e], [r], told=told[e]).items():
                 rims[e][h][r] = row[r]
             for hs, t in hands.items():
