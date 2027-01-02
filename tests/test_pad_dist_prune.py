@@ -5,6 +5,7 @@ import math
 import os
 import random
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -13,6 +14,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'py_router'))
 import single_ended_routing as ser  # noqa: E402
 from check_drc import point_to_pad_distance  # noqa: E402
 from kicad_parser import Pad  # noqa: E402
+
+
+def board():
+    """a board that has no pads but those the test says it has"""
+    return SimpleNamespace(pads_by_net={}, footprints={}, _foreign_pad_arr_cache=(None, {}))
 
 
 def pads(rnd, n):
@@ -60,15 +66,15 @@ def brute(arr, net_id, x1, y1, x2, y2, base_clearance, net_clearances):
 def test_prune_matches_full_sweep(monkeypatch):
     rnd = random.Random(7)
     for trial in range(80):
-        arr = pads(rnd, rnd.randint(1, 50))
-        monkeypatch.setattr(ser, '_foreign_pad_arrays', lambda pcb, layer, _a=arr: _a)
+        arr, pcb = pads(rnd, rnd.randint(1, 50)), board()
+        monkeypatch.setattr(ser, '_foreign_pad_arrays', lambda _pcb, layer, _a=arr: _a)
         nc = {k: rnd.choice([0.1, 0.15, 0.3]) for k in range(1, 7)} if trial % 2 else None
         bc = None if trial % 3 == 0 else 0.1
         for _ in range(8):
             x1, y1 = rnd.uniform(1, 9), rnd.uniform(1, 9)
             x2, y2 = (x1, y1) if rnd.random() < 0.1 else (x1 + rnd.uniform(-3, 3), y1 + rnd.uniform(-3, 3))
             net = rnd.randint(1, 6)
-            got = ser._seg_foreign_pad_dist(None, net, x1, y1, x2, y2, 'F.Cu', base_clearance=bc,
+            got = ser._seg_foreign_pad_dist(pcb, net, x1, y1, x2, y2, 'F.Cu', base_clearance=bc,
                                             net_clearances=nc)
             want = min(brute(arr, net, x1, y1, x2, y2, bc, nc), 1e9)   # 1e9: no custom pad in range
             assert abs(got - want) < 1e-9, (trial, got, want)
@@ -79,8 +85,8 @@ def test_need_decides_like_full_sweep(monkeypatch):
     full sweep does, and a value below need is the full sweep's exactly."""
     rnd = random.Random(13)
     for trial in range(80):
-        arr = pads(rnd, rnd.randint(1, 50))
-        monkeypatch.setattr(ser, '_foreign_pad_arrays', lambda pcb, layer, _a=arr: _a)
+        arr, pcb = pads(rnd, rnd.randint(1, 50)), board()
+        monkeypatch.setattr(ser, '_foreign_pad_arrays', lambda _pcb, layer, _a=arr: _a)
         nc = {k: rnd.choice([0.1, 0.15, 0.3]) for k in range(1, 7)} if trial % 2 else None
         bc = None if trial % 3 == 0 else 0.1
         for _ in range(8):
@@ -89,7 +95,7 @@ def test_need_decides_like_full_sweep(monkeypatch):
             net = rnd.randint(1, 6)
             want = min(brute(arr, net, x1, y1, x2, y2, bc, nc), 1e9)
             for need in (want - 0.05, want - 1e-6, want + 1e-6, want + 0.05, rnd.uniform(-0.2, 1.0)):
-                got = ser._seg_foreign_pad_dist(None, net, x1, y1, x2, y2, 'F.Cu', base_clearance=bc,
+                got = ser._seg_foreign_pad_dist(pcb, net, x1, y1, x2, y2, 'F.Cu', base_clearance=bc,
                                                 net_clearances=nc, need=need)
                 assert (got < need) == (want < need), (trial, need, got, want)
                 if want < need:
@@ -115,8 +121,8 @@ def test_outlined_pads_decide_like_asking_each(monkeypatch):
     rnd = random.Random(5)
     none = [np.array([], dtype=t) for t in ('i8',) + ('f8',) * 10]
     for trial in range(60):
-        rows = outlined(rnd, rnd.choice([1, 3, 8, 9, 60]))
-        monkeypatch.setattr(ser, '_foreign_pad_arrays', lambda pcb, layer, _a=(*none, ser._OutlinePads(rows)): _a)
+        rows, pcb = outlined(rnd, rnd.choice([1, 3, 8, 9, 60])), board()
+        monkeypatch.setattr(ser, '_foreign_pad_arrays', lambda _pcb, layer, _a=(*none, ser._OutlinePads(rows)): _a)
         nc = {k: rnd.choice([0.1, 0.15, 0.3]) for k in range(1, 7)} if trial % 2 else None
         for _ in range(8):
             x1, y1, net = rnd.uniform(0, 40), rnd.uniform(0, 40), rnd.randint(1, 6)
@@ -132,7 +138,7 @@ def test_outlined_pads_decide_like_asking_each(monkeypatch):
                     if abs(x - pad.global_x) <= 6.0 and abs(y - pad.global_y) <= 6.0:
                         want = min(want, point_to_pad_distance(x, y, pad) - asks)
             for need in (None, want - 1e-6, want + 1e-6, want + 0.05, rnd.uniform(-0.2, 1.0)):
-                got = ser._seg_foreign_pad_dist(None, net, x1, y1, x2, y2, 'F.Cu', base_clearance=0.1,
+                got = ser._seg_foreign_pad_dist(pcb, net, x1, y1, x2, y2, 'F.Cu', base_clearance=0.1,
                                                 net_clearances=nc, need=need)
                 if need is None or want < need:
                     assert abs(got - want) < 1e-9, (trial, need, got, want)

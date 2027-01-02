@@ -22,7 +22,7 @@ from kicad_parser import (PCBData, Segment, Via, pad_is_plated_through,
                           plated_drill_exposed, flush_drill_peg, segment_layer_edits)
 from routing_config import GridRouteConfig, GridCoord, own_net_hole_spacing
 from via_span import via_layer_pair, via_kind
-from routing_utils import build_layer_map, pad_rect_halfspan
+from routing_utils import _kernels, build_layer_map, pad_rect_halfspan
 from connectivity import (
     get_net_endpoints,
     get_multipoint_net_pads,
@@ -34,7 +34,7 @@ from obstacle_map import get_same_net_through_hole_positions, same_net_partial_v
 from bresenham_utils import walk_line
 import eight_ways
 import open_ground
-from geometry_utils import BoxIndex, pad_corner_radius, simplify_path
+from geometry_utils import pad_corner_radius, simplify_path
 from area_clearance import (has_track_minimum as _area_has_track_minimum,
                             narrow_tracks as _area_narrow_tracks, track_minimum_at as _area_track_minimum)
 
@@ -79,42 +79,42 @@ _SEG_NUM_FIELDS = (attrgetter('start_x'), attrgetter('start_y'),
 _WIDTH_OF = attrgetter('width')
 _VIA_NUM_FIELDS = (attrgetter('x'), attrgetter('y'), attrgetter('size'))
 _DRILL_OF = attrgetter('drill')
-# The sample-by-foreign sweeps below (_seg_foreign_pad_dist,
-# _seg_foreign_seg_dist) run in ROW CHUNKS so that no matrix exceeds this
-# many elements (512 KB of float64). Every element is computed from its own
-# sample and its own foreign item, and the result is the min, so the chunked
-# sweep is bit-identical to one matrix; what changes is what the allocator
-# keeps. Each call's matrix was a different size, and macOS's malloc keeps a
-# freed large block for reuse only by a block of its own size: a braid's
-# smoother (41,000 calls) left 230 MB of freed matrices resident, and a
-# probe of 300 sweep-shaped calls left 636 MB (random sizes) against 39 MB
-# at this cap -- and ran faster (1.9 s vs 2.1 s; 64 KB chunks: 3.1 s).
-# A call under the cap takes exactly the one-matrix path it always did.
-_SWEEP_CHUNK = 65536
-
-
 class _OutlinePads(list):
     """The (net id, pad) rows of a layer's pads with an outline of their own, and the box round each one's copper."""
 
     def __init__(self, rows):
         super().__init__(rows)
-        self.boxes = []
+        self.boxes, self._rows, self._asks = [], None, {}
         for _, p in self:
             xs = [p.global_x - p.size_x / 2.0, p.global_x + p.size_x / 2.0] + [q[0] for poly in p.polygons for q in poly]
             ys = [p.global_y - p.size_y / 2.0, p.global_y + p.size_y / 2.0] + [q[1] for poly in p.polygons for q in poly]
             self.boxes.append((min(xs), min(ys), max(xs), max(ys)))
-        self.sides = np.asarray(self.boxes, dtype=float).reshape(-1, 4).T
 
-    def reached(self, x1, y1, x2, y2):
-        """(net id, pad, box) of the rows a straight piece comes within _FOREIGN_PAD_WINDOW of, in order: a few
-        too many (its own box is asked), never one too few. A board can have such pads by the thousand."""
-        rows = range(len(self))
-        if len(self) > 8:       # (fewer are asked one by one sooner)
-            lx, ly, hx, hy = self.sides
-            R = _FOREIGN_PAD_WINDOW + 1e-6
-            rows = np.nonzero((lx - max(x1, x2) <= R) & (min(x1, x2) - hx <= R)
-                              & (ly - max(y1, y2) <= R) & (min(y1, y2) - hy <= R))[0]
-        return [(*self[i], self.boxes[i]) for i in rows]
+    @property
+    def rows(self):
+        """The same in the compiled router (room.rs)"""
+        if self._rows is None:
+            self._rows = _kernels().DrawnPads([(nid, [[(float(x), float(y)) for x, y in poly] for poly in p.polygons],
+                                                (p.global_x, p.global_y, p.size_x / 2.0, p.size_y / 2.0)) for nid, p in self])
+        return self._rows
+
+    def asks(self, layer, base_clearance, net_clearances):
+        """What each pad asks on LAYER over `base_clearance`, on a board without rules for pairs or places: its own clearance, its net class's (which that replaces),
+        its mask opening. None where nothing is held"""
+        if base_clearance is None:
+            return None
+        laid = next((p.mask_window[4][0] for _, p in self if getattr(p, 'mask_window', None)), None)     # (how wide the run lays its tracks: an opening may ask by it)
+        nc, had = net_clearances or {}, self._asks.get((layer, base_clearance, laid))
+        if had is None or had[0] != nc:
+            asks = []
+            for nid, p in self:
+                lc = getattr(p, 'local_clearance', 0.0) or 0.0
+                own = max(lc - base_clearance, 0.0)
+                if lc <= 0:
+                    own = max(own, nc.get(nid, base_clearance) - base_clearance)
+                asks.append(max(own, mask_keep(p, layer) - base_clearance))
+            had = self._asks[layer, base_clearance, laid] = dict(nc), np.array(asks, dtype=float)
+        return had[1]
 
 
 def _apart_at_least(box, x1, y1, x2, y2):
@@ -130,14 +130,14 @@ def _apart_at_least(box, x1, y1, x2, y2):
 
 
 def _pad_count(pcb_data):
-    """How many pads the nets have, by which the arrays read of them are known to be the board's. Inside `spliced_copper`, where no pad comes or goes, it is
+    """How many pads the nets have, by which the arrays read of them are known to be the board's. Where no pad comes or goes (`spliced_copper`, `fixed_copper`), they are
     counted once and not at each question."""
-    its, read = pcb_data.pads_by_net, getattr(pcb_data, '_read_tracks', None)
-    if read is None:
+    its, counted = pcb_data.pads_by_net, getattr(pcb_data, '_pads_counted', None)
+    if counted is None:
         return sum(map(len, its.values()))
-    if read.pads[0] is not its:
-        read.pads = its, sum(map(len, its.values()))
-    return read.pads[1]
+    if counted[0] is not its:
+        counted[:] = its, sum(map(len, its.values()))
+    return counted[1]
 
 
 def _foreign_pad_arrays(pcb_data, layer):
@@ -209,10 +209,8 @@ def _foreign_pad_arrays(pcb_data, layer):
                         rc.append(1.0); rs.append(0.0)
                         ex.append(half_x); ey.append(half_y)
                     lc.append(getattr(pad, 'local_clearance', 0.0) or 0.0)
-        arr = (np.asarray(nids, dtype=np.int64), np.asarray(cx), np.asarray(cy),
-               np.asarray(hx), np.asarray(hy), np.asarray(cr),
-               np.asarray(rc), np.asarray(rs), np.asarray(ex), np.asarray(ey),
-               np.asarray(lc), _OutlinePads(custom))
+        arr = (np.asarray(nids, dtype=np.int64),
+               *(np.asarray(c, dtype=float) for c in (cx, cy, hx, hy, cr, rc, rs, ex, ey, lc)), _OutlinePads(custom))
         cache[layer] = arr
     return arr
 
@@ -224,151 +222,42 @@ def _others(pcb_data, nids, net_id):
     return nids != net_id if too is None else (nids != net_id) & (nids != too)
 
 
-def _near_of_others(pcb_data, net_id, nets, index, x1, y1, x2, y2, reach):
-    """The rows of INDEX within REACH of a segment, and maybe some more, that are another net's (`_others`; NETS: the net of each row); None: ask them all (BoxIndex.along)"""
-    near, own = index.along(x1, y1, x2, y2, reach), (net_id, getattr(pcb_data, '_own_too', None))
-    return None if near is None else [k for k in near if nets[k] not in own]
-
-
-def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
+def _custom_pad_min_dist(custom, net_id, line, base_clearance=None,
                          net_clearances=None, area=None, layer=None, need=None, scoped=None, own_too=None):
-    """Exact min edge distance from the sample points of one straight piece (its
-    ends first and last) to the CUSTOM pads of other
+    """Exact min edge distance from the sample points of one straight piece LINE (x1, y1, x2, y2; a point
+    twice for that one point) to the CUSTOM pads of other
     nets (check_drc.point_to_pad_distance -- the model kicad-cli agrees with to
-    ~0.1um). Windowed by each pad's bbox + _FOREIGN_PAD_WINDOW; same
+    ~0.1um), in the compiled router (room.rs, DrawnPads). Windowed by each pad's bbox + _FOREIGN_PAD_WINDOW; same
     base_clearance local-override and #436 net-class excess adjustments as
-    the vectorized kernels. `need`: as _seg_foreign_pad_dist's, a pad whose box
-    alone keeps the piece, or a point of it, that far away is not measured.
-
-    Vectorised per pad: every windowed sample point against every
-    polygon edge in one broadcast (the scalar point_to_segment_distance's
-    formula, so the value is the walk's), the even-odd inside test the same
-    way, so the answer is the per-point walk's minimum without visiting the
-    points one by one (the per-sample loop dominated the smoothing pass on a
-    board with custom pads: 20k calls, 8.4M abs() and 20k polygon walks for
-    eight custom pads). Of an outline of very many sides those alone are asked
-    that can be the nearest (check_drc._sides_near_box) or lie across the points'
-    heights: the same answer. A single point (the point
-    callers) keeps the scalar path: numpy set-up costs more than one walk.
+    the plain pads'. `need`: as _seg_foreign_pad_dist's.
     `layer`: the pads' mask openings there count too. `scoped` (config, own_type):
     a rule by net class or kind of item takes the class's place, as for the
     plain pads (_fold_scoped_pad_excess). Left out, a track was moved to 0.175 mm
-    of such a pad where the board's rule for tracks asks 0.2."""
+    of such a pad where the board's rule for tracks asks 0.2. `area`: #1843's
+    (the area, the moving copper's region, layer), _custom_area_ctx."""
     if not custom:
         return 1e9
-    line = tuple(float(v) for end in (pts[0], pts[-1]) for v in end)
-    custom = custom.reached(*line)
-    if not custom:
+    if scoped is None and area is None or base_clearance is None:
+        return custom.rows.least(net_id, *line, custom.asks(layer, base_clearance, net_clearances), need, own_too)
+    rows = custom.rows.near(net_id, *line, _FOREIGN_PAD_WINDOW + 1e-6, own_too)
+    if not rows:
         return 1e9
-    from check_drc import _MANY_SIDES, _polys_edge_arrays, _sides_near_box, _sides_of, point_to_pad_distance
+    asks = custom.asks(layer, base_clearance, net_clearances)
+    from kicad_dru import pad_kind
 
-    def _area_adj(pad, adj):
-        # #1843: `area` = (AreaClearance, the moving copper's region, layer)
-        if area is None or base_clearance is None:
-            return adj
-        a, own, layer = area
-        ex_ = a.pair_excess(own, np.array([a.pad_index(pad, layer)]), base_clearance, layer)[0]
-        if math.isnan(ex_):
-            return adj
-        lc = getattr(pad, 'local_clearance', 0.0) or 0.0
-        return lc - base_clearance if lc > 0 else ex_
-
-    def _past_base(nid, pad):
-        """what the moving net keeps from the pad past `base_clearance`"""
-        if base_clearance is None:
-            return 0.0
-        lc = getattr(pad, 'local_clearance', 0.0) or 0.0
-        adj = max(lc - base_clearance, 0.0)
-        if net_clearances and lc <= 0:          # (a pad's own clearance replaces its class's)
-            adj = max(adj, net_clearances.get(nid, base_clearance) - base_clearance)
+    def asked(k):
+        nid, pad = custom[k]
+        lc, ruled = getattr(pad, 'local_clearance', 0.0) or 0.0, math.nan
         if scoped is not None:
             ruled = _scoped_excess(scoped[0], net_id, (nid,), 'pad', base_clearance, layer, pad_types=(pad_kind(pad),), own_type=scoped[1])[0]
-            if not math.isnan(ruled):
-                adj = lc - base_clearance if lc > 0 else ruled
-        return max(_area_adj(pad, adj), mask_keep(pad, layer) - base_clearance)
-    if scoped is not None:
-        from kicad_dru import pad_kind
-    R = _FOREIGN_PAD_WINDOW
-    best = 1e9
-    if len(pts) <= 2:
-        for nid, pad, _ in custom:
-            if nid in (net_id, own_too):
-                continue
-            ex = pad.size_x / 2.0
-            ey = pad.size_y / 2.0
-            adj = _past_base(nid, pad)
-            for (px, py) in pts:
-                if abs(px - pad.global_x) > R + ex or abs(py - pad.global_y) > R + ey:
-                    continue
-                d = point_to_pad_distance(px, py, pad) - adj
-                if d < best:
-                    best = d
-        return best
-    PX = PY = None
-    for nid, pad, box in custom:
-        if nid in (net_id, own_too):
-            continue
-        ex = pad.size_x / 2.0
-        ey = pad.size_y / 2.0
-        adj = _past_base(nid, pad)
-        if need is not None and _apart_at_least(box, *line) - adj >= need + 1e-9:
-            continue
-        if PX is None:
-            P = np.asarray(pts, dtype=float).reshape(-1, 2)
-            PX, PY = P[:, 0], P[:, 1]
-        near = (np.abs(PX - pad.global_x) <= R + ex) & (np.abs(PY - pad.global_y) <= R + ey)
-        if need is not None:                # (of a long piece past a large pad the points no nearer to its copper than what is asked say nothing)
-            r = need + adj + 1e-9
-            near &= (PX >= box[0] - r) & (PX <= box[2] + r) & (PY >= box[1] - r) & (PY <= box[3] + r)
-        if not near.any():
-            continue
-        qx, qy = PX[near], PY[near]
-        polys = getattr(pad, 'polygons', None)
-        arrays = _polys_edge_arrays(polys) if polys else None
-        if arrays is None:
-            for px, py in zip(qx, qy):
-                d = point_to_pad_distance(float(px), float(py), pad) - adj
-                if d < best:
-                    best = d
-            continue
-        many = len(arrays[0]) >= _MANY_SIDES
-        if many:
-            k = _sides_near_box(arrays, qx.min(), qy.min(), qx.max(), qy.max())
-            arrays = [a[k] for a in arrays]
-        ex1, ey1, edx, edy, el2 = arrays
-        qx2, qy2 = qx[:, None], qy[:, None]
-        degenerate = (el2 < 1e-10)[None, :]
-        safe = np.where(degenerate, 1.0, el2[None, :])
-        t = ((qx2 - ex1[None, :]) * edx[None, :] + (qy2 - ey1[None, :]) * edy[None, :]) / safe
-        t = np.where(degenerate, 0.0, np.clip(t, 0.0, 1.0))
-        ddx = qx2 - (ex1[None, :] + t * edx[None, :])
-        ddy = qy2 - (ey1[None, :] + t * edy[None, :])
-        d = np.sqrt(ddx * ddx + ddy * ddy).min(axis=1)
-        for poly in polys:
-            if len(poly) == 1:  # the walk measures a one-vertex polygon as a point; the edge arrays skip it
-                d = np.minimum(d, np.sqrt((qx - poly[0][0]) ** 2 + (qy - poly[0][1]) ** 2))
-        # inside any polygon = 0 (check_drc._point_in_poly's even-odd test over the vertex pairs (i, i-1))
-        inside = np.zeros(qx.shape[0], dtype=bool)
-        for poly in polys:
-            if len(poly) < 2:
-                continue
-            if many and len(poly) >= _MANY_SIDES:
-                xi, yi, _dx, _dy, _l, xj, yj = _sides_of(poly)
-                k = np.nonzero((np.maximum(yi, yj) > qy.min()) & (np.minimum(yi, yj) <= qy.max()))[0]
-                xi, yi, xj, yj = (a[k][None, :] for a in (xi, yi, xj, yj))
-            else:
-                Pp = np.asarray(poly, dtype=float)
-                xi, yi = Pp[:, 0][None, :], Pp[:, 1][None, :]
-                xj, yj = np.roll(Pp[:, 0], 1)[None, :], np.roll(Pp[:, 1], 1)[None, :]
-            cond = (yi > qy2) != (yj > qy2)
-            with np.errstate(divide='ignore', invalid='ignore'):
-                xint = (xj - xi) * (qy2 - yi) / (yj - yi) + xi
-            inside |= (np.count_nonzero(cond & (qx2 < xint), axis=1) & 1).astype(bool)
-        d = np.where(inside, 0.0, d) - adj
-        m = float(d.min())
-        if m < best:
-            best = m
-    return best
+        if area is not None:            # (the last word, where it binds the pair)
+            a, own, on = area
+            there = a.pair_excess(own, np.array([a.pad_index(pad, on)]), base_clearance, on)[0]
+            ruled = ruled if math.isnan(there) else there
+        if math.isnan(ruled):
+            return float(asks[k])
+        return max(lc - base_clearance if lc > 0 else float(ruled), mask_keep(pad, layer) - base_clearance)
+    return custom.rows.least_of(rows, [asked(k) for k in rows], *line, need)
 
 
 def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
@@ -393,33 +282,59 @@ def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
     against a pad in a wider (e.g. controlled-impedance) class. Inert when None.
 
     `config` / `own_type` (#1491): as `_seg_foreign_pad_dist`."""
-    nids, cx, cy, hx, hy, cr, rc, rs, ex, ey, plc, custom = \
-        _foreign_pad_arrays(pcb_data, layer)
-    best_custom = _custom_pad_min_dist(custom, net_id, ((x, y),), base_clearance,
-                                       net_clearances,
-                                       area=_custom_area_ctx(config, x, y, x, y, layer),
-                                       layer=layer, scoped=_custom_scoped_ctx(config, own_type),
-                                       own_too=getattr(pcb_data, '_own_too', None))
-    if cx.size == 0:
-        return best_custom
-    R = _FOREIGN_PAD_WINDOW
-    # Expand the window by each pad's own half-extent (global axes, so tilted
-    # pads window by their true bbox): a large pad's EDGE can be within R even
-    # when its centre is past R. Then min edge distance is exact for anything
-    # <= R (any excluded pad is > R away, beyond every caller's margin).
-    near = (np.abs(cx - x) <= R + ex) & (np.abs(cy - y) <= R + ey) & _others(pcb_data, nids, net_id)
-    if not near.any():
-        return best_custom
-    fcr = cr[near]
-    # Rotate the query offset into each pad's local frame (R(-rot)); identity
-    # for axis-aligned pads (cos=1, sin=0), exact tilted outline otherwise.
-    ddx = x - cx[near]; ddy = y - cy[near]
-    frc, frs = rc[near], rs[near]
-    lx = np.abs(ddx * frc + ddy * frs)
-    ly = np.abs(-ddx * frs + ddy * frc)
-    dx = np.maximum(lx - (hx[near] - fcr), 0.0)
-    dy = np.maximum(ly - (hy[near] - fcr), 0.0)
-    d = np.hypot(dx, dy) - fcr
+    return _pads_dist(pcb_data, net_id, x, y, x, y, layer, base_clearance, net_clearances, config, own_type, None, True)
+
+
+def _asked_by_pairs(config):
+    """Whether the board has rules that say pair by pair, or place by place, how far copper keeps off copper. Without any, what an item asks over the clearance held
+    is a number of its net, or of the pad itself"""
+    return config is not None and (any(getattr(config, n, None) is not None for n in ('scoped_clearance', 'area_clearance', 'hole_rules'))
+                                   or bool(getattr(config, 'coupled_pair_clearances', None)))
+
+
+def _pad_rows(pcb_data, layer, its):
+    """The pads of ITS, _foreign_pad_arrays(pcb_data, layer), by place, in the compiled router (room.rs); None without any. Kept with the arrays"""
+    kept, key = pcb_data._foreign_pad_arr_cache[1], ('by place', layer)
+    if key not in kept:
+        kept[key] = _kernels().PadRows(*its[:10]) if its[0].size else None
+    return kept[key]
+
+
+def _pad_asks(pcb_data, layer, its, base_clearance, net_clearances, config):
+    """(what each pad of ITS, _foreign_pad_arrays(pcb_data, layer), asks over `base_clearance`, the most of it), on a board without rules for pairs or places
+    (`_asked_by_pairs`): its own clearance, its net class's, its mask opening. Kept with the arrays; None where nothing is held"""
+    if base_clearance is None:
+        return None
+    from mask_openings import pad_rows
+    nids, plc, mask, asked = its[0], its[10], pad_rows(pcb_data, layer), net_clearances or {}
+    kept, key = pcb_data._foreign_pad_arr_cache[1], ('asks', layer, base_clearance, getattr(config, 'clearance', None), id(mask))
+    had = kept.get(key)
+    if had is None or had[0] != asked:
+        every = slice(None)
+        excess = np.maximum(plc - base_clearance, 0.0)
+        if asked:
+            # KiCad: a pad's own clearance replaces its net class's, below it as well (design_rules.override_clearance)
+            excess = np.maximum(excess, np.where(plc > 0, 0.0, _net_excess(nids, asked, None, base_clearance)))
+        excess = _fold_bare_holes(config, pcb_data, layer, every, plc, excess, base_clearance, net_clearances)
+        excess = _fold_mask_excess(pcb_data, layer, every, excess, base_clearance)
+        had = kept[key] = dict(asked), (excess, float(excess.max(initial=0.0)))
+    return had[1]
+
+
+def _pads_dist(pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, net_clearances, config, own_type, need, point=False):
+    """`_seg_foreign_pad_dist`'s answer, and for a POINT `_pt_foreign_pad_dist`'s"""
+    too, pairs, its = getattr(pcb_data, '_own_too', None), _asked_by_pairs(config), _foreign_pad_arrays(pcb_data, layer)
+    nids, plc, custom = its[0], its[10], its[11]
+    best = _custom_pad_min_dist(custom, net_id, (x1, y1, x2, y2), base_clearance, net_clearances,
+                                area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer, need=need,
+                                scoped=_custom_scoped_ctx(config, own_type), own_too=too) if custom else 1e9
+    rows = _pad_rows(pcb_data, layer, its)
+    if rows is None or not pairs:
+        return best if rows is None else min(best, rows.least(net_id, x1, y1, x2, y2, _pad_asks(pcb_data, layer, its, base_clearance, net_clearances, config), need, too))
+    near = rows.near(net_id, x1, y1, x2, y2, _FOREIGN_PAD_WINDOW, too)
+    if not near.size:
+        return best
+    excess = None
     if base_clearance is not None:
         excess = np.maximum(plc[near] - base_clearance, 0.0)
         if net_clearances:
@@ -428,12 +343,17 @@ def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
             excess = np.maximum(excess, np.where(plc[near] > 0, 0.0, fcls))
         excess = _fold_scoped_pad_excess(config, pcb_data, net_id, layer, near, nids,
                                          plc, excess, base_clearance, own_type)
-        excess = _fold_area_pad_excess(config, pcb_data, net_id, x, y, x, y, layer,
+        excess = _fold_area_pad_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer,
                                        near, plc, excess, base_clearance, own_type)
         excess = _fold_bare_holes(config, pcb_data, layer, near, plc, excess, base_clearance, net_clearances)
+        if not point:
+            # #1630: the partner's pad at the rule binding the pair; a pad's own
+            # override still outranks it
+            cx_ = _coupled_excess(config, net_id, nids[near], 'pad', base_clearance, layer)
+            excess = _fold_scoped_excess(
+                excess, np.where(plc[near] > 0, np.nan, cx_))
         excess = _fold_mask_excess(pcb_data, layer, near, excess, base_clearance)
-        d = d - excess
-    return min(float(np.min(d)), best_custom)
+    return min(best, rows.least_of(near, excess, x1, y1, x2, y2))
 
 
 def _foreign_pad_types(pcb_data, layer):
@@ -765,27 +685,14 @@ def _custom_area_ctx(config, x1, y1, x2, y2, layer):
     return (area, area.own_index(x1, y1, x2, y2, layer), layer)
 
 
-def _pad_index(pcb_data, layer):
-    """(the net of each row of _foreign_pad_arrays, the index of their boxes, the most that a pad's own clearance or its mask opening asks), kept with the rows"""
-    nids, cx, cy, *_shape, ex, ey, plc, _custom = _foreign_pad_arrays(pcb_data, layer)
-    kept, key = pcb_data._foreign_pad_arr_cache[1], ('by place', layer)
-    if key not in kept:
-        from mask_openings import pad_rows
-        index, asked = BoxIndex(0.0), [a for a in (plc, pad_rows(pcb_data, layer)) if a is not None and a.size]
-        for x, y, u, v in zip(*(a.tolist() for a in (cx, cy, ex, ey))):
-            index.add(x - u, y - v, x + u, y + v)
-        kept[key] = nids.tolist(), index, max((float(a.max()) for a in asked), default=0.0)
-    return kept[key]
-
-
 def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                           base_clearance=None, net_clearances=None, config=None,
-                          own_type='track', need=None, near_to=None, classes_ask=None):
+                          own_type='track', need=None):
     """Min foreign-pad edge distance sampled along a (short, terminal) segment.
     Pads are modelled as rounded rects (corner_r), so round/oval/roundrect pads --
     e.g. BGA balls -- use their true outline, not the bounding-box corner that
-    manufactures phantom grazes (#315). Vectorized: windows pads to the segment's
-    bbox + margin, then evaluates ALL sample points against them in one matrix op.
+    manufactures phantom grazes (#315). In the compiled router (room.rs): the pads near
+    the segment, each at points 0.02 mm apart along it.
     `base_clearance` (#326 B6): see _pt_foreign_pad_dist -- subtracts each pad's
     local-clearance excess so unchanged caller thresholds honor overrides.
     `net_clearances` (#436): see _pt_foreign_pad_dist -- also folds each foreign
@@ -793,139 +700,11 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     `config` (#1491): its class/type-scoped .kicad_dru rules replace the class
     term for the pads they bind against the moving net's `own_type` item
     ('track', or 'via' for a via probed as a zero-length segment).
-    `near_to`, with `need`: a list that is told which pad came nearer than
-    `need`: (ax, ay, bx, by, far, of), a line inside the pad's copper, how far
-    round it the pad and its excess reach at the least, and the array it was
-    read from (_foreign_pad_arrays' second).
-    `classes_ask`, with `need`: _seg_foreign_via_dist's."""
-    nids, cx, cy, hx, hy, cr, rc, rs, ex, ey, plc, custom = \
-        _foreign_pad_arrays(pcb_data, layer)
-    n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1)
-    _t = np.linspace(0.0, 1.0, n + 1)
-    sx = x1 + (x2 - x1) * _t
-    sy = y1 + (y2 - y1) * _t
-    best_custom = min(_custom_pad_min_dist(
-        custom, net_id, np.column_stack((sx, sy)), base_clearance, net_clearances,
-        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer, need=need,
-        scoped=_custom_scoped_ctx(config, own_type), own_too=getattr(pcb_data, '_own_too', None)),
-        # #1853: the holes of the pads at the rules binding them
-        _seg_pad_hole_rule_dist(config, pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, own_type))
-    if cx.size == 0:
-        return best_custom
-    near = None
-    if classes_ask is not None:
-        nets, index, asks = _pad_index(pcb_data, layer)
-        near = _near_of_others(pcb_data, net_id, nets, index, x1, y1, x2, y2, need + max(0.0, max(asks, classes_ask) - base_clearance))
-        if near == []:
-            return best_custom
-    if near is None:
-        R = _FOREIGN_PAD_WINDOW
-        # Pad bbox (centre +/- global half-extent, true bbox for tilted pads) must
-        # reach within R of the segment bbox; a pad excluded here is > R from every
-        # sample point on the segment.
-        near = ((cx + ex >= min(x1, x2) - R) & (cx - ex <= max(x1, x2) + R) &
-                (cy + ey >= min(y1, y2) - R) & (cy - ey <= max(y1, y2) + R) & _others(pcb_data, nids, net_id))
-        if not near.any():
-            return best_custom
-    fcx, fcy, fhx, fhy, fcr = cx[near], cy[near], hx[near], hy[near], cr[near]
-    frc, frs = rc[near], rs[near]
-    excess = None
-    if base_clearance is not None:
-        excess = np.maximum(plc[near] - base_clearance, 0.0)
-        if net_clearances:
-            fcls = _net_excess(nids[near], net_clearances, None, base_clearance)
-            # KiCad: a pad's own clearance replaces its net class's, below it as well (design_rules.override_clearance)
-            excess = np.maximum(excess, np.where(plc[near] > 0, 0.0, fcls))
-        excess = _fold_scoped_pad_excess(config, pcb_data, net_id, layer, near, nids,
-                                         plc, excess, base_clearance, own_type)
-        excess = _fold_area_pad_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer,
-                                       near, plc, excess, base_clearance, own_type)
-        excess = _fold_bare_holes(config, pcb_data, layer, near, plc, excess, base_clearance, net_clearances)
-        # #1630: the partner's pad at the rule binding the pair; a pad's own
-        # override still outranks it
-        cx_ = _coupled_excess(config, net_id, nids[near], 'pad', base_clearance, layer)
-        excess = _fold_scoped_excess(
-            excess, np.where(plc[near] > 0, np.nan, cx_))
-        excess = _fold_mask_excess(pcb_data, layer, near, excess, base_clearance)
-    if need is not None:
-        # A caller that only compares with `need` (see _seg_dist_need): a pad whose exact lower bound (the bound of
-        # the prune below) is need + 1e-9 or more cannot take the minimum below need, so only the others are swept;
-        # below need the value is bit-identical to the full sweep's.
-        vx, vy = x2 - x1, y2 - y1
-        L2 = vx * vx + vy * vy
-        if L2 > 0.0:
-            t = np.clip(((fcx - x1) * vx + (fcy - y1) * vy) / L2, 0.0, 1.0)
-            lb = np.hypot(fcx - (x1 + t * vx), fcy - (y1 + t * vy))
-        else:
-            lb = np.hypot(fcx - x1, fcy - y1)
-        lb = lb - (np.hypot(np.maximum(fhx - fcr, 0.0), np.maximum(fhy - fcr, 0.0)) + fcr)
-        if excess is not None:
-            lb = lb - excess
-        keep = lb < need + 1e-9
-        if not keep.any():
-            return min(float(np.min(lb)), best_custom)
-        fcx, fcy, fhx, fhy, fcr = fcx[keep], fcy[keep], fhx[keep], fhy[keep], fcr[keep]
-        frc, frs = frc[keep], frs[keep]
-        if excess is not None:
-            excess = excess[keep]
-    elif fcx.size > 4 and sx.size > 4:
-        # Exact prune: a
-        # pad's rounded rect lies within hypot(hx-r, hy-r) + r of its centre
-        # (inner extents floored at 0), so the segment-to-centre distance
-        # minus that radius (minus its excess) is
-        # a lower bound on every sampled distance to it. Evaluate the pad of
-        # least bound in full; a pad whose bound exceeds that pad's sampled
-        # minimum cannot hold the minimum, so the result is unchanged.
-        vx, vy = x2 - x1, y2 - y1
-        L2 = vx * vx + vy * vy
-        if L2 > 0.0:
-            t = np.clip(((fcx - x1) * vx + (fcy - y1) * vy) / L2, 0.0, 1.0)
-            lb = np.hypot(fcx - (x1 + t * vx), fcy - (y1 + t * vy))
-        else:
-            lb = np.hypot(fcx - x1, fcy - y1)
-        lb = lb - (np.hypot(np.maximum(fhx - fcr, 0.0), np.maximum(fhy - fcr, 0.0)) + fcr)
-        if excess is not None:
-            lb = lb - excess
-        j = int(np.argmin(lb))
-        ddx = sx - fcx[j]
-        ddy = sy - fcy[j]
-        lx = np.abs(ddx * frc[j] + ddy * frs[j])
-        ly = np.abs(-ddx * frs[j] + ddy * frc[j])
-        dj = np.hypot(np.maximum(lx - (fhx[j] - fcr[j]), 0.0),
-                      np.maximum(ly - (fhy[j] - fcr[j]), 0.0)) - fcr[j]
-        if excess is not None:
-            dj = dj - excess[j]
-        keep = lb <= float(np.min(dj)) + 1e-9
-        keep[j] = True
-        fcx, fcy, fhx, fhy, fcr = fcx[keep], fcy[keep], fhx[keep], fhy[keep], fcr[keep]
-        frc, frs = frc[keep], frs[keep]
-        if excess is not None:
-            excess = excess[keep]
-    # Rounded-rect signed distance in each pad's LOCAL frame (query offsets
-    # rotated by R(-rot); identity for axis-aligned pads): shrink the
-    # half-extents by the corner radius, take the outside distance to that
-    # inner rect, then subtract the radius.
-    rows = max(1, _SWEEP_CHUNK // fcx.size)     # see _SWEEP_CHUNK
-    best = math.inf
-    for r0 in range(0, sx.size, rows):
-        sxc, syc = sx[r0:r0 + rows], sy[r0:r0 + rows]
-        ddx = sxc[:, None] - fcx[None, :]
-        ddy = syc[:, None] - fcy[None, :]
-        lx = np.abs(ddx * frc[None, :] + ddy * frs[None, :])
-        ly = np.abs(-ddx * frs[None, :] + ddy * frc[None, :])
-        dx = np.maximum(lx - (fhx[None, :] - fcr[None, :]), 0.0)
-        dy = np.maximum(ly - (fhy[None, :] - fcr[None, :]), 0.0)
-        d = np.hypot(dx, dy) - fcr[None, :]
-        if excess is not None:
-            d = d - excess[None, :]
-        least = float(np.min(d))
-        if near_to is not None and least < min(need, best):
-            k = int(np.argmin(d)) % fcx.size
-            half, r = abs(fhx[k] - fhy[k]), min(fhx[k], fhy[k])
-            ux, uy = (frc[k] * half, frs[k] * half) if fhx[k] >= fhy[k] else (-frs[k] * half, frc[k] * half)
-            near_to[:] = [*map(float, (fcx[k] - ux, fcy[k] - uy, fcx[k] + ux, fcy[k] + uy, r + (0.0 if excess is None else excess[k]))), cx]
-        best = min(best, least)
-    return min(best, best_custom)
+    `need`: of a caller who asks only whether the distance is less than that: one
+    below it is exact, any other is no less than it."""
+    # #1853: the holes of the pads at the rules binding them
+    return min(_pads_dist(pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, net_clearances, config, own_type, need),
+               _seg_pad_hole_rule_dist(config, pcb_data, net_id, x1, y1, x2, y2, layer, base_clearance, own_type))
 
 
 def _foreign_seg_arrays(pcb_data, layer, net_id=None):
@@ -1047,15 +826,24 @@ def _foreign_seg_arrays(pcb_data, layer, net_id=None):
                np.concatenate((s_ay[mask], v_y)), np.concatenate((s_bx[mask], v_x)),
                np.concatenate((s_by[mask], v_y)), np.concatenate((s_hw[mask], v_hw)))
         per_layer[layer] = arr
-        # the per-item bounding boxes _seg_foreign_seg_dist windows on,
-        # once per rebuild instead of four array ops per query (23.6k
-        # queries per braid smoothing pass, 2026-09-06)
-        _n, _ax, _ay, _bx, _by, _hw = arr
-        per_layer[(layer, 'bbox')] = (np.minimum(_ax, _bx) - _hw,
-                                      np.maximum(_ax, _bx) + _hw,
-                                      np.minimum(_ay, _by) - _hw,
-                                      np.maximum(_ay, _by) + _hw)
     return arr
+
+
+def _track_rows(pcb_data, layer, net_id=None):
+    """The rows of _foreign_seg_arrays(pcb_data, layer, net_id) by place, in the compiled router (room.rs); None without any. Kept with the arrays.
+
+    #908: a footprint's own copper carries no net, so it is foreign to every
+    net including the pad it was drawn around -- and for a NET TIE it is the
+    conductor between the two nets it ties. Overlapping it is the intended
+    connection, not a short. The obstacle map already lifts it; the rows hold the
+    same for the geometric terminal-graze / short gate, which reads
+    copper directly rather than the map. Foreign nets are untouched: a row is
+    lifted only for the nets its own footprint's pads put on it."""
+    arrays = _foreign_seg_arrays(pcb_data, layer, net_id)
+    kept, key = pcb_data._foreign_seg_arr_cache[1], (layer, 'by place')
+    if key not in kept:
+        kept[key] = _kernels().TrackRows(*arrays, [(k, list(nets)) for k, nets in zip(*kept.get((layer, 'giftrows'), ((), ())))]) if arrays[0].size else None
+    return kept[key]
 
 
 def _foreign_seg_base_sig(pcb_data):
@@ -1104,10 +892,10 @@ def _via_columns(seq):
 
 class _ReadTracks:
     """What was read of each track, for as long as none is changed where it stands (`spliced_copper`): `columns` has _seg_columns' answer of a list of tracks, and reads those of them it has not
-    had before. `pads`: (pads_by_net, how many pads those are), _pad_count's."""
+    had before."""
 
     def __init__(self):
-        self.row, self.tracks, self.cols, self.pads = {}, [], None, (None, 0)
+        self.row, self.tracks, self.cols = {}, [], None
 
     def columns(self, seq):
         rows = np.fromiter(map(self.row.get, map(id, seq), itertools.repeat(-1)), dtype=np.int64, count=len(seq))
@@ -1118,7 +906,7 @@ class _ReadTracks:
             m = n + len(new)
             if self.cols is None:
                 self.cols = [np.empty(0, c.dtype) for c in its]
-            if m > len(self.cols[0]):       # (with room for those to come: an array of its own size for each would be left lying by the allocator, see _SWEEP_CHUNK)
+            if m > len(self.cols[0]):       # (with room for those to come: an array of its own size for each would be left lying by the allocator, freed_memory.py)
                 self.cols = [np.concatenate((c[:n], np.empty(m - n + m // 4, c.dtype))) for c in self.cols]
             for c, v in zip(self.cols, its):
                 c[n:m] = v
@@ -1202,20 +990,29 @@ def fixed_copper(pcb_data):
     query. On a 104k-segment board 63k queries spent 590 s of a route step
     re-taking it, between edits that never came. The cheap part of the key
     (the lists, their lengths and tails) is still compared on every query,
-    and any mismatch there falls back to the full check. Nests."""
-    if getattr(pcb_data, '_foreign_seg_arr_fixed', None) is not None or getattr(pcb_data, '_foreign_seg_arr_trust', False):
+    and any mismatch there falls back to the full check. Nests. No pad comes or
+    goes meanwhile either (`_pad_count`)."""
+    counted = getattr(pcb_data, '_pads_counted', None)
+    if counted is not None and (getattr(pcb_data, '_foreign_seg_arr_fixed', None) is not None or getattr(pcb_data, '_foreign_seg_arr_trust', False)):
         yield                               # (no digest is taken there as it is)
         return
-    base = _foreign_seg_base_sig(pcb_data)
-    full = base + _foreign_seg_digest(pcb_data.segments, pcb_data.vias)
-    cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
-    if cache is None or cache[0] != full:
-        pcb_data._foreign_seg_arr_cache = (full, {})
-    pcb_data._foreign_seg_arr_fixed = base
+    pcb_data._pads_counted = counted or [None, 0]
     try:
-        yield
+        if getattr(pcb_data, '_foreign_seg_arr_fixed', None) is not None or getattr(pcb_data, '_foreign_seg_arr_trust', False):
+            yield
+            return
+        base = _foreign_seg_base_sig(pcb_data)
+        full = base + _foreign_seg_digest(pcb_data.segments, pcb_data.vias)
+        cache = getattr(pcb_data, '_foreign_seg_arr_cache', None)
+        if cache is None or cache[0] != full:
+            pcb_data._foreign_seg_arr_cache = (full, {})
+        pcb_data._foreign_seg_arr_fixed = base
+        try:
+            yield
+        finally:
+            pcb_data._foreign_seg_arr_fixed = None
     finally:
-        pcb_data._foreign_seg_arr_fixed = None
+        pcb_data._pads_counted = counted
 
 
 @contextmanager
@@ -1223,12 +1020,12 @@ def spliced_copper(pcb_data):
     """A stretch of code that takes tracks out of the board's list and puts new ones in, drops the arrays (`_foreign_seg_arr_cache`) each time, and changes no track, no via
     and no pad where it stands. Between two drops no digest of the list is taken (`_foreign_seg_arr_trust`), and after one the tracks that stayed are not read again
     (`_ReadTracks`): on a board of 17,000 that was 10 ms for every track that moved. Nests."""
-    was = getattr(pcb_data, '_foreign_seg_arr_trust', False), getattr(pcb_data, '_read_tracks', None)
-    pcb_data._foreign_seg_arr_cache, pcb_data._foreign_seg_arr_trust, pcb_data._read_tracks = None, True, was[1] or _ReadTracks()
+    was = getattr(pcb_data, '_foreign_seg_arr_trust', False), getattr(pcb_data, '_read_tracks', None), getattr(pcb_data, '_pads_counted', None)
+    pcb_data._foreign_seg_arr_cache, pcb_data._foreign_seg_arr_trust, pcb_data._read_tracks, pcb_data._pads_counted = None, True, was[1] or _ReadTracks(), was[2] or [None, 0]
     try:
         yield
     finally:
-        pcb_data._foreign_seg_arr_cache, pcb_data._foreign_seg_arr_trust, pcb_data._read_tracks = None, *was
+        pcb_data._foreign_seg_arr_cache, pcb_data._foreign_seg_arr_trust, pcb_data._read_tracks, pcb_data._pads_counted = None, *was
 
 
 def _queries_copper(fn):
@@ -1269,228 +1066,53 @@ def _cached_own_pad_nets(pcb_data, sig):
     return out
 
 
-def _foreign_seg_exempt(pcb_data, layer, net_id, n_rows, validated=False):
-    """Boolean mask of foreign-array rows that are NOT foreign to `net_id`.
-
-    #908: a footprint's own copper carries no net, so it is foreign to every
-    net including the pad it was drawn around -- and for a NET TIE it is the
-    conductor between the two nets it ties. Overlapping it is the intended
-    connection, not a short. The obstacle map already lifts it; this is the
-    same exemption for the geometric terminal-graze / short gate, which reads
-    copper directly rather than the map. Foreign nets are untouched: a row is
-    exempt only for the nets its own footprint's pads put on it.
-
-    `validated`: the caller called _foreign_seg_arrays for this layer just
-    now, so the cache is current and its signature need not be recomputed.
-    """
-    if not validated:
-        _foreign_seg_arrays(pcb_data, layer)
-    per_layer = pcb_data._foreign_seg_arr_cache[1]
-    key = (layer, 'exempt', net_id)
-    hit = per_layer.get(key)
-    if hit is not None and len(hit) == n_rows:
-        return hit
-    rows, nets = per_layer.get((layer, 'giftrows'), ([], []))
-    mask = np.zeros(n_rows, dtype=bool)
-    for _i, _lift in zip(rows, nets):
-        if _i < n_rows and net_id in _lift:
-            mask[_i] = True
-    per_layer[key] = mask
-    return mask
-
-
-#: Grid buckets over a layer's foreign-copper rows (_RowGrid): the bucket edge
-#: in mm, the most buckets one row is entered in (a longer row is read by every
-#: query instead), the fewest rows worth bucketing, and how many window queries
-#: one copper state answers by reading every row before its rows are bucketed
-#: (copper changes rebuild the arrays, and a state asked a handful of times is
-#: cheaper read whole than bucketed).
-_ROW_GRID_MM = 2.5
-_ROW_GRID_MAX_CELLS = 64
-_ROW_GRID_MIN_ROWS = 4096
-_ROW_GRID_AFTER = 16
-
-
-def _row_bucket(v, origin, n):
-    """The bucket of coordinate `v` (the arrays' own formula), clamped to
-    [0, n - 1]."""
-    return min(n - 1, max(0, int(math.floor((v - origin) / _ROW_GRID_MM))))
-
-
-class _RowGrid:
-    """Grid buckets over the boxes of one layer's foreign-copper rows.
-
-    `candidates` returns, in ascending order, a superset of the rows whose box
-    meets a window: a row is entered in every bucket its box spans, and a box
-    and a window that meet share a point, whose bucket -- by one monotone
-    formula on both sides -- lies in both bucket ranges. A row spanning more
-    than _ROW_GRID_MAX_CELLS buckets is returned for every window. The caller
-    applies its own box test to the candidates, so what it selects is exactly
-    what that test over every row selects, in the same order."""
-
-    def __init__(self, lo_x, hi_x, lo_y, hi_y):
-        g = _ROW_GRID_MM
-        self.x0 = float(lo_x.min())
-        self.y0 = float(lo_y.min())
-        bx0 = np.floor((lo_x - self.x0) / g).astype(np.int64)
-        bx1 = np.floor((hi_x - self.x0) / g).astype(np.int64)
-        by0 = np.floor((lo_y - self.y0) / g).astype(np.int64)
-        by1 = np.floor((hi_y - self.y0) / g).astype(np.int64)
-        self.nbx = int(bx1.max()) + 1
-        self.nby = int(by1.max()) + 1
-        sx = bx1 - bx0 + 1
-        cells = sx * (by1 - by0 + 1)
-        wide = cells > _ROW_GRID_MAX_CELLS
-        self.wide = np.flatnonzero(wide)
-        rows = np.flatnonzero(~wide)
-        c = cells[rows]
-        rep = np.repeat(rows, c)
-        k = np.arange(int(c.sum()), dtype=np.int64) - np.repeat(np.cumsum(c) - c, c)
-        sxr = np.repeat(sx[rows], c)
-        bid = ((np.repeat(bx0[rows], c) + k % sxr) * self.nby
-               + np.repeat(by0[rows], c) + k // sxr)
-        order = np.argsort(bid, kind='stable')
-        self.bid = bid[order]
-        self.rows = rep[order]
-
-    def candidates(self, lo_x, hi_x, lo_y, hi_y):
-        """Ascending candidate rows for the window, or None when the window
-        covers so much of the grid that reading every row is cheaper."""
-        i0 = _row_bucket(lo_x, self.x0, self.nbx)
-        i1 = _row_bucket(hi_x, self.x0, self.nbx)
-        j0 = _row_bucket(lo_y, self.y0, self.nby)
-        j1 = _row_bucket(hi_y, self.y0, self.nby)
-        if (i1 - i0 + 1) * (j1 - j0 + 1) * 4 > self.nbx * self.nby:
-            return None
-        parts = [self.wide]
-        for i in range(i0, i1 + 1):
-            col = i * self.nby
-            a = int(np.searchsorted(self.bid, col + j0, side='left'))
-            b = int(np.searchsorted(self.bid, col + j1, side='right'))
-            if b > a:
-                parts.append(self.rows[a:b])
-        got = np.concatenate(parts)                     # (np.unique, which hashes, takes three times as long on so few)
-        got.sort()
-        return got[np.append(got[1:] != got[:-1], True)] if got.size else got
-
-
-def _foreign_seg_rows(pcb_data, layer, nid, net_id, lo_x, hi_x, lo_y, hi_y):
-    """Ascending indices of the foreign-copper rows of `layer` (arrays the
-    caller just validated with _foreign_seg_arrays; `nid` their net column)
-    whose box meets [lo_x, hi_x] x [lo_y, hi_y] and whose net is not
-    `net_id` (`_others`) -- np.flatnonzero of that test over every row, the same rows in
-    the same order. Once a copper state has answered _ROW_GRID_AFTER windows,
-    its rows are bucketed (_RowGrid) and only the candidates are tested."""
-    per_layer = pcb_data._foreign_seg_arr_cache[1]
-    bb = per_layer[(layer, 'bbox')]
-    fminx, fmaxx, fminy, fmaxy = bb
-    ent = per_layer.get((layer, 'rowgrid'))
-    if ent is None or ent[0] is not bb:
-        ent = per_layer[(layer, 'rowgrid')] = [bb, 0, None]
-    grid = ent[2]
-    if grid is None and nid.size >= _ROW_GRID_MIN_ROWS:
-        ent[1] += 1
-        if ent[1] > _ROW_GRID_AFTER:
-            grid = ent[2] = _RowGrid(fminx, fmaxx, fminy, fmaxy)
-    cand = grid.candidates(lo_x, hi_x, lo_y, hi_y) if grid is not None else None
-    if cand is None:
-        return np.flatnonzero((fmaxx >= lo_x) & (fminx <= hi_x) & (fmaxy >= lo_y)
-                              & (fminy <= hi_y) & _others(pcb_data, nid, net_id))
-    return cand[(fmaxx[cand] >= lo_x) & (fminx[cand] <= hi_x) & (fmaxy[cand] >= lo_y)
-                & (fminy[cand] <= hi_y) & _others(pcb_data, nid[cand], net_id)]
+def _foreign_seg_rows(pcb_data, layer, net_id, x1, y1, x2, y2, far):
+    """Ascending indices of the foreign-copper rows of `layer` (_foreign_seg_arrays)
+    whose box comes within FAR mm of the box round a segment and whose net is not
+    `net_id` (`_others`)."""
+    rows = _track_rows(pcb_data, layer)
+    return rows.near(net_id, x1, y1, x2, y2, far, getattr(pcb_data, '_own_too', None), True) if rows is not None else np.zeros(0, dtype=np.int64)
 
 
 _NET_EXCESS_CACHE = {}
 
 
-def _net_excess(fnid, net_clearances, track_clearances, base_clearance):
-    """Per-row #436/#735 excess max(0, max(nc.get(f, base), tc.get(f, 0)) - base) for the foreign net ids fnid.
-    The values are the per-row Python expression, evaluated once per net id and looked up (the per-row
-    list was a hot spot of the smoothing pass). An entry holds copies of the two maps it was built from and is
+def _net_asks(net_clearances, track_clearances, base_clearance):
+    """(what each net's copper asks over `base_clearance` (#436/#735), max(0, max(nc.get(f, base), tc.get(f, 0)) - base), as an array by the net's id; the
+    most of it). A net past its end asks nothing. An entry holds copies of the two maps it was built from and is
     used only while both maps still equal them, so a map edited in place (same object, same length, new value)
     rebuilds the table instead of returning the old one."""
     _nc = net_clearances or {}
     _tc = track_clearances or {}
-    if fnid.size == 0 or int(fnid.min()) < 0:
-        return np.array([max(0.0, max(_nc.get(int(f), base_clearance), _tc.get(int(f), 0.0)) - base_clearance)
-                         for f in fnid], dtype=float)
     key = (id(_nc), len(_nc), id(_tc), len(_tc), base_clearance)
     hit = _NET_EXCESS_CACHE.get(key)
-    top = int(fnid.max())
-    if hit is None or hit[0] != _nc or hit[1] != _tc or hit[2].size <= top:
-        try:
-            size = max(top + 1, max((int(k) for k in _nc), default=0) + 1, max((int(k) for k in _tc), default=0) + 1)
-        except (TypeError, ValueError):     # a non-integer key: the per-row expression
-            return np.array([max(0.0, max(_nc.get(int(f), base_clearance), _tc.get(int(f), 0.0)) - base_clearance)
-                             for f in fnid], dtype=float)
-        arr = np.array([max(0.0, max(_nc.get(f, base_clearance), _tc.get(f, 0.0)) - base_clearance)
-                        for f in range(size)], dtype=float)
+    if hit is None or hit[0] != _nc or hit[1] != _tc:
+        its = [k for k in {*_nc, *_tc} if isinstance(k, (int, np.integer)) and k >= 0]
+        arr = np.zeros(max(its, default=-1) + 1)
+        arr[its] = [max(0.0, max(_nc.get(f, base_clearance), _tc.get(f, 0.0)) - base_clearance) for f in its]
         if len(_NET_EXCESS_CACHE) > 256:
             _NET_EXCESS_CACHE.clear()
-        hit = _NET_EXCESS_CACHE[key] = (dict(_nc), dict(_tc), arr)
-    return hit[2][fnid]
+        hit = _NET_EXCESS_CACHE[key] = (dict(_nc), dict(_tc), (arr, float(arr.max(initial=0.0))))
+    return hit[2]
 
 
-def _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need, near_to=None):
-    """_seg_foreign_seg_dist's sampled sweep for a caller that only compares the result with `need`: the value is
-    exact whenever it is below need, and some value >= need otherwise. A column whose exact segment-to-segment lower
-    bound (every sample lies on the moving segment, so no sampled distance is below it) is need + 1e-9 or more
-    cannot take the minimum below need, so only the other columns are swept, each computed as in the full sweep:
-    `result < need` and the value below need are bit-identical to the full sweep's. `near_to`: _seg_foreign_seg_dist's."""
-    pax_ = x1 - ax; pay_ = y1 - ay
-    tt_ = np.where(L2 > 0, np.clip((pax_ * abx + pay_ * aby) / safe_L2, 0.0, 1.0), 0.0)
-    lb = np.hypot(x1 - (ax + tt_ * abx), y1 - (ay + tt_ * aby))
-    pax_ = x2 - ax; pay_ = y2 - ay
-    tt_ = np.where(L2 > 0, np.clip((pax_ * abx + pay_ * aby) / safe_L2, 0.0, 1.0), 0.0)
-    lb = np.minimum(lb, np.hypot(x2 - (ax + tt_ * abx), y2 - (ay + tt_ * aby)))
-    ux, uy = x2 - x1, y2 - y1
-    UL2 = ux * ux + uy * uy
-    if UL2 > 0:
-        for qx, qy in ((ax, ay), (bx, by)):
-            tt_ = np.clip(((qx - x1) * ux + (qy - y1) * uy) / UL2, 0.0, 1.0)
-            lb = np.minimum(lb, np.hypot(qx - (x1 + tt_ * ux), qy - (y1 + tt_ * uy)))
-        c1 = ux * (ay - y1) - uy * (ax - x1)
-        c2 = ux * (by - y1) - uy * (bx - x1)
-        c3 = abx * (y1 - ay) - aby * (x1 - ax)
-        c4 = abx * (y2 - ay) - aby * (x2 - ax)
-        lb = np.where((c1 * c2 < 0) & (c3 * c4 < 0), 0.0, lb)
-    lb = lb - hw - (excess if excess is not None else 0.0)
-    keep = lb < need + 1e-9
-    if not keep.any():
-        return float(np.min(lb))
-    ax, ay, abx, aby, L2, safe_L2, hw = ax[keep], ay[keep], abx[keep], aby[keep], L2[keep], safe_L2[keep], hw[keep]
-    if excess is not None:
-        excess = excess[keep]
-    rows = max(1, _SWEEP_CHUNK // ax.size)
-    best = math.inf
-    for r0 in range(0, sx.size, rows):
-        sxc, syc = sx[r0:r0 + rows], sy[r0:r0 + rows]
-        pax = sxc[:, None] - ax[None, :]
-        pay = syc[:, None] - ay[None, :]
-        tt = (pax * abx[None, :] + pay * aby[None, :]) / safe_L2[None, :]
-        tt = np.where(L2[None, :] > 0, np.clip(tt, 0.0, 1.0), 0.0)
-        projx = ax[None, :] + tt * abx[None, :]
-        projy = ay[None, :] + tt * aby[None, :]
-        dist = np.hypot(sxc[:, None] - projx, syc[:, None] - projy) - hw[None, :]
-        if excess is not None:
-            dist = dist - excess[None, :]
-        least = float(np.min(dist))
-        if near_to is not None and least < min(need, best):
-            k = int(np.argmin(dist)) % ax.size
-            near_to[:] = [float(v) for v in (ax[k], ay[k], ax[k] + abx[k], ay[k] + aby[k], hw[k] + (0.0 if excess is None else excess[k]))]
-        best = min(best, least)
-    return best
+def _net_excess(fnid, net_clearances, track_clearances, base_clearance):
+    """`_net_asks` of each of the foreign net ids fnid"""
+    asks, out = _net_asks(net_clearances, track_clearances, base_clearance)[0], np.zeros(len(fnid))
+    known = (fnid >= 0) & (fnid < len(asks))
+    out[known] = asks[fnid[known]]
+    return out
 
 
 def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                           net_clearances=None, base_clearance=0.0,
                           track_clearances=None, exact=None, config=None,
-                          own_type='track', need=None, near_to=None):
+                          own_type='track', need=None):
     """Min edge distance from a (short, terminal) segment to any OTHER-net segment or
     via on `layer` -- the segment analogue of _seg_foreign_pad_dist. Distance is from
     the terminal centreline to the foreign copper EDGE (point-to-segment distance to
     the foreign centreline minus the foreign half-width), sampled along the terminal
-    and vectorized over windowed foreign segments. A negative result (centreline
+    (in the compiled router, room.rs: of the copper near it alone). A negative result (centreline
     inside foreign copper) is returned as-is so the caller necks to the floor.
 
     #436: when `net_clearances` (net_id -> class clearance mm) is given, each
@@ -1517,32 +1139,17 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     segment). A pass that MOVES copper must pass it, or it can lay copper
     inside a rule the router held (a 0.6 mm HV-to-HV rule smoothed to 0.2).
 
-    `near_to`, with `need`: a list that is told which track or via came nearer
-    than `need`, as _seg_foreign_pad_dist tells a pad (`of`: _foreign_seg_arrays' second)."""
-    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer, net_id)
-    if nid.size == 0:
+    `need`: as _seg_foreign_pad_dist's."""
+    rows, too = _track_rows(pcb_data, layer, net_id), getattr(pcb_data, '_own_too', None)
+    if rows is None:
         return 1e9
-    n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1)
-    R = _FOREIGN_PAD_WINDOW
-    # The arrays were validated just above; the helpers would each pay the
-    # cache signature again (two thirds of a query's time, 2026-10-08).
-    # The rows near the segment, ascending (_foreign_seg_rows: the box test
-    # over every row, bucketed once a copper state is asked often).
-    near = _foreign_seg_rows(pcb_data, layer, nid, net_id,
-                             min(x1, x2) - R, max(x1, x2) + R,
-                             min(y1, y2) - R, max(y1, y2) + R)
-    if near.size:
-        near = near[~_foreign_seg_exempt(pcb_data, layer, net_id, nid.size,
-                                         validated=True)[near]]
+    if not _asked_by_pairs(config):
+        asks = _net_asks(net_clearances, track_clearances, base_clearance) if net_clearances or track_clearances else None
+        return rows.least(net_id, x1, y1, x2, y2, asks, need, bool(exact), too)
+    near = rows.near(net_id, x1, y1, x2, y2, _FOREIGN_PAD_WINDOW, too)
     if not near.size:
         return 1e9
-    ax, ay, bx, by, hw = fax[near], fay[near], fbx[near], fby[near], fhw[near]
-    t = np.linspace(0.0, 1.0, n + 1)
-    sx = x1 + (x2 - x1) * t
-    sy = y1 + (y2 - y1) * t
-    abx = bx - ax; aby = by - ay                      # (M,)
-    L2 = abx * abx + aby * aby                         # (M,)
-    safe_L2 = np.where(L2 > 0, L2, 1.0)
+    nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer, net_id)
     excess = None
     if net_clearances or track_clearances:
         # #436: fold each foreign net's class-excess into its distance.
@@ -1561,10 +1168,8 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         excess = _fold_scoped_excess(excess, sx_)
     if config is not None and getattr(config, 'area_clearance', None) is not None:
         # #1843: a rule area binding the moving track or the foreign copper
-        _near_mask = np.zeros(nid.size, dtype=bool)
-        _near_mask[near] = True
         _ax = _area_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer, 'seg',
-                           (nid, fax, fay, fbx, fby, fhw), _near_mask, base_clearance,
+                           (nid, fax, fay, fbx, fby, fhw), near, base_clearance,
                            'track', own_type=own_type)
         if _ax is not None:
             excess = _fold_scoped_excess(excess, _ax)
@@ -1580,102 +1185,16 @@ def _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                      _open_via_excess(config, base_clearance, layer)):
             if _own is not None:
                 excess = _raise_excess(excess, np.full(int(near.size), _own))
-    if need is not None and not exact:
-        got = _seg_dist_need(x1, y1, x2, y2, sx, sy, ax, ay, bx, by, abx, aby, L2, safe_L2, hw, excess, need, near_to)
-        if near_to and got < need:
-            near_to.append(fax)
-        return got
-    if exact:
-        # The exact segment-to-segment distance (2026-09-11): the minimum
-        # between two segments is attained at an endpoint of one of them
-        # unless they cross, so four point-to-segment distances over the
-        # M foreign segments replace the (n + 1) x M sampled sweep -- the
-        # sampled minimum was never below the truth by more than the
-        # 0.02 mm step, this one IS the truth (so it can only be tighter).
-        # Profiled: 27,900 calls, 25 s of a 149 s K41 braid at write time.
-        def _p2ab(px, py):
-            pax_ = px - ax; pay_ = py - ay
-            tt_ = np.where(L2 > 0, np.clip((pax_ * abx + pay_ * aby) / safe_L2, 0.0, 1.0), 0.0)
-            return np.hypot(px - (ax + tt_ * abx), py - (ay + tt_ * aby))
-        d = np.minimum(_p2ab(x1, y1), _p2ab(x2, y2))
-        ux, uy = x2 - x1, y2 - y1
-        UL2 = ux * ux + uy * uy
-        if UL2 > 0:
-            for qx, qy in ((ax, ay), (bx, by)):
-                tt_ = np.clip(((qx - x1) * ux + (qy - y1) * uy) / UL2, 0.0, 1.0)
-                d = np.minimum(d, np.hypot(qx - (x1 + tt_ * ux), qy - (y1 + tt_ * uy)))
-            # a proper crossing: distance zero
-            c1 = ux * (ay - y1) - uy * (ax - x1)
-            c2 = ux * (by - y1) - uy * (bx - x1)
-            c3 = abx * (y1 - ay) - aby * (x1 - ax)
-            c4 = abx * (y2 - ay) - aby * (x2 - ax)
-            d = np.where((c1 * c2 < 0) & (c3 * c4 < 0), 0.0, d)
-        dist = d - hw
-        if excess is not None:
-            dist = dist - excess
-        return float(np.min(dist))
-    if ax.size > 4 and sx.size > 4:
-        # Prune, value-identical: a column's sampled minimum is never below the exact
-        # segment-to-segment distance (every sample lies on the moving segment), so a column whose exact lower
-        # bound exceeds one column's sampled value cannot hold the minimum. Columns are computed independently,
-        # so the kept ones give bit-identical values.
-        def _p2ab_lb(px, py):
-            pax_ = px - ax; pay_ = py - ay
-            tt_ = np.where(L2 > 0, np.clip((pax_ * abx + pay_ * aby) / safe_L2, 0.0, 1.0), 0.0)
-            return np.hypot(px - (ax + tt_ * abx), py - (ay + tt_ * aby))
-        lb = np.minimum(_p2ab_lb(x1, y1), _p2ab_lb(x2, y2))
-        ux, uy = x2 - x1, y2 - y1
-        UL2 = ux * ux + uy * uy
-        if UL2 > 0:
-            for qx, qy in ((ax, ay), (bx, by)):
-                tt_ = np.clip(((qx - x1) * ux + (qy - y1) * uy) / UL2, 0.0, 1.0)
-                lb = np.minimum(lb, np.hypot(qx - (x1 + tt_ * ux), qy - (y1 + tt_ * uy)))
-            c1 = ux * (ay - y1) - uy * (ax - x1)
-            c2 = ux * (by - y1) - uy * (bx - x1)
-            c3 = abx * (y1 - ay) - aby * (x1 - ax)
-            c4 = abx * (y2 - ay) - aby * (x2 - ax)
-            lb = np.where((c1 * c2 < 0) & (c3 * c4 < 0), 0.0, lb)
-        lb = lb - hw - (excess if excess is not None else 0.0)
-        j = int(np.argmin(lb))
-        tj = (((sx - ax[j]) * abx[j] + (sy - ay[j]) * aby[j]) / safe_L2[j])
-        tj = np.clip(tj, 0.0, 1.0) if L2[j] > 0 else np.zeros_like(tj)
-        dj = np.hypot(sx - (ax[j] + tj * abx[j]), sy - (ay[j] + tj * aby[j])) - hw[j]
-        if excess is not None:
-            dj = dj - excess[j]
-        keep = lb <= float(np.min(dj)) + 1e-9
-        keep[j] = True
-        if not keep.all():
-            ax, ay, abx, aby, L2, safe_L2, hw = (ax[keep], ay[keep], abx[keep], aby[keep], L2[keep],
-                                                 safe_L2[keep], hw[keep])
-            if excess is not None:
-                excess = excess[keep]
-    rows = max(1, _SWEEP_CHUNK // ax.size)      # see _SWEEP_CHUNK
-    best = math.inf
-    for r0 in range(0, sx.size, rows):
-        sxc, syc = sx[r0:r0 + rows], sy[r0:r0 + rows]
-        pax = sxc[:, None] - ax[None, :]                   # (rows, M)
-        pay = syc[:, None] - ay[None, :]
-        tt = (pax * abx[None, :] + pay * aby[None, :]) / safe_L2[None, :]
-        tt = np.where(L2[None, :] > 0, np.clip(tt, 0.0, 1.0), 0.0)
-        projx = ax[None, :] + tt * abx[None, :]
-        projy = ay[None, :] + tt * aby[None, :]
-        dist = np.hypot(sxc[:, None] - projx, syc[:, None] - projy) - hw[None, :]
-        if excess is not None:
-            dist = dist - excess[None, :]
-        best = min(best, float(np.min(dist)))
-    return best
+    return rows.least_of(near, excess, x1, y1, x2, y2, bool(exact))
 
 
-def _via_index(pcb_data):
-    """(the net of each row of _foreign_via_arrays, the index of their boxes), kept while the arrays are the same"""
-    arrays = _foreign_via_arrays(pcb_data)
-    had = getattr(pcb_data, '_foreign_via_index', None)
-    if had is None or had[0] is not arrays:
-        index = BoxIndex(0.0)
-        for x, y, r in zip(*(a.tolist() for a in arrays[1:])):
-            index.add(x - r, y - r, x + r, y + r)
-        had = pcb_data._foreign_via_index = arrays, arrays[0].tolist(), index
-    return had[1:]
+def _via_rows(pcb_data):
+    """The vias of _foreign_via_arrays(pcb_data) by place, in the compiled router (room.rs); None without any. Kept with the arrays"""
+    nids, x, y, r = _foreign_via_arrays(pcb_data)
+    cache = pcb_data._foreign_via_arr_cache
+    if len(cache) < 3:
+        cache = pcb_data._foreign_via_arr_cache = (*cache, _kernels().TrackRows(nids, x, y, x, y, r, dots=True) if nids.size else None)
+    return cache[2]
 
 
 def _foreign_via_arrays(pcb_data):
@@ -1701,41 +1220,23 @@ def _foreign_via_arrays(pcb_data):
 
 def _seg_foreign_via_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                           net_clearances=None, base_clearance=0.0, config=None,
-                          own_type='track', need=None, classes_ask=None):
+                          own_type='track', need=None):
     """Min edge distance from a segment to any OTHER-net VIA (body), exact point-to-
     segment minus via radius. The via analogue of _seg_foreign_pad_dist; a negative
     result (centreline inside the via) is returned as-is. #436: `net_clearances`
     subtracts each foreign via's netclass excess over `base_clearance` (see
     _seg_foreign_seg_dist), and `config` / `own_type` fold its scoped rules
     the same way (#1491, #1561).
-    `need`, `classes_ask`: of a caller who asks only whether the distance is less
-    than `need`, on a board whose vias stay where they are and on which nothing but
-    a net class asks more of a pair than `base_clearance`, `classes_ask` at the
-    most. Then the vias so near are looked up by place and no other is asked: a
-    distance below `need` is exact, any other is no less than `need`."""
-    nids, cx, cy, rad = _foreign_via_arrays(pcb_data)
-    if cx.size == 0:
+    `need`: as _seg_foreign_pad_dist's."""
+    rows, too = _via_rows(pcb_data), getattr(pcb_data, '_own_too', None)
+    if rows is None:
         return 1e9
-    near = None
-    if classes_ask is not None:
-        near = _near_of_others(pcb_data, net_id, *_via_index(pcb_data), x1, y1, x2, y2, need + max(0.0, classes_ask - base_clearance))
-        if near == []:
-            return 1e9
-    if near is None:
-        R = _FOREIGN_PAD_WINDOW
-        mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-        near = ((np.abs(cx - mx) <= R + abs(x2 - x1) / 2.0 + rad) &
-                (np.abs(cy - my) <= R + abs(y2 - y1) / 2.0 + rad) & _others(pcb_data, nids, net_id))
-        if not near.any():
-            return 1e9
-    fcx, fcy, fr = cx[near], cy[near], rad[near]
-    dx, dy = x2 - x1, y2 - y1
-    l2 = dx * dx + dy * dy
-    if l2 <= 0.0:
-        d = np.hypot(fcx - x1, fcy - y1) - fr
-    else:
-        tt = np.clip(((fcx - x1) * dx + (fcy - y1) * dy) / l2, 0.0, 1.0)
-        d = np.hypot(fcx - (x1 + tt * dx), fcy - (y1 + tt * dy)) - fr
+    if not _asked_by_pairs(config):
+        return rows.least(net_id, x1, y1, x2, y2, _net_asks(net_clearances, None, base_clearance) if net_clearances else None, need, True, too)
+    near = rows.near(net_id, x1, y1, x2, y2, _FOREIGN_PAD_WINDOW, too)
+    if not near.size:
+        return 1e9
+    nids, cx, cy, rad = _foreign_via_arrays(pcb_data)
     excess = None
     if net_clearances:
         fnid = nids[near]
@@ -1757,9 +1258,7 @@ def _seg_foreign_via_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     # #1853: the hole of the foreign via (and of a moving via) at its rule
     excess = _raise_excess(excess, _hole_via_excess(
         config, pcb_data, near, base_clearance, layer, own_type))
-    if excess is not None:
-        d = d - excess
-    return float(np.min(d))
+    return rows.least_of(near, excess, x1, y1, x2, y2, True)
 
 
 def _foreign_hole_capsules(pcb_data):
@@ -1831,7 +1330,7 @@ def _foreign_hole_capsules(pcb_data):
 
 
 def _seg_foreign_hole_dist(pcb_data, net_id, x1, y1, x2, y2,
-                           base_clearance=None):
+                           base_clearance=None, need=None):
     """Min edge distance from a segment to any OTHER-net NPTH drill hole (the
     hole analogue of _seg_foreign_via_dist). Exact segment-to-capsule distance
     minus the hole radius; a negative result (segment over the hole) is returned
@@ -1844,22 +1343,17 @@ def _seg_foreign_hole_dist(pcb_data, net_id, x1, y1, x2, y2,
     returned number stays directly comparable against the flat floor while
     honoring check_drc's per-hole `max(npth_clr, lc)`. Omitted (the default)
     keeps every existing caller bit-identical, so the sites #617 deliberately
-    left flat stay flat."""
+    left flat stay flat. `need`: as _seg_foreign_pad_dist's."""
     nid, hax, hay, hbx, hby, hr, hlc = _foreign_hole_capsules(pcb_data)
     if nid.size == 0:
         return 1e9
-    R = _FOREIGN_PAD_WINDOW
-    hminx = np.minimum(hax, hbx) - hr; hmaxx = np.maximum(hax, hbx) + hr
-    hminy = np.minimum(hay, hby) - hr; hmaxy = np.maximum(hay, hby) + hr
-    near = ((hmaxx >= min(x1, x2) - R) & (hminx <= max(x1, x2) + R) &
-            (hmaxy >= min(y1, y2) - R) & (hminy <= max(y1, y2) + R) & _others(pcb_data, nid, net_id))
-    if not near.any():
-        return 1e9
-    ax, ay, bx, by, rr = hax[near], hay[near], hbx[near], hby[near], hr[near]
-    d = _seg_capsule_axis_dist(x1, y1, x2, y2, ax, ay, bx, by) - rr
-    if base_clearance is not None:
-        d = d - np.maximum(0.0, hlc[near] - base_clearance)
-    return float(np.min(d))
+    cache = pcb_data._foreign_hole_cap_cache
+    if len(cache) < 3:
+        cache = pcb_data._foreign_hole_cap_cache = (*cache, _kernels().TrackRows(nid, hax, hay, hbx, hby, hr), {})
+    if base_clearance not in cache[3]:
+        more = np.maximum(0.0, hlc - base_clearance) if base_clearance is not None else np.zeros(1)
+        cache[3][base_clearance] = (more, float(more.max())) if more.any() else None
+    return cache[2].least(net_id, x1, y1, x2, y2, cache[3][base_clearance], need, True, getattr(pcb_data, '_own_too', None), True)
 
 
 def _seg_capsule_axis_dist(x1, y1, x2, y2, ax, ay, bx, by):

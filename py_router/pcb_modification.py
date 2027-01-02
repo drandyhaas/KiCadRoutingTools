@@ -1688,9 +1688,7 @@ def _connector_candidates(pcb_data, layer, net_id, x1, y1, x2, y2, req_max, half
     nid, fax, fay, fbx, fby, fhw = _foreign_seg_arrays(pcb_data, layer)
     nvia = len(pcb_data.vias)
     m = req_max + half + 1e-6
-    idx = _foreign_seg_rows(pcb_data, layer, nid, net_id,
-                            min(x1, x2) - m, max(x1, x2) + m,
-                            min(y1, y2) - m, max(y1, y2) + m)
+    idx = _foreign_seg_rows(pcb_data, layer, net_id, x1, y1, x2, y2, m)
     return nid, fax, fay, fbx, fby, fhw, nid.size - nvia, idx
 
 
@@ -7510,13 +7508,6 @@ def keepout_clears_fn(pcb_data, config=None, clearance: float = 0.1, hair: float
     return keepout_clears
 
 
-#: Half the 0.02 mm at the most between the places at which single_ended_routing measures a track's distance to other copper, and a
-#: hair: a track whose middle line comes that much nearer to a pad or track than it may has a place at which it is seen to.
-SWEEP_HALF_STEP = 0.0101
-#: How many of the pads and tracks that said no last are asked first. It bounds the effort; no answer hangs on it.
-SAID_NO_KEPT = 8
-
-
 def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
                     net_clearances=None, board_edge_clearance: float = 0.0, hair: float = 0.0):
     """(clears, pair_base): may a track lie here? -- the ONE answer for the
@@ -7539,15 +7530,13 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     keep-out than its margin counts as at it, for the grid lays many a track
     exactly there; and with it the bare openings of the mask are none to draw into.
     Foreign copper is read from ``pcb_data`` as it stands at each call."""
-    # Where nothing but tracks moves for as long as the question is asked (single_ended_routing.spliced_copper), the vias and the holes near a track are looked
+    # Where nothing but tracks moves for as long as the question is asked (single_ended_routing.spliced_copper), the plated holes near a track are looked
     # up by place; and who says so of a whole run of passes has it made once (`_clears_kept` {what it is made with: the answer}).
     kept, made_with = getattr(pcb_data, '_clears_kept', None), (id(pcb_data), id(config), clearance, id(net_clearances), board_edge_clearance, hair)
     if kept is not None and made_with in kept:
-        *its, said_no = kept[made_with]
-        said_no.clear()                 # (they hold the arrays they were read from)
-        return tuple(its)
+        return kept[made_with]
     by_place = getattr(pcb_data, '_read_tracks', None) is not None
-    from single_ended_routing import (_seg_foreign_pad_dist, _seg_foreign_seg_dist, _foreign_pad_arrays, _foreign_seg_arrays,
+    from single_ended_routing import (_seg_foreign_pad_dist, _seg_foreign_seg_dist,
                                       _seg_foreign_via_dist, _seg_foreign_hole_dist)
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
     from check_drc import (FilledCopperGate, board_edge_geometry, _point_on_board,
@@ -7625,11 +7614,6 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
             return clearance
         return max(clearance, net_clearances.get(nid, clearance))
 
-    # The most that the run's clearance or a net class asks, where nothing else asks more of a track beside a pad or a via but the pad itself: then those so near
-    # are looked up by place. None on a board with rules of another kind, which say it pair by pair or place by place
-    _classes_ask = max(clearance, getattr(config, 'clearance', 0.0), *(net_clearances or {}).values()) if by_place and not (config is not None and (
-        any(getattr(config, n, None) is not None for n in ('scoped_clearance', 'area_clearance', 'hole_rules')) or getattr(config, 'coupled_pair_clearances', None))) else None
-
     # The nets a descent of the run closed nearer than it was asked to (config.closed_nearer {net id: at what clearance})
     _closed = getattr(config, 'closed_nearer', None) or {}
 
@@ -7699,28 +7683,6 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     # its neighbours stood closer than the clearance once it was widened.
     _area = getattr(config, 'area_clearance', None) if config is not None else None
 
-    # WHAT SAID NO LAST IS ASKED FIRST. The ways tried for a stretch run into the same few pads and tracks, and for one of those the answer is
-    # the distance between two lines, not a sweep over all that is near. {(net, whose copper counts as its own, layer, how far its middle line keeps off, ..): [(is it a pad;
-    # the array it was read from: it stands for nothing once that is read anew; a line in its copper; how near to that no such track comes)]}
-    _said_no = {}
-
-    def says_no_again(lately, x1, y1, x2, y2, layer, net_id):
-        # (whether the arrays are still those is asked of one that says no alone: for the tracks' that is a look at all copper of the board)
-        tracks, k = None, 0
-        while k < len(lately):
-            pad, of, line, far = lately[k]
-            if segment_to_segment_distance(x1, y1, x2, y2, *line) >= far:
-                k += 1
-                continue
-            if not pad and tracks is None:
-                tracks = _foreign_seg_arrays(pcb_data, layer, net_id)[1]
-            if of is (_foreign_pad_arrays(pcb_data, layer)[1] if pad else tracks):
-                if k:
-                    lately.insert(0, lately.pop(k))
-                return True
-            del lately[k]
-        return False
-
     def clears(x1, y1, x2, y2, layer, net_id, w, closed=False):
         eff = pair_base(net_id, layer, closed)
         if _area is not None:
@@ -7730,15 +7692,11 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
         # the first failure; the pad and segment helpers sweep only the copper that can decide `>= need` (value
         # exact below need). The decision is the old one bit for bit.
         need = eff + w / 2.0 - 1e-4
-        lately = _said_no.setdefault((net_id, getattr(pcb_data, '_own_too', None), layer, need, closed), []) if _area is None else None
-        if lately and says_no_again(lately, x1, y1, x2, y2, layer, net_id):
-            return False
-        near_to = None if lately is None else []
         if _seg_foreign_via_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
-                                 net_clearances=net_clearances, base_clearance=eff, config=config, need=need, classes_ask=_classes_ask) < need:
+                                 net_clearances=net_clearances, base_clearance=eff, config=config, need=need) < need:
             return False
         hd = _seg_foreign_hole_dist(pcb_data, net_id, x1, y1, x2, y2,
-                                    base_clearance=npth_clr)  # #1038, per-hole #760
+                                    base_clearance=npth_clr, need=npth_clr + w / 2.0 - 1e-4)  # #1038, per-hole #760
         if hd < npth_clr + w / 2.0 - 1e-4:
             return False
         if _plated and not plated_clears(x1, y1, x2, y2, w, net_id):
@@ -7749,14 +7707,10 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
             return False
         pd = _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                                    base_clearance=eff, net_clearances=net_clearances,
-                                   config=config, need=None if _665trace else need, near_to=None if _665trace else near_to,
-                                   classes_ask=None if _665trace else _classes_ask)
+                                   config=config, need=None if _665trace else need)
         if pd < need or _seg_foreign_seg_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
                                               net_clearances=net_clearances, base_clearance=eff,
-                                              track_clearances=_trk_clr, config=config, need=need, near_to=near_to) < need:  # dru track rules
-            if near_to:
-                lately.insert(0, (pd < need, near_to[5], near_to[:4], near_to[4] + need - SWEEP_HALF_STEP))
-                del lately[SAID_NO_KEPT:]
+                                              track_clearances=_trk_clr, config=config, need=need) < need:  # dru track rules
             return False
         ok = (edge_clears(x1, y1, x2, y2, w) and keepout_clears(x1, y1, x2, y2, layer, w, net_id)
               and (_barrier_clear is None or _barrier_clear(x1, y1, x2, y2, layer, w)))
@@ -7778,7 +7732,7 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
                       f"w={w} cached_d={pd:.3f} fresh_d={pd_fresh:.3f}")
         return ok
     if kept is not None:
-        kept[made_with] = clears, pair_base, _said_no
+        kept[made_with] = clears, pair_base
     return clears, pair_base
 
 
@@ -9428,14 +9382,16 @@ def _trusted_foreign_seg_cache(fn):
 
     @functools.wraps(fn)
     def run(results, pcb_data, *args, **kwargs):
-        prev = getattr(pcb_data, '_foreign_seg_arr_trust', False)
+        prev, counted = getattr(pcb_data, '_foreign_seg_arr_trust', False), getattr(pcb_data, '_pads_counted', None)
         pcb_data._foreign_seg_arr_cache = None
         pcb_data._foreign_seg_arr_trust = True
+        pcb_data._pads_counted = counted or [None, 0]       # (nor does a pad come or go)
         try:
             return fn(results, pcb_data, *args, **kwargs)
         finally:
             pcb_data._foreign_seg_arr_trust = prev
             pcb_data._foreign_seg_arr_cache = None
+            pcb_data._pads_counted = counted
     return run
 
 

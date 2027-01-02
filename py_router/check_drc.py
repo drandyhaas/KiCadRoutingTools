@@ -1082,8 +1082,9 @@ def _segment_to_polys_distance(x1: float, y1: float, x2: float, y2: float, polys
     only where a sample falls -- up to (spacing / 2)^2 / 2d too far, so a graze
     read short of what it is: a 0.42 mm track 1.8 um inside a 0.09 mm
     clearance of a corner read 0.95 um inside it, and KiCad flagged what the
-    graded margin let through. Edges are nominated as the board-edge rings'
-    are (_segment_to_rings_distance) and the winners measured with the scalar."""
+    graded margin let through. Squares by products nominate the edges, a few last
+    digits either way, and the winners are measured with the scalar, whose powers
+    round the last one otherwise now and then."""
     for poly in polys:
         if len(poly) >= 3:
             if _point_in_poly(x1, y1, poly):
@@ -1095,7 +1096,7 @@ def _segment_to_polys_distance(x1: float, y1: float, x2: float, y2: float, polys
     if not edges:
         return float('inf'), (x1, y1)
     cand = range(len(edges))
-    if len(edges) >= _RINGS_VECTOR_MIN_EDGES:
+    if len(edges) >= 32:                # (fewer are measured one by one sooner)
         ex1, ey1, edx, edy, elen_sq = _polys_edge_arrays(polys)   # (the same edges, in order)
         ex2, ey2 = ex1 + edx, ey1 + edy
 
@@ -4892,7 +4893,27 @@ def board_edge_geometry(board_info, rect_ring: bool = False
     ``rect_ring=True`` returns that rectangle as the outer ring instead: the
     real board's bounds (``parent_board_bounds`` on a local window, whose own
     bounds are no edge), else ``board_bounds``.
+
+    The same lists again as long as the board's are the same: nobody changes
+    what this hands out.
     """
+    given = [getattr(board_info, n, None) for n in ('board_outlines', 'board_outline', 'board_cutouts', 'board_edge_contours')]
+    key = tuple(map(id, given)), rect_ring
+    at = [len(g or ()) for g in given], getattr(board_info, 'parent_board_bounds', None), getattr(board_info, 'board_bounds', None)
+    had = _EDGE_KEPT.get(key)
+    if had is None or had[1] != at:
+        if len(_EDGE_KEPT) > 16:
+            _EDGE_KEPT.clear()
+        had = _EDGE_KEPT[key] = given, at, _board_edge_geometry(board_info, rect_ring)
+    return had[2]
+
+
+#: {the lists of a board that make its edge, by what they are: (them; how long they are, and the bounds; what board_edge_geometry made of them)}
+_EDGE_KEPT: Dict[tuple, tuple] = {}
+
+
+def _board_edge_geometry(board_info, rect_ring):
+    """`board_edge_geometry`, read off the board"""
     outlines = [o for o in (getattr(board_info, 'board_outlines', None) or [])
                 if len(o) >= 3]
     if not outlines:
@@ -4908,8 +4929,8 @@ def board_edge_geometry(board_info, rect_ring: bool = False
     # `outer` is a LIST of outer rings (multi-outline boards, issue #304:
     # split keyboards carry several disjoint outlines in one file);
     # _point_on_board accepts either form. None when the board has no outline.
-    outer = outlines or None
-    rings = list(outlines)
+    outer = EdgeRings(outlines) if outlines else None
+    rings = EdgeRings(outlines)
     rings.extend(cutouts)
     # Milled inner contours (#505): Edge.Cuts geometry that is NOT a hole and
     # NOT an outer ring -- a pad-containing inner outline that
@@ -4919,7 +4940,7 @@ def board_edge_geometry(board_info, rect_ring: bool = False
     # (the #291 regression this reclassification exists to avoid).
     rings.extend(c for c in (getattr(board_info, 'board_edge_contours', None) or [])
                  if len(c) >= 3)
-    return rings, outer, cutouts
+    return rings, outer, EdgeRings(cutouts)
 
 
 def laid_copper_edge_clearance(pcb_data, clearance: float) -> float:
@@ -7688,41 +7709,36 @@ def _baseline_footprint_poses(baseline):
             for k, fp in (getattr(pd, 'footprints', None) or {}).items()}
 
 
-# Sweep item 1 (#625 follow-up): the board-edge pass calls the two ring
-# distances for EVERY segment, via, and pad perimeter sample with no
-# prefilter, and a curved Edge.Cuts outline tessellates to 1-2k edges --
-# 20-40M scalar seg-seg calls per full-board DRC. The rings are fixed for a
-# whole check run, so their edge arrays are memoized (id + fingerprint --
-# the fingerprint revalidates against id reuse) and each query is one
-# broadcast of the exact scalar formulas. Rings with fewer than 32 edges
-# (plain rectangular outlines) keep the scalar loop: numpy call overhead
-# would make them slower, and both paths return identical values.
-_RINGS_EDGE_CACHE: Dict[int, tuple] = {}
-_RINGS_VECTOR_MIN_EDGES = 32
+class EdgeRings(list):
+    """The closed rings of a board's outline as board_edge_geometry hands them out, and the same in the compiled router (room.rs, EdgeLines), made when a distance or
+    a point is asked about first: a curved outline is drawn in 1-2k edges, and every segment, via and pad is asked about all of them"""
+    __slots__ = ('_lines',)
+
+    @property
+    def lines(self):
+        try:
+            return self._lines
+        except AttributeError:
+            from routing_utils import _kernels
+            self._lines = _kernels().EdgeLines([[(float(x), float(y)) for x, y in ring] for ring in self])
+            return self._lines
 
 
-def _rings_edge_arrays(rings):
-    """(ex1, ey1, dx, dy, len_sq) float64 arrays over every ring edge."""
-    key = id(rings)
-    fp = (len(rings), tuple(len(r) for r in rings),
-          tuple(rings[0][0]) if rings and len(rings[0]) else None)
-    hit = _RINGS_EDGE_CACHE.get(key)
-    if hit is not None and hit[0] == fp:
-        return hit[1]
-    ex1, ey1, ex2, ey2 = [], [], [], []
-    for ring in rings:
-        P = np.asarray(ring, dtype=np.float64)
-        Q = np.roll(P, -1, axis=0)
-        ex1.append(P[:, 0]); ey1.append(P[:, 1])
-        ex2.append(Q[:, 0]); ey2.append(Q[:, 1])
-    x1 = np.concatenate(ex1); y1 = np.concatenate(ey1)
-    x2 = np.concatenate(ex2); y2 = np.concatenate(ey2)
-    dx, dy = x2 - x1, y2 - y1
-    arrays = (x1, y1, x2, y2, dx, dy, dx * dx + dy * dy)
-    if len(_RINGS_EDGE_CACHE) > 8:
-        _RINGS_EDGE_CACHE.clear()
-    _RINGS_EDGE_CACHE[key] = (fp, arrays)
-    return arrays
+_RINGS_KEPT: Dict[int, tuple] = {}
+
+
+def _edge_lines(rings):
+    """The compiled router's reading of a list of rings: an EdgeRings' own; of any other list kept by the list itself, while each ring has as many corners and the first of
+    them stands where it did"""
+    if type(rings) is EdgeRings:
+        return rings.lines
+    at = [(len(r), *r[0]) for r in rings if len(r)]
+    hit = _RINGS_KEPT.get(id(rings))
+    if hit is None or hit[0] is not rings or hit[1] != at:
+        if len(_RINGS_KEPT) > 8:
+            _RINGS_KEPT.clear()
+        hit = _RINGS_KEPT[id(rings)] = rings, at, EdgeRings(rings)
+    return hit[2].lines
 
 
 def _pt_edges_d2(px, py, x1, y1, dx, dy, len_sq):
@@ -7740,81 +7756,14 @@ def _pt_edges_d2(px, py, x1, y1, dx, dy, len_sq):
 def _point_to_rings_distance(x: float, y: float,
                              rings: List[List[Tuple[float, float]]]) -> float:
     """Min distance from a point to any edge ring's boundary."""
-    if sum(len(r) for r in rings) >= _RINGS_VECTOR_MIN_EDGES:
-        x1, y1, x2, y2, dx, dy, len_sq = _rings_edge_arrays(rings)
-        if not len(x1):
-            return float('inf')
-        # The vector kernel squares with a multiply; the scalar squares with
-        # `**2` = libm pow, which rounds 1 ULP differently on ~0.1% of values
-        # (macOS arm64) and no numpy op reproduces it. So the broadcast only
-        # NOMINATES the minimal edges (a few-ULP window); the returned value
-        # is recomputed on those with the scalar itself -- byte-identical by
-        # construction, and the candidate set is 1-2 edges.
-        d2 = _pt_edges_d2(x, y, x1, y1, dx, dy, len_sq)
-        m = d2.min()
-        cand = np.nonzero(d2 <= m + 8 * np.spacing(m))[0]
-        return min(point_to_segment_distance(x, y, x1[i], y1[i], x2[i], y2[i])
-                   for i in cand)
-    best = float('inf')
-    for ring in rings:
-        n = len(ring)
-        for i in range(n):
-            x1, y1 = ring[i]
-            x2, y2 = ring[(i + 1) % n]
-            d = point_to_segment_distance(x, y, x1, y1, x2, y2)
-            if d < best:
-                best = d
-    return best
+    return _edge_lines(rings).point_distance(x, y)
 
 
 def _segment_to_rings_distance(x1: float, y1: float, x2: float, y2: float,
                                rings: List[List[Tuple[float, float]]]) -> float:
     """Min distance from a track segment to any edge ring's boundary (0 if it
     crosses an edge)."""
-    if sum(len(r) for r in rings) >= _RINGS_VECTOR_MIN_EDGES:
-        ex1, ey1, ex2, ey2, dx, dy, len_sq = _rings_edge_arrays(rings)
-        if not len(ex1):
-            return float('inf')
-        # segments_intersect, vectorized: the same four ccw() comparisons.
-        def _ccw(ax, ay, bx, by, cx, cy):
-            return (cy - ay) * (bx - ax) > (by - ay) * (cx - ax)
-        inter = ((_ccw(x1, y1, ex1, ey1, ex2, ey2)
-                  != _ccw(x2, y2, ex1, ey1, ex2, ey2))
-                 & (_ccw(x1, y1, x2, y2, ex1, ey1)
-                    != _ccw(x1, y1, x2, y2, ex2, ey2)))
-        if inter.any():
-            # An intersected edge contributes exactly 0.0 to the scalar min.
-            return 0.0
-        # Endpoint-to-other-segment distances, both directions (the scalar
-        # min(d1..d4)), on squared values. As in _point_to_rings_distance,
-        # the multiply-squared kernel only NOMINATES minimal edges; the
-        # returned value comes from the scalar on those (pow-vs-multiply
-        # rounds 1 ULP apart on rare values).
-        sdx, sdy = x2 - x1, y2 - y1
-        slen_sq = sdx * sdx + sdy * sdy
-        d2 = np.minimum(
-            np.minimum(_pt_edges_d2(x1, y1, ex1, ey1, dx, dy, len_sq),
-                       _pt_edges_d2(x2, y2, ex1, ey1, dx, dy, len_sq)),
-            np.minimum(
-                _pt_edges_d2(ex1, ey1, np.float64(x1), np.float64(y1),
-                             np.float64(sdx), np.float64(sdy), np.float64(slen_sq)),
-                _pt_edges_d2(ex2, ey2, np.float64(x1), np.float64(y1),
-                             np.float64(sdx), np.float64(sdy), np.float64(slen_sq))))
-        m = d2.min()
-        cand = np.nonzero(d2 <= m + 8 * np.spacing(m))[0]
-        return min(_seg_seg_dist_coords(x1, y1, x2, y2,
-                                        ex1[i], ey1[i], ex2[i], ey2[i])
-                   for i in cand)
-    best = float('inf')
-    for ring in rings:
-        n = len(ring)
-        for i in range(n):
-            ex1, ey1 = ring[i]
-            ex2, ey2 = ring[(i + 1) % n]
-            d = _seg_seg_dist_coords(x1, y1, x2, y2, ex1, ey1, ex2, ey2)
-            if d < best:
-                best = d
-    return best
+    return _edge_lines(rings).distance(x1, y1, x2, y2)
 
 
 def _point_on_board(x: float, y: float, outer, cutouts) -> bool:
@@ -7825,14 +7774,9 @@ def _point_on_board(x: float, y: float, outer, cutouts) -> bool:
     ``outer`` may be one vertex ring or a LIST of outer rings (multi-outline
     boards, issue #304); on-board means inside ANY of them.
     """
-    if outer:
-        outers = [outer] if isinstance(outer[0], tuple) else outer
-        if not any(_point_in_poly(x, y, o) for o in outers):
-            return False
-    for cut in cutouts:
-        if _point_in_poly(x, y, cut):
-            return False
-    return True
+    if outer and not (_point_in_poly(x, y, outer) if isinstance(outer[0], tuple) else _edge_lines(outer).holds(x, y)):
+        return False
+    return not cutouts or not _edge_lines(cutouts).holds(x, y)
 
 
 # A point must be at least this far outside the Edge.Cuts outline (or inside a

@@ -1,238 +1,196 @@
 #!/usr/bin/env python3
-"""The foreign-copper rows near a query come from grid buckets once a copper
-state is asked often, and they are the rows the box test over every row picks.
+"""How far a track stands from other nets' copper is answered by the compiled router (rust_router/src/room.rs), which keeps the board's copper by place and
+measures what stands near. The answers are those of the plain formulas over every piece of copper, to the last bit.
 
-`_seg_foreign_seg_dist` and `pcb_modification._connector_candidates` ask, for
-a short track, which of a layer's foreign-copper rows (its segments, then
-every via) have a box meeting a window round it. On a board of ~100k rows
-the test over every row was half of each query. `_foreign_seg_rows` answers
-from `_RowGrid` buckets after `_ROW_GRID_AFTER` queries of one copper state,
-testing only the candidates.
-
-Checks:
-  1. `_RowGrid.candidates` is a superset of the rows whose box meets the
-     window (random boxes with long rows, windows on bucket edges, off the
-     grid and covering it), and `_foreign_seg_rows` returns exactly
-     np.flatnonzero of the full test, in order, with and without buckets;
-  2. on a synthetic board of 9,000 rows, `_seg_foreign_seg_dist` returns the
-     same float for 3,000 queries, sampled and exact, bucketed and not, and
-     the buckets were used;
-  3. route.py writes the same board and summary with the buckets forced on
-     from the first query as with them off, and the buckets answered queries.
+1. Tracks of every length, in the 45 degree directions and not, some of no length and a centimetre broad, and vias: measured at points 0.02 mm apart and
+   between the lines, with what each net asks beyond the clearance. Once a wide round piece was lost, so a net was laid 0.1 mm over a via.
+2. Pads, turned, rounded, oval and drawn, and holes without copper, round and long.
+3. Who asks only whether it is less than a number hears the right distance below it, and else nothing less than it.
+4. The board's edges and the cut-outs in it, for a track and for a point.
+5. A track that ends well before another net's in the same slanted line may lie there. What had refused the track tried before it was remembered as a line, and by
+   the last digit of its ends that line crossed the next one: a no that the copper does not give.
 
     python3 tests/test_foreign_seg_rows.py
 """
-import json
+import math
 import os
 import random
-import re
-import subprocess
 import sys
-import tempfile
 
 import numpy as np
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
-sys.path.insert(0, os.path.join(ROOT, 'py_router'))
-sys.path.insert(0, TESTS_DIR)
+sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router'), TESTS_DIR]
 
-from run_utils import evidence                         # noqa: E402
-import single_ended_routing as ser                     # noqa: E402
+import check_drc as CD                                           # noqa: E402
+import pcb_modification as PM                                    # noqa: E402
+import single_ended_routing as SER                               # noqa: E402
+from geometry_utils import pad_corner_radius, point_to_segment_distance, segments_intersect  # noqa: E402
+from kicad_parser import BoardInfo, Pad, Segment, Via            # noqa: E402
+from routing_config import GridRouteConfig                       # noqa: E402
+from synth import make_net, make_pcb                             # noqa: E402
 
 FAILS = []
-BOARD = os.path.join(ROOT, 'kicad_files', 'splitflap_driver.kicad_pcb')
+FAR = 5.0                                                        # (nobody asks about copper farther off than that)
 
 
-def check(name, cond, detail=''):
-    if not cond:
-        FAILS.append(name)
-    print(f"  {'PASS' if cond else 'FAIL'} {name}" + (f'  [{detail}]' if detail else ''))
+def check(what, ok, detail=''):
+    print(f"  [{'ok' if ok else 'FAIL'}] {what}{'' if ok else ': ' + str(detail)[:400]}")
+    if not ok:
+        FAILS.append(what)
 
 
-def boxes(rng, n):
-    lo_x = np.array([rng.uniform(-20, 80) for _ in range(n)])
-    lo_y = np.array([rng.uniform(-5, 60) for _ in range(n)])
-    # mostly short rows, some long (more buckets than one row may enter),
-    # some exactly on a bucket edge
-    w = np.array([rng.choice((0.0, 0.3, 1.2, rng.uniform(0, 40))) for _ in range(n)])
-    h = np.array([rng.choice((0.0, 0.2, 2.5, rng.uniform(0, 30))) for _ in range(n)])
-    edge = np.array([rng.random() < 0.1 for _ in range(n)])
-    lo_x = np.where(edge, np.round(lo_x / ser._ROW_GRID_MM) * ser._ROW_GRID_MM, lo_x)
-    return lo_x, lo_x + w, lo_y, lo_y + h
+def board(r, size=40.0):
+    """SIZE mm square, full of tracks, vias and pads of nets 1 to 30"""
+    segs, vias, pads = [], [], []
+    for _ in range(900):
+        x, y, a = r.uniform(0, size), r.uniform(0, size), r.choice((r.randrange(8) * math.pi / 4, r.uniform(0, 6.283)))
+        mm, w = r.choice(((0.0, 1.6), (0.0, 10.0), (0.4, .15), (2.0, .15), (7.0, .3), (30.0, .127), (11.0, 2.5))) if r.random() < .9 else (0.0, 0.3)
+        segs.append(Segment(x, y, x + mm * math.cos(a), y + mm * math.sin(a), w, r.choice(('F.Cu', 'F.Cu', 'B.Cu')), r.randrange(1, 31)))
+    for _ in range(120):
+        d = r.choice((.45, .6, 3.0))
+        vias.append(Via(r.uniform(0, size), r.uniform(0, size), d, d / 2, ['F.Cu', 'B.Cu'], r.randrange(1, 31)))
+    for k in range(200):
+        x, y, net, sx, sy = r.uniform(0, size), r.uniform(0, size), r.randrange(1, 31), r.choice((.3, .6, 2.5)), r.choice((.3, 1.5, 6.0))
+        p = Pad(component_ref=f'P{k}', pad_number='1', global_x=x, global_y=y, local_x=0.0, local_y=0.0, size_x=sx, size_y=sy, layers=['F.Cu'], net_id=net,
+                net_name=f'N{net}', shape=r.choice(('rect', 'oval', 'circle', 'roundrect', 'custom')), roundrect_rratio=.25, rect_rotation=r.choice((0.0, 0.0, 30.0, -45.0)))
+        if p.shape == 'circle':
+            p.size_y = p.size_x
+        if p.shape == 'custom':
+            p.rect_rotation, p.polygons = 0.0, [[(x - sx, y - sy), (x + sx, y - sy), (x + sx, y + sy), (x, y + .2), (x - sx, y + sy)], [(x + sx + .3, y), (x + sx + .8, y), (x + sx + .8, y + .4)]]
+        pads.append(p)
+    for k in range(60):
+        d, long = r.choice((.5, 3.2)), r.choice((0.0, 0.0, 2.0))
+        pads.append(Pad(component_ref=f'H{k}', pad_number='', global_x=r.uniform(0, size), global_y=r.uniform(0, size), local_x=0.0, local_y=0.0, size_x=d + long, size_y=d, layers=['*.Cu'],
+                        net_id=r.randrange(1, 31), net_name='', shape='oval', drill=d, drill_w=d + long, drill_h=d, pad_type='np_thru_hole'))
+    nets = {i: make_net(i, f'N{i}') for i in range(1, 31)}
+    info = BoardInfo(layers={0: 'F.Cu', 31: 'B.Cu'}, copper_layers=['F.Cu', 'B.Cu'], board_bounds=(0.0, 0.0, size, size))
+    return make_pcb(nets=nets, segments=segs, vias=vias, pads_by_net={i: [p for p in pads if p.net_id == i] for i in nets}, board_info=info)
 
 
-def windows(rng, k):
-    out = []
-    for _ in range(k):
-        kind = rng.random()
-        x, y = rng.uniform(-30, 90), rng.uniform(-15, 70)
-        if kind < 0.1:      # off the grid entirely
-            x, y = rng.choice((-200.0, 300.0)), rng.choice((-200.0, 300.0))
-        r = rng.choice((0.0, 0.5, 5.0, 12.0)) if kind < 0.95 else 200.0
-        if kind < 0.2:      # on a bucket edge
-            x = round(x / ser._ROW_GRID_MM) * ser._ROW_GRID_MM
-        out.append((x - r, x + r + rng.uniform(0, 3), y - r, y + r + rng.uniform(0, 3)))
-    return out
+def asked(r, pcb, n):
+    """the tracks asked about: of a length, in a direction, near copper and not, some of them another track of the board"""
+    for _ in range(n):
+        s = r.choice(pcb.segments)
+        x, y, mm, a = s.start_x + r.choice((0, .05, .3)), s.start_y + r.choice((0, -.1, .7)), r.choice((0.0, .1, .5, 3.0, 9.0)), r.randrange(8) * math.pi / 4
+        yield (s.net_id if r.random() < .3 else r.randrange(1, 31)), *((s.start_x, s.start_y, s.end_x, s.end_y) if r.random() < .3 else
+                                                                       (x, y, x + mm * math.cos(a), y + mm * math.sin(a)))
 
 
-def unit():
-    rng = random.Random(7)
-    lo_x, hi_x, lo_y, hi_y = boxes(rng, 5000)
-    nid = np.array([rng.randrange(1, 60) for _ in range(lo_x.size)], dtype=np.int64)
-    grid = ser._RowGrid(lo_x, hi_x, lo_y, hi_y)
-    missing = wrong = fallback = 0
-    for (a, b, c, d) in windows(rng, 2500):
-        full = np.flatnonzero((hi_x >= a) & (lo_x <= b) & (hi_y >= c) & (lo_y <= d))
-        cand = grid.candidates(a, b, c, d)
-        if cand is None:
-            fallback += 1
+# the plain formulas ------------------------------------------------------------------------------------------------------------------------------------
+def points(x1, y1, x2, y2):
+    """the places at which a track is measured"""
+    t = np.linspace(0.0, 1.0, max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1) + 1)
+    return x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+
+
+def to_lines(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    l2 = dx * dx + dy * dy
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = np.where(l2 > 0, np.clip(((px - ax) * dx + (py - ay) * dy) / l2, 0.0, 1.0), 0.0)
+    return np.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def between(x1, y1, x2, y2, ax, ay, bx, by):
+    """from one line to each of many"""
+    d = np.minimum(np.minimum(to_lines(x1, y1, ax, ay, bx, by), to_lines(x2, y2, ax, ay, bx, by)), np.minimum(to_lines(ax, ay, x1, y1, x2, y2), to_lines(bx, by, x1, y1, x2, y2)))
+    c1, c2 = ((x2 - x1) * (v - y1) - (y2 - y1) * (u - x1) for u, v in ((ax, ay), (bx, by)))
+    c3, c4 = ((bx - ax) * (v - ay) - (by - ay) * (u - ax) for u, v in ((x1, y1), (x2, y2)))
+    return np.where((c1 * c2 < 0) & (c3 * c4 < 0), 0.0, d)
+
+
+def of_lines(rows, asks, q, exact):
+    """of the lines ROWS of other nets [(net, x1, y1, x2, y2, half width)]"""
+    net, line = q[0], q[1:]
+    its = np.array([(*r[1:], asks.get(r[0], 0.0)) for r in rows if r[0] != net], dtype=float).T
+    ax, ay, bx, by, half, more = its
+    if exact:
+        d = between(*line, ax, ay, bx, by)
+    else:
+        px, py = points(*line)
+        d = to_lines(px[:, None], py[:, None], ax[None], ay[None], bx[None], by[None]).min(axis=0)
+    return float((d - half - more).min())
+
+
+def of_pad(p, q):
+    px, py = points(*q[1:])
+    if p.polygons:
+        return min(CD.point_to_pad_distance(float(x), float(y), p) for x, y in zip(px, py))
+    a, corner = math.radians(p.rect_rotation), pad_corner_radius(p)
+    c, s = (math.cos(a), math.sin(a)) if p.rect_rotation else (1.0, 0.0)
+    dx, dy = px - p.global_x, py - p.global_y
+    u, v = np.abs(dx * c + dy * s) - (p.size_x / 2 - corner), np.abs(-dx * s + dy * c) - (p.size_y / 2 - corner)
+    return float((np.hypot(np.maximum(u, 0.0), np.maximum(v, 0.0)) - corner).min())
+
+
+def same(got, want):
+    """[(how many are near enough to matter, those of them that differ)]"""
+    near = [(g, w) for g, w in zip(got, want) if min(g, w) < FAR - .5]
+    return len(near), [(g, w) for g, w in near if g != w]
+
+
+def copper(r):
+    pcb, classes = board(r), {n: .1 + .05 * (n % 4) for n in range(1, 31)}
+    excess, its = {n: max(0.0, v - .15) for n, v in classes.items()}, list(asked(r, pcb, 1500))
+    lines = [(s.net_id, s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2) for s in pcb.segments if s.layer == 'F.Cu']
+    dots = [(v.net_id, v.x, v.y, v.x, v.y, v.size / 2) for v in pcb.vias]
+    for exact in (False, True):
+        for more, kw in (({}, {}), (excess, {'net_clearances': classes, 'base_clearance': .15})):
+            got = [SER._seg_foreign_seg_dist(pcb, *q, 'F.Cu', exact=exact, **kw) for q in its]
+            n, other = same(got, [of_lines(lines + dots, more, q, exact) for q in its])
+            check(f'1. {n} tracks from the nearest copper, {"between the lines" if exact else "point by point"}{", with what its net asks" if more else ""}', n > 1000 and not other, (len(other), other[:3]))
+    low = [(SER._seg_foreign_seg_dist(pcb, *q, 'F.Cu', exact=False, need=.3), SER._seg_foreign_seg_dist(pcb, *q, 'F.Cu', exact=False)) for q in its]
+    pads = [p for ps in pcb.pads_by_net.values() for p in ps]
+    nid, ax, ay, bx, by, half = SER._foreign_hole_capsules(pcb)[:6]
+    want = [min(of_pad(p, q) for p in pads if p.net_id != q[0]) for q in its[:400]]
+    n, other = same([SER._seg_foreign_pad_dist(pcb, *q, 'F.Cu') for q in its[:400]], want)
+    check(f'2. {n} tracks from the nearest pad', n > 200 and not other, (len(other), other[:3]))
+    holes = list(zip(*(c.tolist() for c in (nid, ax, ay, bx, by, half))))
+    n, other = same([SER._seg_foreign_hole_dist(pcb, *q) for q in its], [of_lines(holes, {}, q, True) for q in its])
+    check(f'2. ...and {n} from the nearest hole', n > 1000 and not other, (len(other), other[:3]))
+    low += [(SER._seg_foreign_pad_dist(pcb, *q, 'F.Cu', need=.3), SER._seg_foreign_pad_dist(pcb, *q, 'F.Cu')) for q in its]
+    bad = [(g, w) for g, w in low if (g != w if w < .3 else g < .3)]
+    check(f'3. asked whether it is less than 0.3 mm: {sum(w < .3 for _g, w in low)} are', not bad and 100 < sum(w < .3 for _g, w in low) < len(low) - 100, (len(bad), bad[:3]))
+
+
+def edges(r):
+    ring = [(20 + (18 + 2 * math.sin(7 * a)) * math.cos(a), 20 + (18 + 2 * math.sin(7 * a)) * math.sin(a)) for a in (2 * math.pi * k / 200 for k in range(200))]
+    rings = CD.EdgeRings([ring, [(10.0, 10.0), (14.0, 10.0), (14.0, 13.0), (10.0, 13.0)]])
+    sides = np.array([(*a, *b) for its in rings for a, b in zip(its, its[1:] + its[:1])]).T
+    its = [tuple(r.uniform(0, 40) for _ in range(4)) for _ in range(300)] + [(x, y, x + r.uniform(-1, 1), y + r.uniform(-1, 1)) for x, y in ((r.uniform(0, 40), r.uniform(0, 40)) for _ in range(700))]
+    other = [(a, b) for a, b in ((CD._segment_to_rings_distance(*q, rings), float(between(*q, *sides).min())) for q in its) if abs(a - b) > 1e-12]
+    check('4. a track from the board\'s edges', not other, (len(other), other[:3]))
+    other = [(a, b) for a, b in ((CD._point_to_rings_distance(*q[:2], rings), min(point_to_segment_distance(*q[:2], *s) for s in zip(*sides.tolist()))) for q in its) if a != b]
+    check('4. ...and a point', not other, (len(other), other[:3]))
+
+
+def in_one_line():
+    """Two tracks tried one after the other in one slanted line with a third that stands there: the first ends 0.14 mm before it, which is too near, the second
+    0.28 mm, which is not. Of many such lines those are taken where the last digit of the ends makes the second seem to cross the third."""
+    r, n, other = random.Random(5), 0, []
+    for _ in range(20000):
+        x, y, u, v = r.randrange(50, 3000) / 10, r.randrange(50, 3000) / 10, *r.choice(((1, 1), (1, -1), (-1, 1)))
+        a, b, near, off, end = [(round(x + u * k, 4), round(y + v * k, 4)) for k in (lambda mm, far: (0, mm, mm + .1, mm + .2, mm + far))(r.choice((.35, .7, 1.05, 4.2)), r.choice((.6, 1.7, 7.8)))]
+        if not segments_intersect(*end, *off, *b, *a):
             continue
-        missing += int(np.setdiff1d(full, cand).size)
-        wrong += int(not (np.all(np.diff(cand) > 0)))
-    check('1. candidates hold every row whose box meets the window', missing == 0,
-          f'{missing} missing')
-    check('1. candidates come ascending, each once', wrong == 0)
-    check('1. a window covering the grid reads every row instead', fallback > 0)
-
-    class _Pcb:
-        pass
-    for after, label in ((0, 'bucketed'), (10 ** 9, 'every row')):
-        pcb = _Pcb()
-        pcb._foreign_seg_arr_cache = (None, {('F.Cu', 'bbox'): (lo_x, hi_x, lo_y, hi_y)})
-        old = ser._ROW_GRID_AFTER, ser._ROW_GRID_MIN_ROWS
-        ser._ROW_GRID_AFTER, ser._ROW_GRID_MIN_ROWS = after, 0
-        try:
-            bad = 0
-            for (a, b, c, d) in windows(random.Random(11), 1500):
-                net = rng.randrange(1, 60)
-                got = ser._foreign_seg_rows(pcb, 'F.Cu', nid, net, a, b, c, d)
-                want = np.flatnonzero((hi_x >= a) & (lo_x <= b) & (hi_y >= c)
-                                      & (lo_y <= d) & (nid != net))
-                bad += int(not np.array_equal(got, want))
-        finally:
-            ser._ROW_GRID_AFTER, ser._ROW_GRID_MIN_ROWS = old
-        grid_used = pcb._foreign_seg_arr_cache[1][('F.Cu', 'rowgrid')][2] is not None
-        check(f'1. _foreign_seg_rows ({label}) = the test over every row, in order',
-              bad == 0 and grid_used == (after == 0), f'{bad} differ')
-
-
-def synthetic():
-    from kicad_parser import BoardInfo
-    from synth import make_net, make_pcb, make_seg
-    rng = random.Random(3)
-    bi = BoardInfo(layers={0: 'F.Cu', 31: 'B.Cu'}, copper_layers=['F.Cu', 'B.Cu'],
-                   board_bounds=(0.0, 0.0, 120.0, 90.0))
-    nets = {i: make_net(i, f'N{i}') for i in range(1, 80)}
-    segs = []
-    for _ in range(9000):
-        x, y = rng.uniform(0, 120), rng.uniform(0, 90)
-        L = rng.choice((0.3, 1.0, 3.0, rng.uniform(0, 60)))
-        a = rng.uniform(0, 6.283)
-        segs.append(make_seg(x, y, x + L * np.cos(a), y + L * np.sin(a),
-                             net_id=rng.randrange(1, 80), width=rng.choice((0.15, 0.25, 0.5)),
-                             layer='F.Cu'))
-    pcb = make_pcb(nets=nets, segments=segs, pads_by_net={i: [] for i in nets}, board_info=bi)
-    queries = []
-    for _ in range(3000):
-        x, y = rng.uniform(-3, 123), rng.uniform(-3, 93)
-        queries.append((rng.randrange(1, 80), x, y, x + rng.uniform(-0.6, 0.6),
-                        y + rng.uniform(-0.6, 0.6), rng.random() < 0.5))
-    res = {}
-    for label, after in (('bucketed', 0), ('every row', 10 ** 9)):
-        old = ser._ROW_GRID_AFTER, ser._ROW_GRID_MIN_ROWS
-        ser._ROW_GRID_AFTER, ser._ROW_GRID_MIN_ROWS = after, 0
-        pcb._foreign_seg_arr_cache = None
-        try:
-            res[label] = [ser._seg_foreign_seg_dist(pcb, q[0], q[1], q[2], q[3], q[4], 'F.Cu',
-                                                    base_clearance=0.15, exact=q[5])
-                          for q in queries]
-        finally:
-            ser._ROW_GRID_AFTER, ser._ROW_GRID_MIN_ROWS = old
-        if label == 'bucketed':
-            ent = pcb._foreign_seg_arr_cache[1].get(('F.Cu', 'rowgrid'))
-            check('2. the buckets answered the queries', ent is not None and ent[2] is not None)
-    diff = sum(a != b for a, b in zip(res['bucketed'], res['every row']))
-    near = sum(v < 1e9 for v in res['every row'])
-    check(f'2. {len(queries)} distances identical bucketed and not', diff == 0 and near > 1000,
-          f'{diff} differ, {near} near copper')
-
-
-WRAP = r'''
-import atexit, runpy, sys
-sys.path.insert(0, sys.argv[1])
-mode, script = sys.argv[2], sys.argv[3]
-sys.argv = sys.argv[3:]
-import single_ended_routing as ser
-if mode == 'on':
-    ser._ROW_GRID_AFTER, ser._ROW_GRID_MIN_ROWS = 0, 0
-else:
-    ser._ROW_GRID_MIN_ROWS = 10 ** 12
-count = {'grid': 0}
-real = ser._RowGrid.candidates
-def cand(self, *a):
-    count['grid'] += 1
-    return real(self, *a)
-ser._RowGrid.candidates = cand
-atexit.register(lambda: print('COUNTS', count['grid']))
-runpy.run_path(script, run_name='__main__')
-'''
-
-
-def board_text(path):
-    return re.sub(r'\((uuid|tstamp) "?[0-9a-fA-F-]+"?\)', '(uuid X)',
-                  open(evidence(path), encoding='utf-8').read())
-
-
-def summary(path):
-    d = json.load(open(evidence(path)))
-    drop = re.compile(r'(time|seconds|elapsed|_s$)')
-
-    def strip(o):
-        if isinstance(o, dict):
-            return {k: strip(v) for k, v in o.items() if not drop.search(k)}
-        if isinstance(o, list):
-            return [strip(v) for v in o]
-        return o
-    return strip(d)
-
-
-def route_ab():
-    env = dict(os.environ, PYTHONPATH=ROOT, PYTHONIOENCODING='utf-8', KRT_NO_BANNER='1')
-    with tempfile.TemporaryDirectory() as td:
-        wrap = os.path.join(td, 'wrap.py')
-        open(wrap, 'w').write(WRAP)
-        out = {}
-        for mode in ('on', 'off'):
-            o = os.path.join(td, f'{mode}.kicad_pcb')
-            j = os.path.join(td, f'{mode}.json')
-            r = subprocess.run([sys.executable, '-X', 'utf8', wrap, os.path.join(ROOT, 'py_router'),
-                                mode, os.path.join(ROOT, 'py_router', 'route.py'), evidence(BOARD),
-                                o, '--nets', '*', '--json-out', j],
-                               capture_output=True, text=True, env=env, cwd=ROOT)
-            if r.returncode != 0:
-                check(f'3. route.py ({mode}) ran', False, (r.stdout + r.stderr)[-800:])
-                return
-            out[mode] = (board_text(o), summary(j),
-                         int(re.findall(r'COUNTS (\d+)', r.stdout)[-1]))
-        on, off = out['on'], out['off']
-        check('3. the routed board is the same text with the buckets as without',
-              on[0] == off[0] and len(on[0]) > 10000)
-        check('3. so is the route summary', on[1] == off[1] and bool(on[1]))
-        check('3. the buckets answered queries (and none without them)',
-              on[2] > 0 and off[2] == 0, f'on {on[2]} off {off[2]}')
+        pcb = make_pcb(nets={1: make_net(1, 'A'), 2: make_net(2, 'B')}, segments=[Segment(*b, *a, .1, 'F.Cu', 1)], vias=[], pads_by_net={1: [], 2: []},
+                       board_info=BoardInfo(layers={0: 'F.Cu'}, copper_layers=['F.Cu'], board_bounds=(0.0, 0.0, 300.0, 300.0)))
+        clears = PM.track_clears_fn(pcb, GridRouteConfig(clearance=.1, track_width=.1, layers=['F.Cu']), .1, {}, .2)[0]
+        n += 1
+        if (clears(*end, *near, 'F.Cu', 2, .1), clears(*end, *off, 'F.Cu', 2, .1)) != (False, True):
+            other.append((b, a, end, off))
+    check(f'5. of {n} tracks that end 0.28 mm before another in the same line each may lie there', n > 10 and not other, (len(other), other[:2]))
 
 
 def main():
-    unit()
-    synthetic()
-    route_ab()
-    print()
-    if FAILS:
-        print(f'FAILED ({len(FAILS)}): ' + '; '.join(FAILS))
-        return 1
-    print('ALL PASS')
-    return 0
+    r = random.Random(7)
+    copper(r)
+    edges(r)
+    in_one_line()
+    print('PASS' if not FAILS else f'FAIL: {FAILS}')
+    return 1 if FAILS else 0
 
 
 if __name__ == '__main__':

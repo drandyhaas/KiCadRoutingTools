@@ -11,9 +11,8 @@ board a step that laid three pairs took five minutes.
    memory.
 2. The check (check_drc): a point's, a track's and a pad's distance from such an outline is the one the scalar formulas give over all its sides, to the bit.
 3. An outline that is moved in place is read where it stands.
-4. The smoothing pass (single_ended_routing._custom_pad_min_dist): a straight piece's distance likewise.
-5. The connectivity check's grid (check_connected.SpatialIndex): a pad as large as the board asks for every cell of it. The same points in the same order,
-   from the cells that hold any.
+4. The smoothing pass (single_ended_routing._custom_pad_min_dist): a straight piece's distance, of the points along it, likewise.
+5. The connectivity check (check_connected.check_net_connectivity): a net with a pad as large as the board is joined as its copper is, in no time.
 """
 import math
 import os
@@ -30,7 +29,7 @@ import check_connected as CC  # noqa: E402
 import check_drc as CD  # noqa: E402
 import obstacle_map as OM  # noqa: E402
 import single_ended_routing as SE  # noqa: E402
-from kicad_parser import Pad  # noqa: E402
+from kicad_parser import Pad, Segment  # noqa: E402
 from routing_config import GridCoord  # noqa: E402
 
 BAD, N = [], [0]
@@ -123,29 +122,30 @@ moved[:] = [(x + 5.0, y) for x, y in moved]
 check('3. an outline moved in place', abs(before - 9.0) < 0.06 and abs(CD._point_to_polys_distance(0.0, 0.0, [moved]) - 4.0) < 0.06, (before, CD._point_to_polys_distance(0.0, 0.0, [moved])))
 
 # ---- 4
-rows, both = [(2, around), (3, small[0])], []
+rows, both = [(2, around), (3, small[0])], ([], [])
 rows[1][1].polygons = [[(5.0, 5.0), (6.0, 5.0), (6.0, 6.0)]]
-for sides in (few, 10 ** 9):
-    CD._MANY_SIDES = sides
-    t = np.linspace(0.0, 1.0, 40)[:, None]
-    both.append([SE._custom_pad_min_dist(SE._OutlinePads(rows), 1, np.array(p) + t * (np.array(q) - np.array(p)), 0.1, None, need=need) for p, q in zip(places, ends) for need in (None, 0.3)])
-CD._MANY_SIDES = few
+drawn = SE._OutlinePads(rows)
+for p, q in zip(places, ends):
+    t = np.linspace(0.0, 1.0, max(2, int(math.hypot(q[0] - p[0], q[1] - p[1]) / 0.02) + 1) + 1)[:, None]
+    d = min(CD.point_to_pad_distance(float(x), float(y), pad_) for x, y in np.array(p) + t * (np.array(q) - np.array(p)) for _net, pad_ in rows)
+    both[0].append((d, True))
+    got = SE._custom_pad_min_dist(drawn, 1, (*p, *q), 0.1, None, need=0.3)
+    both[1].append((SE._custom_pad_min_dist(drawn, 1, (*p, *q), 0.1, None), got == d if d < 0.3 else got >= 0.3))
 check('4. a straight piece: the same to the bit, asked with a need and without', both[0] == both[1] and len(set(both[0])) > 40, [(a, b) for a, b in zip(*both) if a != b][:3])
 
 # ---- 5
-rnd, grid = random.Random(4), CC.SpatialIndex(1.0)
-at = [(rnd.uniform(-80, 80), rnd.uniform(-80, 80), rnd.choice(('F.Cu', 'B.Cu')), k, 0.5) for k in range(300)]
-for p in at:
-    grid.add(*p)
-cell = lambda x, y: (int(x // 1.0), int(y // 1.0))                 # noqa: E731
-asked_ = [(rnd.uniform(-90, 90), rnd.uniform(-90, 90), r) for r in (0.4, 6.0, 30.0, 116.0) for _ in range(75)]
-got, t0 = [grid.query_nearby(x, y, 'F.Cu', r) for x, y, r in asked_], time.time()
-for _ in range(2000):
-    grid.query_nearby(1.0, 2.0, 'F.Cu', 116.0)
+rnd, across, segs = random.Random(4), pad(0.0, 0.0, 232.0, 232.0), []
+for k in range(3000):
+    x, y = rnd.uniform(-114, 114), rnd.uniform(-114, 114)
+    segs.append(Segment(x, y, x + rnd.choice((0.0, 1.0)), y + 1.0, 0.1, 'B.Cu' if k % 3 == 0 else 'F.Cu', 1))
+t0 = time.time()
+got = CC.check_net_connectivity(1, segs, [], [across, pad(200.0, 0.0, 1.0, 1.0)], [], return_graph=True)
 took = time.time() - t0
-want = [[(x, y, k, s) for _c, x, y, k, s in sorted((cell(x, y), x, y, k, s) for x, y, layer, k, s in at if layer == 'F.Cu' and all(abs(a - b) <= int(r) + 1 for a, b in zip(cell(x, y), cell(u, v))))] for u, v, r in asked_]
-check('5. the points of every cell in reach, cell by cell', [sorted(g, key=lambda p: (cell(*p[:2]), p)) for g in got] == want and [[cell(*p[:2]) for p in g] for g in got] == [[cell(*p[:2]) for p in w] for w in want])
-check('5. ...2000 of them with a reach of 116 mm in less than two seconds', took < 2.0, f'{took:.1f} s')
+edges = {frozenset(e) for e in got['graph']['edges']}
+on, its = [k for k, s in enumerate(segs) if s.layer == 'F.Cu'], got['graph']['pad_index_repr'][0]
+check('5. a track in the large pad joins it, one on the other side of the board does not', all(frozenset((2 * k, its)) in edges or frozenset((2 * k + 1, its)) in edges for k in on)
+      and not any(its in e and min(e) // 2 not in on for e in edges) and got['num_components'] == 2, got['num_components'])
+check('5. ...in less than two seconds', took < 2.0, f'{took:.1f} s')
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

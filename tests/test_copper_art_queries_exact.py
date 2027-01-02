@@ -613,7 +613,7 @@ def test_clears_by_place(pcb, nets):
             x, y, mm = u + off * math.cos(a), v + off * math.sin(a), rnd.choice([0.0, 1.0])     # (square to the way there, so that it comes no nearer)
             line = x, y, x - mm * math.sin(a), y + mm * math.cos(a), layer
             asks = dict(net_clearances=c.net_clearances, base_clearance=base, config=c)
-            every, some = dist(work, n, *line, **asks), dist(work, n, *line, **asks, need=need, classes_ask=0.4)
+            every, some = dist(work, n, *line, **asks), dist(work, n, *line, **asks, need=need)
             near += need - 0.02 < every < need
             bad += (every < need) != (some < need) or every < need and some != every
     check("distances by place: exact below what is asked, and no less than it beyond", bad == 0 and near > 500, f"{bad} differ, {near} a hair below")

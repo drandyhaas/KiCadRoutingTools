@@ -287,7 +287,8 @@ class StandingVias:
         from single_ended_routing import _foreign_via_arrays
         i = self.nth[id(v)]
         v.size, v.drill, self.ring[i], self.drill[i], self.band = size, hole, size / 2, hole / 2, {}
-        self.pcb._foreign_via_index = None      # (the arrays are written into where they are: what was made of them is made anew)
+        if getattr(self.pcb, '_foreign_via_arr_cache', None):       # (the arrays are written into where they are: what was made of them is made anew)
+            self.pcb._foreign_via_arr_cache = self.pcb._foreign_via_arr_cache[:2]
         if x is not None:
             v.x, v.y, self.x[i], self.y[i] = x, y, x, y
             if v is self.pcb.vias[-1]:          # (the arrays, which all share, are made anew where the last via of the board has moved)
