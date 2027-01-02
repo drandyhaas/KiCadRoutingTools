@@ -433,8 +433,8 @@ python3 -X utf8 check_complete.py board.kicad_pcb --authored-from <the board the
 - **The user's own rules:** `--authored-from` gates. Its UNSOUND is copper below
   their floors, and the board is **not done**.
 
-Then ask KiCad, by the project the board came with, and report both of its lines on either
-kind of board: which rules were relaxed and how far, and what the copper comes to without
+Then check it by the project the board came with (our own check, which says what KiCad's says), and report
+both of its lines on either kind of board: which rules were relaxed and how far, and what the copper comes to without
 that (on the user's own rules it must find no error of the route's making, but for the
 three kinds that docs/configuration.md, "The board's own rules", names):
 

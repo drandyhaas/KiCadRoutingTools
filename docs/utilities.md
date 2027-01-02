@@ -1251,6 +1251,36 @@ FOUND 3 ISSUES:
 ============================================================
 ```
 
+## KiCad's Check, Our Own (`board_check.py`)
+
+What `kicad-cli pcb drc` says of a board, worked out by our own compiled check, with no KiCad on the machine:
+
+```bash
+python3 py_router/board_check.py board.kicad_pcb [--json-out report.json]
+python3 py_router/board_check.py routed.kicad_pcb --given board.kicad_pcb
+```
+
+It fills the pours anew (our own fill, as `--refill-zones` does), reads the project and the
+`.kicad_dru` beside the board, or beside the one `--given` names, and prints how many findings of
+each kind there are. `--json-out` writes the report in KiCad's form: the same kinds, severities,
+words and uuids, all of them (KiCad stops counting a kind at 199 or 499). Exits 1 where there is an
+error or an unconnected item. From Python: `board_check.board_check(path, project_from=None,
+refill=True)` gives the report as a dict.
+
+How KiCad measures each thing was learnt by measuring its answers (10.0.6). On 601 boards routed by
+the chain, with KiCad's fill and KiCad's check on the one side and ours on the other, the findings
+are the same but for a few per thousand, and those were traced: KiCad's own order of search, or a
+pour that the two fills cut a hair apart. What it does not look for stands in the report
+(`ignored_checks`): drawings and texts, silkscreen, courtyards, the library and the schematic, and
+of the copper `connection_width`, `copper_sliver` and `creepage`. An outline whose lines cross is
+not named either.
+
+Three more lists are in the report: `ours`, what is wrong and KiCad does not say (two nets in one
+another where the clearance asked for is 0; each row marked, none of them in `violations`);
+`unread_rules`, rules that ask for something the check does not know; and `refused_rules`, why KiCad
+loads none of the rules file's rules -- one constraint it does not know is enough, and it says
+nothing of it -- in which case none of them holds here either.
+
 ## KiCad Unconnected Count (`kicad_unconnected.py`)
 
 KiCad's own unconnected-item count, from `kicad-cli pcb drc` with the pours filled first
@@ -3956,29 +3986,30 @@ it: the grade carries `ungraded_rules` (how many) and `ungraded_rule_names`,
 and the lines add `; 2 .kicad_dru rule(s) NOT GRADED (...)`. The run's verdict
 line, `AUTOROUTE: shipped <step>: N open, ...`, says both.
 
-So the last word is KiCad's, by the rules the board came with
+So the last word goes by the rules the board came with
 (`py_router/closing_grade.py`, in every mode): the board that ships is checked
-beside the project and the rules file it came with, and what KiCad finds there and
-not on the board you gave it is the route's.
+by the project and the rules file it came with, and what is found there and
+not on the board you gave it is the route's. The check is [our own and says what
+KiCad's says](#kicads-check-our-own-board_checkpy); it needs no KiCad.
 
 ```
 AUTOROUTE: shipped step12_ground.kicad_pcb: 0 open, 0 DRC by the project it ships with
 AUTOROUTE: routed to a fab's limits, not to the board's own stricter rules (--board-rules keeps those): clearance 0.1 mm where they ask 0.2, via 0.3 where 0.5, hole 0.2 where 0.3, copper to hole 0.225 where 0.25 (its project still allows less: via 0.25, hole 0.15)
-AUTOROUTE: by the rules the board came with KiCad 10.0.6 counts 146 errors for that: clearance 134, hole clearance 12
+AUTOROUTE: by the rules the board came with our own check counts 146 errors for that: clearance 134, hole clearance 12
 ```
 
 The track, the via, its ring and the hole in that line are the finest there are on the board, what whoever has it
 made needs to know. A step that lays a finer one writes the project down for it, and nothing raises that floor again when
 the via is drawn larger later: what stands behind is what the project still allows.
 
-With no KiCad to ask our own check answers, under the same project, and the line says
-that it was ours. Under `--board-rules` no rule is relaxed, and the last line is to read
+Under `--board-rules` no rule is relaxed, and the last line is to read
 `finds no error of the route's making`. (Where `(and 8 the board came with)` stands behind
-it, those are on the board you gave it, most often between a part's own pads and holes. KiCad
-counts 199 or 499 errors of a kind and no more; the line says where it stopped.)
+it, those are on the board you gave it, most often between a part's own pads and holes.)
+What is wrong with the route and KiCad would not say, a short where the board asks for no
+clearance at all, has a line of its own: `wrong beside that, though KiCad would not say so`.
 The nets left open are named with the rules that held them: `AUTOROUTE: left open, no way
 found within the board's rules (clearance 0.2 mm of net class Default, via 0.5 mm): /CLK_N`.
-In the summary: `closing` (`{by, errors, or_more, worst, came_with, lowered}`) and `held_open`
+In the summary: `closing` (`{by, errors, worst, came_with, unsaid, unread, refused, lowered}`) and `held_open`
 (`{net: [{rule, kind, min}]}`). A row of `lowered` is `{rule, net_class, from, to}`, `to` the project's floor, and has
 `laid`, the least there is of it on the board, where that is more.
 
@@ -4114,7 +4145,7 @@ number above.
 | 12. ground on the other layers, patches round hot tabs, pours beside a supply's thin tracks, and the last vias | `py_router/pour_last.py IN OUT --net GND [--via-size MM --via-drill MM]` | `--net` (required): the ground net; `--via-size` and `--via-drill`: lay the last vias, of this size (default: none) |
 | 13. the ground as it ships | `py_router/ground_finish.py IN OUT [--given BOARD] [--net NAME ...] [--via-size MM --via-drill MM]` | `--given`: a pour this board has too stays as it is; without it every pour of the ground is taken for the run's. `--net`: the pours of these nets (default: every ground of the board). `--via-size` with `--via-drill`: tie the ground of the layers with vias of this size (default: no tie) |
 | the ties of 13. alone | `py_router/ground_ties.py IN OUT --via-size MM --via-drill MM [--pitch MM]` | `--via-size`, `--via-drill` (required). `--pitch` (default 20, or a twentieth of the wave of the highest frequency on record of a fast line): no stretch of the ground farther than this from a tie; 0: no ties at loose ends |
-| the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad finds on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
+| the last word | `py_router/closing_grade.py ROUTED --given START` | changes nothing: what KiCad's rules find on ROUTED by the project and rules file of START and not on START itself, and which of START's rules ROUTED's project holds lower. Exits 1 when there is an error |
 
 `supply_blocks.py` takes the tracks of the supplies it pours off the board, so it needs a
 route step after it, for those nets and the ones poured before. Its last line names both

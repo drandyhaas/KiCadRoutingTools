@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""The last word on a routed board is KiCad's, by the rules the board CAME with (py_router/closing_grade.py, #2244).
+"""The last word on a routed board goes by the rules the board CAME with (py_router/closing_grade.py, #2244).
 
 A route writes the project of the board it ships down to what it laid, and every
 check of that board then reads the lowered rules: "0 DRC" on boards where KiCad
 found 12, 80 and 40 errors under the project they came with. On one tracked board
-under made-up projects:
+under made-up projects, by our own check, which says what KiCad's says (board_check.py):
 
   1. the grade names every rule the shipped project holds lower, from what and to
      what, and what the copper comes to without that; it is said in two lines, what
      the route was held to and why before the count
-  2. what KiCad finds between two things of the given board that stand as they
-     came is the board's own: said, not counted as the route's -- also where the
-     board has more of them than KiCad counts of a kind
-  3. which KiCad it is, is read from its report, and no process asks it for that
+  2. what is wrong between two things of the given board that stand as they
+     came is the board's own: said, not counted as the route's, however many
+     there are (KiCad stops counting at 499); what KiCad would not say has a
+     line of its own
+  3. no KiCad is asked
 
-Needs no KiCad: without one our own check answers, and the line says so.
 
     python3 tests/test_closing_grade.py
 """
@@ -84,9 +84,9 @@ def relaxed(d):
     check('two lines: what the route was held to and why, then the count by kind and whose word it is', len(lines) == 2
           and lines[0].startswith('routed so, for this reason: clearance 0.127 mm where they ask 0.15 to 0.16, ') and 'copper to hole ' in lines[0] and g['by'] in lines[1]
           and f"counts {sum(g['errors'].values())} error" in lines[1] and '(at the worst' not in lines[1], lines)
-    one = dict(g, errors={'clearance': 199, 'hole_clearance': 2}, or_more=['clearance'], worst={'clearance': [0.2, 0.09]}, lowered=[])
-    check('with nothing relaxed one line, how far off with it, a count KiCad stopped at said as one', len(said(one)) == 1 and
-          "finds 201 errors or more of the route's making: clearance 199 or more (at the worst 0.09 of 0.2 mm), hole clearance 2" in said(one)[0], said(one))
+    one = dict(g, errors={'clearance': 199, 'hole_clearance': 2}, worst={'clearance': [0.2, 0.09]}, lowered=[])
+    check('with nothing relaxed one line, how far off with it', len(said(one)) == 1 and
+          "finds 201 errors of the route's making: clearance 199 (at the worst 0.09 of 0.2 mm), hole clearance 2" in said(one)[0], said(one))
     check('the classes together, and Board Setup with them', finer_words(
         [{'rule': r, 'net_class': n, 'from': x, 'to': y} for r, n, x, y in (('clearance', 'A', 0.2, 0.1), ('clearance', 'B', 0.7, 0.1), ('least hole', None, 0.3, 0.2))])
         == 'clearance 0.1 mm where they ask 0.2 to 0.7, hole 0.2 where 0.3')
@@ -119,59 +119,50 @@ def relaxed(d):
 
 def of_its_own(d):
     print('2. what the board came with')
-    from closing_grade import _UUID, _moved, closing_grade, said
-    g = closing_grade(inp := stage(d, 'pads', project(clearance=0.4)), inp)
-    check('an error between two pads of the board as it was given is said, not counted as the route\'s',
-          not g['errors'] and (g['came_with'] > 0 and f"(and {g['came_with']} the board came with)" in said(g)[0] or not g['by'].startswith('KiCad')), g)
-    # (more of them than KiCad counts: it reports 499 and no more, and not the same ones each time)
-    crowd, routed = (stage(d, n, project(clearance=6.0)) for n in ('crowd', 'crowd_routed'))
-    g = closing_grade(routed, crowd)
-    check('...nor where KiCad stops counting, which the line says', not g['errors'] and (
-        g['or_more'] == ['clearance'] and 'it stopped counting clearance at those the board came with' in said(g)[0] or not g['by'].startswith('KiCad')), g)
-    from kicad_parser import footprint_at_match, iter_footprint_blocks
-    with open(routed, encoding='utf-8') as f:
-        text = f.read()
-    a, b, part, _ref, _name = next(iter_footprint_blocks(text))
-    at = footprint_at_match(part)
-    with open(routed, 'w', encoding='utf-8') as f:
-        f.write(text[:a] + part[:at.start()] + f'(at {float(at.group(1)) + 0.5:g} {at.group(2)})' + part[at.end():] + text[b:])
-    check('...a part the run has moved told from those that stand as they came', _moved(crowd, routed) == set(_UUID.findall(part)))
+    from closing_grade import closing_grade, said
+    for clearance, least in ((0.4, 1), (6.0, 500)):
+        inp, routed = (stage(d, n, project(clearance=clearance)) for n in ('pads', 'pads_routed'))
+        g = closing_grade(routed, inp)
+        check(f"errors between two pads of the board as it was given are said, not counted as the route's ({g.get('came_with')} of them)",
+              not g['errors'] and g['came_with'] >= least and f"(and {g['came_with']} the board came with)" in said(g)[0], g)
+    # (a track of another net laid right through a pad, on a board that asks for no clearance: KiCad names no short there)
+    inp, out = stage(d, 'asks_none', project(clearance=0, min_clearance=0)), os.path.join(d, 'asks_none_routed.kicad_pcb')
+    from kicad_parser import parse_kicad_pcb
+    a, b = [p for f in parse_kicad_pcb(inp).footprints.values() for p in f.pads if p.net_name and 'F.Cu' in p.layers and not p.drill][:2]
+    with open(inp, encoding='utf-8') as f:
+        text = f.read().rstrip()
+    assert a.net_name != b.net_name and text.endswith(')')
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(f'{text[:-1]}(segment (start {a.global_x} {a.global_y}) (end {b.global_x} {b.global_y}) (width 0.15) (layer "F.Cu") (net "{a.net_name}"))\n)\n')
+    g = closing_grade(out, inp)
+    check('a short that KiCad would not name, where no clearance is asked for, has a line of its own', 'shorting_items' not in g['errors'] and g['unsaid'].get('shorting_items')
+          and any(line.startswith('wrong beside that') and 'shorting items' in line for line in said(g)), (g['errors'], g['unsaid'], said(g)))
 
 
-def by_name(d):
-    print('3. which KiCad it is')
-    import subprocess
+def no_kicad(d):
+    print('3. no KiCad is asked')
+    # (one constraint KiCad does not know, and it enforces none of the file's rules: the clearance of 6 mm is not asked for)
     import kicad_oracle
-    from closing_grade import closing_grade
-    inp = stage(d, 'named', project())
-    was = kicad_oracle.find_kicad_cli, kicad_oracle.run_child, kicad_oracle.subprocess.run
-
-    def check_of(version):
-        def child(argv, **_k):
-            with open(argv[argv.index('-o') + 1], 'w') as f:
-                json.dump({'violations': [], 'unconnected_items': [], **version}, f)
-            return subprocess.CompletedProcess(argv, 0, '', '')
-        return child
+    from closing_grade import closing_grade, said
+    was, asked = kicad_oracle.run_child, []
+    kicad_oracle.run_child = lambda *a, **k: asked.append(a)
     try:
-        kicad_oracle.find_kicad_cli = lambda warn=True: 'A-CLI'
-        kicad_oracle.subprocess.run = lambda argv, **_k: asked.append(argv) or subprocess.CompletedProcess(argv, 0, '9.8.7\n', '')
-        for version, want in (({'kicad_version': '12.3.4'}, 'KiCad 12.3.4'), ({}, 'KiCad 9.8.7')):
-            asked = []
-            kicad_oracle._CLI_VERSION_CACHE.pop('A-CLI', None)
-            kicad_oracle.run_child = check_of(version)
-            g = closing_grade(inp, inp)
-            check(f'{want}: ' + ('its report says so' if version else 'a report that does not, and it is asked'),
-                  g['by'] == want and len(asked) == (not version), (g['by'], asked))
+        g = closing_grade(inp := stage(d, 'named', project()), inp)
     finally:
-        kicad_oracle.find_kicad_cli, kicad_oracle.run_child, kicad_oracle.subprocess.run = was
-        kicad_oracle._CLI_VERSION_CACHE.pop('A-CLI', None)
+        kicad_oracle.run_child = was
+    check('and our own check says whose answer it is', g['by'] == 'our own check' and not asked, (g['by'], asked))
+    rule = '(rule "%s" (constraint %s (min 6mm)))\n'
+    for more, holds in (('', True), (rule % ('b', 'via_hole'), False)):
+        g = closing_grade(inp := stage(d, f'rules_{holds}', project(), '(version 1)\n' + rule % ('a', 'clearance') + more), inp)
+        check('a rules file is obeyed' if holds else 'one that KiCad does not load binds nothing, and the line says why',
+              (g['came_with'] > 100) == holds and bool(g['refused']) != holds and any('enforces no rule of this file' in line for line in said(g)) != holds, (g, said(g)))
 
 
 def main():
     with tempfile.TemporaryDirectory(prefix='closing_') as d:
         relaxed(d)
         of_its_own(d)
-        by_name(d)
+        no_kicad(d)
     print(f"\n{len(FAILS)} FAILED: {'; '.join(FAILS)}" if FAILS else '\nALL PASS')
     return 1 if FAILS else 0
 

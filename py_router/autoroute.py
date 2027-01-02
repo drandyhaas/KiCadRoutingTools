@@ -2766,9 +2766,9 @@ class Chain(ChainEvents):
             os.remove(jpath)
 
     def closing_grade(self, board):
-        """BOARD, the one that ships, by the rules the run's board came with, KiCad's word where there is one
+        """BOARD, the one that ships, by the rules the run's board came with
         (closing_grade.py, in a child: it asks for the same reasons as the other checks)"""
-        self.say('What KiCad says by the rules the board came with...')
+        self.say('Checked by the rules the board came with...')
         fd, jpath = tempfile.mkstemp(suffix='.json', dir=self.work)
         os.close(fd)
         try:

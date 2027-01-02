@@ -838,7 +838,8 @@ KiCadRoutingTools/
 │   ├── pull_straight.py          # Last steps: the stairs pulled out of the tracks, each end in the middle
 │   ├── match_lengths.py          # Last steps: the nets of a DDR memory, a fast pair or a length rule matched
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
-│   ├── closing_grade.py          # The last word: what KiCad finds by the rules the board came with
+│   ├── closing_grade.py          # The last word: what is wrong by the rules the board came with
+│   ├── board_check.py            # KiCad's design rule check, our own: a board file to KiCad's report
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none, and the next three
 │   ├── tab_patches.py            # Copper round each tab that leads heat out and lies on no ground
 │   ├── rail_pours.py             # A pour of its own beside a supply's tracks that stayed narrow
@@ -1167,7 +1168,8 @@ for `GridRouteConfig` fields. The tool-specific guides go deeper on their area:
 | `cover_facts.py` | What the board knows about a card or module over it: connector heights, card models and their undersides, standoffs on its axes, the parts under it | [Floorplan Intent](docs/floorplan-intent.md#covers-and-heights-what-stands-over-the-board) |
 | `check_*.py` | DRC / connectivity / hygiene / pad checks | [Utilities](docs/utilities.md) |
 | `check_complete.py` | Is the board DONE? One fail-closed verdict over the checks | [Utilities](docs/utilities.md#completion-check-check_completepy) |
-| `closing_grade.py` | What KiCad finds on a routed board by the rules the board came with, and which of them its project holds lower | [Utilities](docs/utilities.md#its-last-steps-by-themselves) |
+| `closing_grade.py` | What is wrong with a routed board by the rules the board came with, and which of them its project holds lower | [Utilities](docs/utilities.md#its-last-steps-by-themselves) |
+| `board_check.py` | What KiCad's design rule check says of a board file, worked out by our own compiled check, with no KiCad | [Utilities](docs/utilities.md#kicads-check-our-own-board_checkpy) |
 | `krt_registry.py` | Every runnable tool in the clone, what it is for, and which door (placement / routing) serves it | [Utilities](docs/utilities.md#tool-inventory-krt_registrypy-krt_capabilitiespy) |
 | `route_render.py` | PNG still of a board from its geometry | [Utilities](docs/utilities.md#board-renderer-route_renderpy) |
 | `route_movie.py` / `place_movie.py` | Movie of a routing run / of a placement, step by step | [Utilities](docs/utilities.md#routing-movie-route_moviepy) |

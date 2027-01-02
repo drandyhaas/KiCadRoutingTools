@@ -62,12 +62,6 @@ REGISTRY = {
         'probe of a candidate interpreter. The expiry returns '
         'RefillStatus(timeout), distinct from the four other causes that used '
         'to share one bare None (#713 item 4).'),
-    'py_router/closing_grade.py': (
-        'hang_detector',
-        'ORACLE_DRC_TIMEOUT on the kicad-cli DRC child that says what a routed '
-        'board is by the rules it came with (#2244). Its expiry is named: our '
-        'own check answers instead, and the line says that KiCad gave no '
-        'answer. Asked of the finished board, so no copper depends on it.'),
     'py_tools/kicad_unconnected.py': (
         'hang_detector',
         'kicad-cli DRC child. Expiry returns an explicit error string and the '

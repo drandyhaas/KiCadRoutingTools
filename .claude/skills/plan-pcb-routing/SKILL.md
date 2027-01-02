@@ -864,7 +864,7 @@ manifest routes.
     names every size floor broken, with a count of the tracks, vias or holes
     below it (verdict UNSOUND). On these rules this form gates DONE ("Stop
     conditions"); with the flags above it should read nothing relaxed.
-  - KiCad has the last word, by the project the board came with:
+  - The last word goes by the project the board came with (our own check, which says what KiCad's says):
     `python3 -X utf8 py_router/closing_grade.py <routed> --given <input board>` (the
     finishing command prints the same). On these rules it must read `finds no error of
     the route's making`, or name only the three kinds that docs/configuration.md, "The
@@ -4241,7 +4241,7 @@ before it. Then run `check_connected` and `check_drc` on its output, and
 board.kicad_pcb --grid-step 0`: every track the chain laid runs at 0, 45 or 90 degrees,
 however short, and each it lists is a defect to report. Report its last lines as they stand, whatever the rules: which
 rules of the board it was routed finer than and how far (`routed to a fab's limits ...`),
-what KiCad finds by the rules the board came with, and each net left open with the rules
+what is wrong by the rules the board came with, and each net left open with the rules
 that held it. Never report a "0 DRC" alone where rules were relaxed. Where the command was stopped before it
 ended, what stands at its output is the best board so far without the last steps: run it again. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
