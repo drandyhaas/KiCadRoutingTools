@@ -2737,6 +2737,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if len(_bga_cells):
         track_proximity_cache[BGA_PROXIMITY_CACHE_KEY] = _bga_cells
 
+    # (...and so does what the nets to come pay for a pair across their way)
+    from obstacle_costs import LINKS_TO_COME_KEY, links_to_come
+    _links = links_to_come(pcb_data, config, [(_p.p_net_id, _p.n_net_id) for _n, _p in diff_pair_ids_to_route], base_obstacles)
+    if len(_links):
+        track_proximity_cache[LINKS_TO_COME_KEY] = _links
+
     # Congestion-aware soft costs (#424 Phase D): all-layer copper-density
     # field under a second reserved cache key; env-gated (KICAD_CONGESTION_
     # COST=0 default off). Vias in hot cells pay via_proximity_cost x the

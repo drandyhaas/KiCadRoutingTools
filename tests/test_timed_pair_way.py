@@ -53,7 +53,8 @@ REST = ['A0', 'A1', 'A2', 'CAS', 'RAS', 'WE']
 WALL = (1.0, 26.0)                  # from here to there across the front, 20 x 40 mm
 
 
-def board(path, prefix='DDR_', name=lambda n: n, wall=True, parts=(('U1', 8.0, BYTE + REST), ('U2', 24.0, BYTE + REST))):
+def board(path, prefix='DDR_', name=lambda n: n, wall=True, parts=(('U1', 8.0, BYTE + REST), ('U2', 24.0, BYTE + REST)), begun=()):
+    """BEGUN: nets with a short track at their pad on U1, so that no pair pays for crossing the line they are still to take (obstacle_costs.links_to_come)"""
     nets = ['', 'WALL', *(prefix + name(n) for n in BYTE + REST)]
     out = ['(kicad_pcb (version 20241229) (generator "synth") (generator_version "9.0")', ' (general (thickness 1.6)) (paper "A4")',
            ' (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user)\n )', ' (setup (pad_to_mask_clearance 0))']
@@ -66,6 +67,9 @@ def board(path, prefix='DDR_', name=lambda n: n, wall=True, parts=(('U1', 8.0, B
     if wall:
         out.append(f' (footprint "synth:W" (layer "F.Cu") (uuid "W1") (at 16 {(y0 + y1) / 2})\n  (property "Reference" "W1" (at 0 0) (layer "F.Mask"))\n'
                    f'  (pad "1" smd rect (at 0 0) (size 0.6 {y1 - y0}) (layers "F.Cu" "F.Mask") (net 1 "WALL")))')
+    for n in begun:
+        y = 6 + (BYTE + REST).index(n) * 0.8
+        out.append(f' (segment (start 8 {y:.1f}) (end 7.4 {y:.1f}) (width 0.2) (layer "F.Cu") (net {nets.index(prefix + name(n))}) (uuid "{n}"))')
     out.append(' (gr_rect (start 0 0) (end 32 40) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "e")))')
     open(path, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
     return path
@@ -160,7 +164,7 @@ print('7. a strobe shorter than its byte can be')
 FAR = (('U1', 8.0, BYTE + REST), ('U2', 24.0, ['DM', *BYTE[1:-1], 'DQ0'] + REST))
 STRAIGHT = 16 + (math.sqrt(2) - 1) * 8
 with tempfile.TemporaryDirectory() as td:
-    mm, vias, said, word = laid(td, 'short', ['DDR_DQS_P', 'DDR_DQS_N'], wall=False, parts=FAR)
+    mm, vias, said, word = laid(td, 'short', ['DDR_DQS_P', 'DDR_DQS_N'], wall=False, parts=FAR, begun=['DM', 'DQ0'])
     ok(f'it is drawn out to {STRAIGHT:.1f} mm, on its layer', STRAIGHT - 0.2 < mm < STRAIGHT + 1 and vias == 0, (mm, vias))
     ok('as a pair', word['outcome'] == 'coupled' and word['copper']['coupled_share'] > 0.8, word)
     ok('and the step says so', re.search(r'the longest straight way of the 9 net\(s\) timed to them is 19\.3 mm, theirs was 15\.8: drawn out to (?:19|20)\.\d, while the ground', said) is not None, said[-900:])
@@ -169,9 +173,9 @@ with tempfile.TemporaryDirectory() as td:
     ok('nothing is too near to anything', 'NO DRC VIOLATIONS FOUND' in r.stdout, r.stdout[-300:])
 
     print('8. when it is not')
-    mm, _v, said, _w = laid(td, 'plain', ['X_LINK_P', 'X_LINK_N'], prefix='X_', name=lambda n: n.replace('DQS', 'LINK').replace('DQ', 'S'), wall=False, parts=FAR)
+    mm, _v, said, _w = laid(td, 'plain', ['X_LINK_P', 'X_LINK_N'], prefix='X_', name=lambda n: n.replace('DQS', 'LINK').replace('DQ', 'S'), wall=False, parts=FAR, begun=['DM', 'DQ0'])
     ok('nothing is timed to it', mm < 16.5 and 'timed to them' not in said, mm)
-    mm, _v, said, _w = laid(td, 'told', ['DDR_DQS_P', 'DDR_DQS_N'], args=('--length-match-group', 'DDR_DQS*'), wall=False, parts=FAR)
+    mm, _v, said, _w = laid(td, 'told', ['DDR_DQS_P', 'DDR_DQS_N'], args=('--length-match-group', 'DDR_DQS*'), wall=False, parts=FAR, begun=['DM', 'DQ0'])
     ok('the run is told which nets to match', mm < 16.5 and 'timed to them' not in said, mm)
     mm, _v, said, _w = laid(td, 'as_far', ['DDR_DQS_P', 'DDR_DQS_N'], wall=False)
     ok('it is as long as its byte can be', mm < 16.5 and 'timed to them' not in said, mm)

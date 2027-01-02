@@ -1049,6 +1049,15 @@ router's own search, at the finest sizes a later step draws (`ways_on.py`).
   the only way there is`, or `<pair> taken up again: ...`, and the pair's report has the
   reason `shuts-others-in`.
 
+Nor does a pair run across short links that are still to be laid without need. Where two
+pads of a net lie on one face, on two parts less far apart than two vias are worth in track
+(24 mm), the straight line between them is free and nothing of the net is laid yet, crossing
+that line costs the pair two vias: once it lies there that net goes under it or round
+(`obstacle_costs.links_to_come`). Laid first, the pairs saw nothing of such lines in the open
+ground before a connector: on one board two pairs crossed 96 of them, and five of those nets
+shipped open; priced so they crossed two, with the same vias and 2 % less track, and every net
+was joined.
+
 A net that is still cut off at the end is named, with the pair and why, on the console
 (`Cut apart: ...`) and in `JSON_SUMMARY.nets_cut_apart`.
 

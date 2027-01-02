@@ -6,6 +6,7 @@ and cross-layer track alignment tracking.
 """
 from __future__ import annotations
 
+import math
 from typing import List, Tuple, Dict, Set
 import numpy as np
 
@@ -544,6 +545,63 @@ _MERGE_MEMO: dict = {}
 # fragility field alone can be a million rows.
 _MERGE_MEMO_MAX = 32
 _MERGE_MEMO_BYTES_MAX = 256 * 2 ** 20
+
+
+#: links_to_come's key in the track-proximity cache, which is laid into the map again before every net (BGA_PROXIMITY_CACHE_KEY)
+LINKS_TO_COME_KEY = -77
+
+
+def _between(pcb_data, pairs):
+    """the ids of the pads that stand between the two pads of one of PAIRS [(P, N)] on a part, as on an HDMI connector: the line out of such a pad lies between the pair's own two"""
+    from geometry_utils import point_to_segment_distance
+    off = lambda a, b: math.hypot(a.global_x - b.global_x, a.global_y - b.global_y)          # noqa: E731
+    out = set()
+    for p, n in pairs:
+        for a in pcb_data.nets[p].pads:
+            its = [b for b in pcb_data.nets[n].pads if b.component_ref == a.component_ref]
+            if its:
+                b = min(its, key=lambda q: off(a, q))          # noqa: B023
+                out |= {id(q) for q in pcb_data.footprints[a.component_ref].pads if q is not a and q is not b
+                        and point_to_segment_distance(q.global_x, q.global_y, a.global_x, a.global_y, b.global_x, b.global_y) < min(q.size_x, q.size_y) / 2}
+    return out
+
+
+def links_to_come(pcb_data, config, pairs, obstacles):
+    """WHAT IT COSTS THE NETS STILL TO BE ROUTED WHERE A PAIR CROSSES ONE OF THEM: rows (layer, x, y, cost) along the straight line between two pads of a net on one face, of which nothing is laid
+    yet and which OBSTACLES, the map of all that stands on the board, leaves free. Once a pair lies across it, that net goes under by two vias or round; so the crossing costs the pair what two vias
+    cost, shared out over the width the line will take with its clearance, which a pair crosses at any angle in as many steps. A link longer than that is none of it: it has room to go round; nor is
+    one whose straight line something lies in: it goes another way in any case. Each pad to the nearest of the others, which is as good as their tree where a net has a few. Not the nets of PAIRS
+    [(P, N)], which this step routes, nor one with a pour, whose pads go to that; nor pads that are drilled, which every layer reaches, or that stand between a pair's own two (_between): the pair has
+    to run along that line, and crosses it nowhere.
+
+    The pairs are laid first, and saw in the open ground before a connector nothing of the short lines that were to cross it: two of them ran over 25 in front of one, and five of those nets
+    shipped open"""
+    from net_queries import get_all_unrouted_net_ids
+    step, most = config.grid_step, 2 * config.via_cost * 0.1          # (via_cost: in steps of 0.1 mm of track)
+    half = round((config.track_width + config.clearance) / 2 / step)
+    wide = [(x, y) for x in range(-half, half + 1) for y in range(-half, half + 1) if x * x + y * y <= half * half]
+    cost = 2 * config.via_cost_units() // (2 * half + 1)
+    done = {z.net_id for z in pcb_data.zones or ()} | {o.net_id for o in (*pcb_data.segments, *pcb_data.vias)} | {i for q in pairs for i in q}
+    rows, n, inside = set(), 0, _between(pcb_data, pairs)
+    for net in (pcb_data.nets[i] for i in get_all_unrouted_net_ids(pcb_data) if i in pcb_data.nets and i not in done):
+        for li, layer in enumerate(config.layers):
+            pads = [p for p in net.pads if layer in p.layers and not p.drill]
+            while len(pads) > 1:
+                a = pads.pop()
+                far = lambda q: math.hypot(q.global_x - a.global_x, q.global_y - a.global_y)          # noqa: B023, E731
+                b = min(pads, key=far)
+                if a.component_ref == b.component_ref or not step < far(b) < most or {id(a), id(b)} & inside:
+                    continue
+                at = list(walk_line(*(round(v / step) for q in (a, b) for v in (q.global_x, q.global_y))))
+                # (a pad's own stamp closes the cells round it, and is none of what lies in the way)
+                own = [(q.global_x, q.global_y, math.hypot(q.size_x, q.size_y) / 2 + config.clearance + config.track_width / 2 + step) for q in (a, b)]
+                if any(obstacles.is_blocked(x, y, li) for x, y in at if all(math.hypot(x * step - u, y * step - v) > r for u, v, r in own)):
+                    continue
+                n += 1
+                rows.update((li, x + u, y + v) for x, y in at for u, v in wide)
+    if n:
+        print(f'  {n} short link(s) between two parts are still to be laid: a pair that crosses one pays for its two vias')
+    return np.array(sorted((*r, cost) for r in rows), dtype=np.int32).reshape(-1, 4)
 
 
 def merge_track_proximity_costs(obstacles: GridObstacleMap,
