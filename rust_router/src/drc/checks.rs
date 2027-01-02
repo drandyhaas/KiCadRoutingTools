@@ -9,6 +9,8 @@ use super::rules::*;
 
 /// A distance counts as short of its rule by more than this (nm)
 pub const PLAY: f64 = 500.0;
+/// how the rules KiCad makes of a tuning profile are called: a rule of the board's own file is said to be one
+const OF_PROFILE: &str = "tuning profile '";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum Who {
@@ -232,6 +234,7 @@ impl<'a> Checks<'a> {
             From::Class(_) if !self.r.class_said => String::new(),
             From::Class(c) => format!("netclass '{}'", self.r.classes[c as usize].clearance_of),
             From::Pair(c) => format!("netclass '{}' (diff pair)", self.r.classes[c as usize].pair_gap_of),
+            From::Rule(k) if self.r.rules[k as usize].name.starts_with(OF_PROFILE) => self.r.rules[k as usize].name.clone(),
             From::Rule(k) => format!("rule '{}'", self.r.rules[k as usize].name),
             From::Own => "pad".into(),
             From::Zone => "zone".into(),
@@ -831,7 +834,9 @@ impl<'a> Checks<'a> {
     pub fn sized(&mut self, kind: &'static str, what: &str, word: &str, is: f64, lo: Limit, hi: Limit, who: Vec<Who>, at: P, layer: u8) {
         if lo.min > 0.0 && is < lo.min {
             let (a, c) = told(lo.min, is);
-            let words = format!("{what} ({} min {word} {a}; actual {c})", self.origin(&lo));
+            // (of a tuning profile's width KiCad says so only where there is too much of it)
+            let by = Some(self.origin(&lo)).filter(|o| !o.starts_with(OF_PROFILE)).unwrap_or_else(|| "board setup constraints".into());
+            let words = format!("{what} ({by} min {word} {a}; actual {c})");
             self.say(kind, words, who, at, layer, lo.from);
         } else if is > hi.min {
             let (a, c) = told(hi.min, is);

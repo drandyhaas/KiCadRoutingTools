@@ -23,7 +23,7 @@ import os
 import re
 import sys
 
-from design_rules import dru_refusals, parse_dru, patterns_read, project_class_membership
+from design_rules import TUNING_PROFILE_SEVERITY, dru_refusals, parse_dru, patterns_read, project_class_membership
 from fix_kicad_drc_settings import find_project
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
@@ -87,24 +87,58 @@ def rules_of(project, names):
             {k: str(v) for k, v in (setup.get('rule_severities') or {}).items()})
 
 
+def beside(board):
+    """(the project beside the file BOARD as JSON, the text of its rules file, why KiCad loads none of those rules: the text is empty then)"""
+    try:
+        with open(find_project(board), encoding='utf-8') as f:
+            project = json.load(f)
+    except (OSError, ValueError):
+        project = {}
+    try:
+        with open(os.path.splitext(board)[0] + '.kicad_dru', encoding='utf-8') as f:
+            rules = f.read()
+    except OSError:
+        rules = ''
+    refused = [r['reason'] for r in dru_refusals(rules, parse_dru(rules)[0])] if rules else []
+    rules = '' if refused else rules
+    return project, '\n'.join(filter(None, (profile_rules(board, project, rules), rules))), refused
+
+
+def profile_rules(board, project, rules):
+    """The rules KiCad makes by itself of the tuning profiles that net classes of PROJECT name, as the text of a rules file: on a layer the
+    profile has a word for, its width is the least and the most at once, and so is its gap for a pair. They stand before the board's own
+    RULES, and are as grave as the project has copper off its profile (to be ignored, until the user says otherwise). The gap is a clearance
+    between the two nets of a pair only on a board whose clearances go by rules: RULES have one, or a class has its pairs nearer together"""
+    classes = (project.get('net_settings') or {}).get('classes') or ()
+    if not any(c.get('tuning_profile') for c in classes if isinstance(c, dict)):
+        return ''
+    from tuning_profiles import read_tuning_profiles
+    profiles, named = read_tuning_profiles(board)
+    value = {c.get('name'): c for c in classes if isinstance(c, dict)}
+    of = lambda c, k: value.get(c, {}).get(k) or value.get('Default', DEFAULT).get(k) or DEFAULT[k]                                                # noqa: E731
+    by_rules = re.search(r'\(\s*constraint\s+"?clearance\b', rules) or any(of(c, 'diff_pair_gap') < of(c, 'clearance') for c in value)
+    how = (((project.get('board') or {}).get('design_settings') or {}).get('rule_severities') or {}).get(TUNING_PROFILE_SEVERITY, 'ignore')
+    out = []
+    # (of a net in several classes the first by priority that names a profile counts: its rules come last)
+    for _priority, of_class, name in sorted(named, key=lambda q: (q[0], q[1]), reverse=True):
+        profile = profiles.get(name)
+        for layer in {**profile.layer_width_mm, **profile.layer_gap_mm} if profile else ():
+            width, gap = profile.geometry(layer, True)
+            when = f"A.hasNetclass('{of_class}') && A.Layer == '{layer}'" + (" && A.inDiffPair('*')" if profile.differential else '')
+            for kind, v in (('track_width', width), ('diff_pair_gap', gap)):
+                if v:
+                    out.append(f'(rule "tuning profile \'{name}\'" (condition "{when}") (constraint {kind} (min {v}mm) (opt {v}mm) (max {v}mm)) (severity {how}))')
+            if gap and by_rules and gap < of(of_class, 'clearance'):
+                out.append(f'(rule "tuning profile \'{name}\'" (condition "{when} && AB.isCoupledDiffPair()") (constraint clearance (min {gap}mm)) (severity {how}))')
+    return '\n'.join(out)
+
+
 def board_check(board, project_from=None, refill=True, fills=None):
     """KiCad's report on the file BOARD as a dict (see above). PROJECT_FROM: the board whose project and rules file hold, where that is not
     BOARD itself. REFILL: its pours are filled anew first, as `--refill-zones` does; without it they are judged as the file has them, or as
     FILLS says: [(a pour's uuid or its net's name, layer, (N, 2) array of a piece's corners, mm)]."""
     at = os.path.abspath(project_from or board)
-    try:
-        with open(find_project(at), encoding='utf-8') as f:
-            project = json.load(f)
-    except (OSError, ValueError):
-        project = {}
-    try:
-        with open(os.path.splitext(at)[0] + '.kicad_dru', encoding='utf-8') as f:
-            rules = f.read()
-    except OSError:
-        rules = ''
-    refused = [r['reason'] for r in dru_refusals(rules, parse_dru(rules)[0])] if rules else []
-    if refused:
-        rules = ''
+    project, rules, refused = beside(at)
     with open(board, 'rb') as f:
         on = BoardCheck(f.read())
     if fills is not None:

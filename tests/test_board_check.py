@@ -11,6 +11,8 @@ stands beside it.
   2. the pours as the file has them, as somebody hands them over, and filled anew
   3. a short where the board asks for no clearance, which KiCad does not name, stands apart, marked and with the reason
   4. a rules file is obeyed; one that KiCad does not load binds nothing, and the report says why
+  5. a net class that names a tuning profile: its width and its pair's gap are rules KiCad makes by itself, as grave as the
+     project says; a pad stands for a rule's `A.Layer` on the side its part is on
 
     python3 tests/test_board_check.py
 """
@@ -197,6 +199,25 @@ def scenes():
     return b
 
 
+def profiled(path, severity, gap=0.18):
+    """the project of the board at PATH with the nets *.D_* in a class of 0.2 mm, GAP between a pair's two, and a tuning profile: 0.15 mm wide and apart on the
+    front; off it is as grave as SEVERITY says"""
+    pro = path[:-3] + 'pro'
+    with open(pro, encoding='utf-8') as f:
+        project = json.load(f)
+    setup = project['board']['design_settings']
+    setup['rules']['min_track_width'] = 0.0
+    setup['rule_severities']['tuning_profile_track_geometries'] = severity
+    project['net_settings'].update(classes=[dict(CLASS, tuning_profile=''), dict(CLASS, name='DP', priority=0, diff_pair_gap=gap, tuning_profile='P')], meta={'version': 5},
+                                   netclass_patterns=[{'netclass': 'DP', 'pattern': '*.D_*'}])
+    layer = {'signal_layer': 'F.Cu', 'top_reference_layer': '', 'bottom_reference_layer': '', 'width': 150000, 'diff_pair_gap': 150000, 'delay': 0}
+    project['tuning_profiles'] = {'meta': {'version': 0}, 'tuning_profiles_impedance_geometric': [
+        {'profile_name': 'P', 'type': 1, 'target_impedance': 50.0, 'enable_time_domain_tuning': False, 'via_prop_delay': 0, 'via_overrides': [], 'layer_entries': [layer]}]}
+    with open(pro, 'w', encoding='utf-8') as f:
+        json.dump(project, f)
+    return path
+
+
 def by_scene(report, b):
     out = collections.defaultdict(list)
     for v in report['violations'] + report['unconnected_items']:
@@ -226,7 +247,8 @@ def main():
             check(what + (': ' + ', '.join(f'{k} {n}' for k, n in sorted(want.items())) if want else ': nothing'), has == want, dict(has))
         check('nothing beside them', None not in ours and not got['ours'] and not got['unread_rules'] and not got['refused_rules'], (ours.get(None), got['ours'], got['unread_rules']))
         cli = find_kicad_cli(warn=False)
-        if cli and (kicad_cli_version(cli) or '').startswith('10.'):
+        cli = cli if cli and (kicad_cli_version(cli) or '').startswith('10.') else None
+        if cli:
             subprocess.run([cli, 'pcb', 'drc', path, '--format', 'json', '--severity-all', '--all-track-errors', '-o', path + '.json'], capture_output=True, env=check_env(), timeout=300)
             with open(path + '.json', encoding='utf-8') as f:
                 theirs = by_scene(json.load(f), b)
@@ -283,6 +305,36 @@ def main():
                                            ('with a constraint that KiCad does not know none of its rules holds, and the report says why', rule + '(rule "x" (constraint via_hole (min 1mm)))\n', 0, 1)):
             got = board_check(near.write(os.path.join(d, 'near.kicad_pcb'), rules), refill=False)
             check(what, (len(got['violations']), len(got['refused_rules']), got['unread_rules']) == (many, refused, []), (got['violations'], got['refused_rules'], got['unread_rules']))
+
+        print('5. a tuning profile, and the layer of a pad')
+        def pair(w, gap):
+            b = Board()
+            b.at('a pair')
+            b.wire(0, 0, 6, 0, 'D_P', w), b.wire(0, w + gap, 6, w + gap, 'D_N', w)
+            return b
+        back = Board()
+        back.at('pads on the back of a part on the front')
+        back.part([(0, 0, 'A', SMD.replace('F.Cu', 'B.Cu')), (1.2, 0, 'B', SMD.replace('F.Cu', 'B.Cu'))])
+        on = '(version 1)\n(rule "side" (condition "A.Type == \'Pad\' && A.Layer == \'%s\'") (constraint clearance (min 1mm)))\n'
+        for what, make, want in (
+                ('the pair at the gap of its profile, under that of its class: nothing, whatever the pads at its ends keep', lambda p: profiled(pair(0.15, 0.1).write(p), 'ignore'), {}),
+                ('...the same where copper off its profile is an error: the pads and the lines are too near', lambda p: profiled(pair(0.15, 0.1).write(p), 'error'),
+                 {'clearance': 7, 'diff_pair_gap_out_of_range': 1}),
+                ('lines wider than the profile, and where the project says to ignore that', lambda p: profiled(pair(0.2, 0.15).write(p), 'warning'), {'track_width': 2}),
+                ('', lambda p: profiled(pair(0.2, 0.15).write(p), 'ignore'), {}),
+                ('lines farther apart than the profile', lambda p: profiled(pair(0.15, 0.25).write(p), 'error'), {'diff_pair_gap_out_of_range': 1}),
+                ('where no clearance goes by rules the class holds, not the profile', lambda p: profiled(pair(0.15, 0.15).write(p), 'error', gap=0.25), {'clearance': 7}),
+                ('a pad on the back of a part on the front is on the front to a rule', lambda p: back.write(p, on % 'F.Cu'), {'clearance': 1}),
+                ('...and not on the back', lambda p: back.write(p, on % 'B.Cu'), {})):
+            path = make(os.path.join(d, 'five.kicad_pcb'))
+            got = board_check(path, refill=False)
+            kinds = collections.Counter(v['type'] for v in got['violations'])
+            theirs = None
+            if cli:
+                subprocess.run([cli, 'pcb', 'drc', path, '--format', 'json', '--severity-all', '--all-track-errors', '-o', path + '.json'], capture_output=True, env=check_env(), timeout=300)
+                with open(path + '.json', encoding='utf-8') as f:
+                    theirs = rows(json.load(f)['violations'])
+            check(what or '...ignored', kinds == want and theirs in (None, rows(got['violations'])), (dict(kinds), theirs))
     print(f"\n{len(FAILS)} FAILED: {'; '.join(FAILS)}" if FAILS else '\nALL PASS')
     return 1 if FAILS else 0
 

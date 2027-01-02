@@ -551,8 +551,9 @@ impl Rules {
                     None if matches!(lo.from, From::Rule(_)) || k == K::Ring => Limit { min: lo.min, from: From::Rule(r) },
                     None => Limit { min: lo.min, from: From::BoardBy(r) },
                 };
-                if let Some(v) = c.max {
-                    hi = Limit { min: v, from: From::Rule(r) };
+                // (...and so with the most)
+                if c.max.is_some() || hi.min.is_finite() {
+                    hi = Limit { min: c.max.unwrap_or(hi.min), from: From::Rule(r) };
                 }
             }
         }
@@ -707,6 +708,8 @@ impl Rules {
             }),
             "layer" => match q {
                 Thing::Item(_, i) if i.kind == Kind::Via => Val::Nothing,
+                // (a pad's is the side its part is on, whatever layers it is on itself)
+                Thing::Item(_, i) if i.kind == Kind::Pad => text(if b.fps[i.fp as usize].back { "B.Cu" } else { "F.Cu" }),
                 Thing::Line(l) => text(if l.on >> EDGE & 1 == 1 { "Edge.Cuts" } else { "Margin" }),
                 _ => layer.map_or(Val::Nothing, |l| text(&b.copper[l as usize])),
             },
