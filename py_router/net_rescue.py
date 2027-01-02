@@ -359,8 +359,7 @@ def _on_board_pads(pcb_data, net_id):
             id(p) for pads in pcb_data.pads_by_net.values() for p in pads
             if test(p.global_x, p.global_y))
         pcb_data._off_board_pad_ids = off
-    pads = pcb_data.pads_by_net.get(net_id, [])
-    return [p for p in pads if id(p) not in off] if off else pads
+    return [p for p in pcb_data.pads_by_net.get(net_id, []) if id(p) not in off and not getattr(p, 'landing', '')]
 
 
 class _Parts(dict):

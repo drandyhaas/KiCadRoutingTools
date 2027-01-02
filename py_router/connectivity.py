@@ -1376,9 +1376,13 @@ def drop_off_board_pads(pcb_data: PCBData, pads: List[Pad]) -> List[Pad]:
     them and no search is wasted; the pre-route warning in batch_route names
     them, and the final connectivity reconciliation still reports them as
     failed pads.
+
+    So are the pads another terminal stands for in this run (`landing`,
+    art_terminals): a route ends where such a pad is free, not on its middle.
     """
     from check_drc import make_off_board_test
     off_board = make_off_board_test(pcb_data.board_info)
+    pads = [p for p in pads if not getattr(p, 'landing', '')]
     if off_board is None:
         return pads
     return [p for p in pads if not off_board(p.global_x, p.global_y)]

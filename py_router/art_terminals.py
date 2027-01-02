@@ -1,6 +1,6 @@
 """Routing terminals for copper of a net that STAYS and reaches none of its pads:
-net-tagged copper ART, and a locked via or track; and for what lies on the board of a
-PAD WHOSE MIDDLE IS OFF IT.
+net-tagged copper ART, and a locked via or track; and for the free part of a PAD WHOSE
+MIDDLE NO TRACK CAN END ON.
 
 KiCad conducts through a net-tagged copper graphic (#337) and links every
 copper cluster of a net, so an art island -- art of the net touching none of
@@ -27,16 +27,19 @@ filled shape's interior point nearest its outline's centroid, else the middle
 of the island's longest stroke -- each a point KiCad's connectivity joins a
 track end at.
 
-A half hole at the board's edge, or the land of a part that overhangs it, can
-have its middle clearly outside the outline: no track may end there (#291), and
-such a pad was left open though a good part of its copper is on the board. It
-gets a terminal too, on that part (`_edge_landing`), its hole and all as far as
-a route is concerned: the track that ends there ends on the pad.
+A route ends on its pad's middle. A half hole at the board's edge, or the land
+of a part that overhangs it, can have that clearly outside the outline, where no
+track may end (#291); and the middle of a solder jumper's pad, an antenna's or a
+net tie's lies on or beside copper the part draws there, which is closed to the
+pad's net (check_drc.graphic_open_nets). Such a pad stayed open, or was joined
+across that copper, though a good part of it is free. It gets a terminal on that
+part (`_landing`), which takes its place among the ends a route can have
+(connectivity.drop_off_board_pads): the track that ends there ends on the pad.
 """
 import math
 
 ART_REF_PREFIX = 'art~'
-EDGE_REF_PREFIX = 'edge~'
+LAND_REF_PREFIX = 'land~'
 
 
 def _stays(item):
@@ -93,14 +96,16 @@ def art_islands(pcb_data, net_id):
     return list(islands.values())
 
 
-def _edge_landing(pad, board):
-    """(x, y, size): where a track can end on what of PAD's copper lies on `board` (the board's area, less what its edge
-    keeps of a track): the middle of the largest circle in it, beside the pad's hole. None where there is no such place."""
+def _landing(pad, board, shut=None):
+    """(x, y, size): where a track can end on what of PAD's copper lies on `board` (the area its middle line may have; None: any)
+    and not on `shut`: the middle of the largest circle in it, beside the pad's hole. None where there is no such place."""
     import shapely
     from shapely.ops import polylabel
     from geometry_utils import areal_parts, pad_copper
     from kicad_parser import pad_drill_circles
-    left = pad_copper(pad).intersection(board)
+    left = pad_copper(pad)
+    left = left if board is None else left.intersection(board)
+    left = left if shut is None else left.difference(shut)
     holes = [shapely.Point(x, y).buffer(d / 2.0) for x, y, d in pad_drill_circles(pad)] if pad.drill else []
     parts = areal_parts(left.difference(shapely.union_all(holes)) if holes else left)
     best = None
@@ -112,25 +117,57 @@ def _edge_landing(pad, board):
     return None if best is None else (best[0], best[1], max(2.0 * best[2], 0.02))
 
 
-def off_board_pads_that_reach_in(pcb_data, off, need):
-    """[(pad, x, y, size)]: the pads of a net whose middle is off the board (`off`, check_drc.make_off_board_test) and
-    which have copper NEED mm and more inside its outline, each with the place a track can end at there."""
+def pads_with_a_shut_middle(pcb_data, off, off_edge, off_copper):
+    """{net id: [(pad, x, y, size)]}: the pads of the nets no pour has whose middle is off the board (`off`,
+    check_drc.make_off_board_test), or nearer than OFF_COPPER mm to copper a part draws that is closed to the pad's net, and
+    which have a place, OFF_EDGE mm inside the outline and as far off that copper and the pads of other nets, where a track can
+    end: that place. Of pads on drawn copper those on one layer alone: a plated one is reached on another."""
     import shapely
-    from check_drc import board_edge_geometry
-    far = [p for nid, pads in pcb_data.pads_by_net.items() if nid for p in pads if p.pad_type != 'np_thru_hole' and off(p.global_x, p.global_y)]
+    from check_drc import board_edge_geometry, graphic_open_nets
+    from geometry_utils import pad_copper
+    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id}
+    pads = [p for nid, its in pcb_data.pads_by_net.items() if nid and nid not in poured for p in its if p.pad_type != 'np_thru_hole']
+    far = [p for p in pads if off is not None and off(p.global_x, p.global_y)]
+    drawn = [s for s in pcb_data.segments if getattr(s, 'graphic', False) and getattr(s, 'owner_ref', '') and not s.net_id]
+    if not far and not drawn:
+        return {}
+    board = None
     _rings, outer, cutouts = board_edge_geometry(pcb_data.board_info, rect_ring=True)
-    if not far or not outer:
-        return []
-    area = lambda rings: shapely.union_all([shapely.Polygon(r).buffer(0) for r in rings if len(r) >= 3])       # noqa: E731
-    board = area(outer if not isinstance(outer[0], tuple) else [outer]).difference(area(cutouts or [])).buffer(-need)
-    return [(p, *at) for p, at in ((p, _edge_landing(p, board)) for p in far) if at]
+    if outer and far:
+        area = lambda rings: shapely.union_all([shapely.Polygon(r).buffer(0) for r in rings if len(r) >= 3])       # noqa: E731
+        board = area(outer if not isinstance(outer[0], tuple) else [outer]).difference(area(cutouts or [])).buffer(-off_edge)
+    out = [(p, board, []) for p in far] if board is not None else []
+    if drawn:
+        opened = graphic_open_nets(pcb_data)
+        copper = [shapely.Polygon(s.graphic_ring) if getattr(s, 'graphic_filled', False) and getattr(s, 'graphic_ring', None) else
+                  shapely.LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer((getattr(s, 'drawn_width', 0.0) or s.width) / 2.0) for s in drawn]
+        tree, gone = shapely.STRtree(copper), {id(p) for p in far}
+        for p in pads:
+            if p.drill or id(p) in gone:
+                continue
+            at = shapely.Point(p.global_x, p.global_y)
+            near = [i for i in tree.query(at.buffer(off_copper + max(p.size_x, p.size_y))) if drawn[i].layer in p.layers
+                    and p.net_id not in (opened.get(id(drawn[i])) or ())]
+            if near and min(copper[i].distance(at) for i in near) < off_copper - 1e-6:
+                out.append((p, None, [copper[i] for i in near]))
+    by = {}
+    for p, board, shut in out:
+        # (two parts one on the other share the place of a pad: a track to the one would be a short on the other)
+        reach = max(p.size_x, p.size_y) / 2.0 + off_copper
+        shut = shut + [pad_copper(q) for its in pcb_data.pads_by_net.values() for q in its if q.net_id != p.net_id and q.pad_type != 'np_thru_hole'
+                       and max(abs(q.global_x - p.global_x), abs(q.global_y - p.global_y)) < reach + max(q.size_x, q.size_y)
+                       and (any(L in q.layers for L in p.layers if L.endswith('.Cu')) or '*.Cu' in (*p.layers, *q.layers))]
+        at = _landing(p, board, shapely.union_all(shut).buffer(off_copper) if shut else None)
+        if at:
+            by.setdefault(p.net_id, []).append((p, *at))
+    return by
 
 
-def add_art_terminals(pcb_data, net_filter=None, need=None):
+def add_art_terminals(pcb_data, net_filter=None, needs=None):
     """Add a terminal footprint per island (`art_islands`) of every net matching
     `net_filter` (patterns; None = every net) that has an on-board pad, and per pad of such
-    a net whose middle is off the board and whose copper reaches NEED mm onto it (the
-    edge's clearance and half a track; None: none).
+    a net whose middle no track can end on (`pads_with_a_shut_middle`; `needs`: how far a
+    track's middle line keeps from the outline and from other copper; None: none).
     Returns the references added; idempotent (a board already carrying them
     gets none more)."""
     from kicad_parser import Footprint, Pad, Via
@@ -141,16 +178,14 @@ def add_art_terminals(pcb_data, net_filter=None, need=None):
         return []
     art_nets = {s.net_id for s in [*pcb_data.segments, *pcb_data.vias] if s.net_id and _stays(s)}
     off = make_off_board_test(pcb_data.board_info)
-    edge = {}
-    for row in off_board_pads_that_reach_in(pcb_data, off, need) if off is not None and need is not None else ():
-        edge.setdefault(row[0].net_id, []).append(row)
-    if not art_nets and not edge:
+    lands = pads_with_a_shut_middle(pcb_data, off, *needs) if needs else {}
+    if not art_nets and not lands:
         return []
     # A poured net's art is the pour's to join: the fill reaches the art it
     # covers, so a terminal there routes copper the plane already supplies
     # and crowds the nets around it.
     poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or []) if z.net_id}
-    added = []
+    added, landed = [], []
     if net_filter:
         from net_queries import board_net_names
         _names = board_net_names(pcb_data)   # (a literal names the net it is: named_net)
@@ -160,7 +195,7 @@ def add_art_terminals(pcb_data, net_filter=None, need=None):
         pcb_data.pads_by_net.setdefault(pad.net_id, []).append(pad)
         pcb_data.nets[pad.net_id].pads.append(pad)
         added.append(ref)
-    for nid in sorted(art_nets - poured | set(edge)):
+    for nid in sorted(art_nets - poured | set(lands)):
         net = pcb_data.nets.get(nid)
         if net is None or not net.name:
             continue
@@ -169,15 +204,18 @@ def add_art_terminals(pcb_data, net_filter=None, need=None):
         pads = pcb_data.pads_by_net.get(nid, [])
         if not any(off is None or not off(p.global_x, p.global_y) for p in pads):
             continue
-        for p, x, y, size in edge.get(nid, ()):
+        for p, x, y, size in lands.get(nid, ()):
             # (a plated half hole joins the layers as it does whole; its own hole is the real pad's to keep clear)
             on = [L for L in pcb_data.board_info.copper_layers if L in p.layers or '*.Cu' in p.layers]
             if on:
-                ref = f'{EDGE_REF_PREFIX}{p.component_ref}.{p.pad_number}'
-                give(ref if ref not in pcb_data.footprints else f'{ref}~{len(added)}', '(a pad at the edge, on the board)', x, y,
+                ref = f'{LAND_REF_PREFIX}{p.component_ref}.{p.pad_number}'
+                ref = ref if ref not in pcb_data.footprints else f'{ref}~{len(added)}'
+                give(ref, '(the free part of a pad)', x, y,
                      Pad(component_ref=ref, pad_number='1', global_x=x, global_y=y, local_x=0.0, local_y=0.0, size_x=size, size_y=size,
                          shape='circle', layers=on, net_id=nid, net_name=net.name,
                          **({'pad_type': 'thru_hole', 'drill': 0.01} if p.drill else {'pad_type': 'smd'})))
+                p.landing = ref
+                landed.append(p)
         for k, isl in enumerate(art_islands(pcb_data, nid) if nid in art_nets and nid not in poured else (), 1):
             via = next((v for v in isl if isinstance(v, Via)), None)
             x, y, size = (via.x, via.y, via.size) if via else _anchor(isl)
@@ -191,15 +229,15 @@ def add_art_terminals(pcb_data, net_filter=None, need=None):
                       **({'pad_type': 'thru_hole', 'drill': via.drill} if via else {'pad_type': 'smd'}))
             give(ref, '(copper that stays)', x, y, pad)
     if added:
-        pcb_data._art_terminal_refs = list(added)
+        pcb_data._art_terminal_refs, pcb_data._landed_pads = list(added), landed
         said = lambda refs: f"{', '.join(refs[:6])}{', ...' if len(refs) > 6 else ''}"       # noqa: E731
-        edge_, art = ([r for r in added if r.startswith(EDGE_REF_PREFIX) == w] for w in (True, False))
+        land, art = ([r for r in added if r.startswith(LAND_REF_PREFIX) == w] for w in (True, False))
         if art:
             print(f"  Copper that stays: {len(art)} island(s) of net-tagged copper art, locked "
                   f"vias or tracks reaching none of their net's pads get a routing terminal "
                   f"(#659): {said(art)}")
-        if edge_:
-            print(f"  {len(edge_)} pad(s) with their middle outside the outline are routed to where their copper lies on the board: {said(edge_)}")
+        if land:
+            print(f"  {len(land)} pad(s) whose middle is off the board, or on copper their part draws, are routed to where they are free: {said(land)}")
     return added
 
 
@@ -219,4 +257,6 @@ def remove_art_terminals(pcb_data):
             net = pcb_data.nets.get(pad.net_id)
             if net is not None:
                 net.pads[:] = [p for p in net.pads if p is not pad]
-    pcb_data._art_terminal_refs = None
+    for pad in getattr(pcb_data, '_landed_pads', None) or ():
+        pad.landing = ''
+    pcb_data._art_terminal_refs = pcb_data._landed_pads = None

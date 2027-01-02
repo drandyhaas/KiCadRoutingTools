@@ -16,7 +16,7 @@ are now dropped from every routing endpoint set:
 
 A pad whose middle is off the board and whose copper reaches onto it -- a half
 hole at the edge, a land that overhangs it -- is routed to where that copper is
-(art_terminals.off_board_pads_that_reach_in), and no nearer to the edge than a
+(art_terminals.pads_with_a_shut_middle), and no nearer to the edge than a
 track may come. One that reaches in less than that is skipped as the others are.
 
     python3 tests/test_off_board_pads.py
@@ -160,9 +160,28 @@ def run():
     reach = max(max(s.start_x, s.end_x) + s.width / 2 for s in edge.segments)
     check(f"...and no track comes nearer to the edge than it may ({reach:.3f} of 30)", 27 < reach <= 30 - 0.2 + 1e-6)
     said = said.getvalue()
-    check("the run names them, and the third as skipped", 'edge~U3.1' in said and 'edge~U4.1' in said and 'SHORT (U4.2)' in said and 'SKIPPED' in said
+    check("the run names them, and the third as skipped", 'land~U3.1' in said and 'land~U4.1' in said and 'SHORT (U4.2)' in said and 'SKIPPED' in said
           and 'HALF (U3.1)' not in said)
-    check("the board keeps no terminal of the run", not [r for r in edge.footprints if r.startswith('edge~')])
+    check("the board keeps no terminal of the run", not [r for r in edge.footprints if r.startswith('land~')])
+
+    # --- a pad with its middle on copper its part draws: a solder jumper that is closed, and two parts one on the other ---
+    def jumper(ref, x, y, a, b, turned=''):
+        pads = ''.join(f'  (pad "{n}" smd rect (at {lx} 0) (size 1 0.8) (layers "F.Cu") (net {i} "{name}"))\n' for n, lx, (i, name) in (('1', -0.6, a), ('2', 0.6, b)))
+        return (f' (footprint "test:{ref}" (layer "F.Cu") (at {x} {y}{turned})\n  (property "Reference" "{ref}" (at 0 -2) (layer "F.SilkS"))\n{pads}'
+                '  (fp_poly (pts (xy -0.9 -0.2) (xy 0.9 -0.2) (xy 0.9 0.2) (xy -0.9 0.2)) (stroke (width 0) (type solid)) (fill solid) (layer "F.Cu"))\n )')
+    nets = [(1, 'IN'), (2, 'OUT'), (3, 'P'), (4, 'Q'), (5, 'R')]
+    with open(inp, 'w') as f:
+        f.write(_board([jumper('SJ1', 15, 10, nets[0], nets[1]), jumper('NT1', 15, 20, nets[2], nets[4]), jumper('NT2', 15, 20, nets[3], nets[4])]
+                       + [_fp(f'R{i}', 8 if i % 2 else 22, 4 + 4 * i, [('1', 0, 0, i, name)]) for i, name in nets], nets))
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        batch_route(inp, outp + '3', [n for _i, n in nets], layers=['F.Cu', 'B.Cu'], track_width=0.2, clearance=0.1, grid_step=0.1)
+    tied = parse_kicad_pcb(outp + '3')
+    ends = {n: [(round(x, 2), round(y, 2)) for s in tied.segments if s.net_id == i and not s.graphic for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)) if 13 < x < 17]
+            for i, n in nets}
+    check(f"both pads of a closed jumper are joined at their outer ends, off the bridge {ends['IN']} {ends['OUT']}",
+          ends['IN'] and ends['OUT'] and all(x < 14.1 or abs(y - 10) >= 0.4 - 1e-6 for x, y in ends['IN']) and all(x > 15.9 or abs(y - 10) >= 0.4 - 1e-6 for x, y in ends['OUT']))
+    check("a pad that lies on another net's gets no place", 'land~SJ1.1' in said.getvalue() and 'land~NT' not in said.getvalue())
 
     # --- plane tools skip off-board pads ---
     with open(inp, 'w') as f:

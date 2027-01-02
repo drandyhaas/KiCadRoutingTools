@@ -10,7 +10,8 @@ cell to cell as the costs say, by the first of eight steps that is as cheap as a
 
 1. walls, the net's own copper and other nets', prices by history and by other ways, vias barred and priced, a cheaper and a closed layer,
    several sources and pads, windows; sources on ground that is closed to the net; on open ground many ways cost the same, and the rule decides;
-2. boxes wider than a tile, so that the way crosses tiles;
+2. boxes wider than a tile, so that the way crosses tiles; and open ground with blocks of walls and of dear ground in it, vias nearly everywhere, where
+   the most ways are as cheap as one another;
 3. prices below one (the copper of a net's own other tap); and a supply pad's way down to its pour, any place round it, with one such via alone past all
    of them: worth going to, and no estimate may take the ground there for an empty board's;
 4. a pad outside the window, a board open to its rim;
@@ -211,10 +212,10 @@ def beside(rnd, c):
             (c, dict(shut=shut, besides=(steps, by, places, via))))
 
 
-def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=False):
+def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=False, blocks=False):
     """a random call; `wide`: a box of several tiles; `below`: some prices under one; `odd`: a pad outside the window, a board open to its rim;
     `dear`: with the tables of what is dear to the net, and of two sizes of via; `far`: from one end of the box to the other, some shut in;
-    `deep`: the ground round one end others' and fought over long"""
+    `deep`: the ground round one end others' and fought over long; `blocks`: walls and prices in blocks, the rest open"""
     w, hh, nl = (rnd.randint(70, 110), rnd.randint(40, 80), rnd.randint(1, 3)) if wide else (rnd.randint(8, 40), rnd.randint(8, 34), rnd.randint(1, 5))
     n, r = w * hh, np.random.default_rng(rnd.randrange(1 << 30))
     own = np.zeros(n * nl, np.int32)
@@ -229,6 +230,11 @@ def case(rnd, wide=False, below=False, odd=None, dear=False, far=False, deep=Fal
     if below:
         hist[r.random(n * nl) < 0.1] = -0.9
         vhist[r.random(n) < 0.1] = -0.9
+    if blocks:
+        own[:], used[:], hist[:], vown[:], vused[:] = 0, 0, 0.0, np.where(r.random(n) < 0.05, -1, 0), 0
+        for a, its in [(own, (-1, 9))] * rnd.randint(2, 20) + [(hist, (0.1, 1.0, 4.0)), (used, (1, 2))] * rnd.randint(0, 10):
+            j, i = rnd.randrange(hh), rnd.randrange(w)
+            a.reshape(nl, hh, w)[rnd.randrange(nl), j:j + rnd.randint(1, 25), i:i + rnd.randint(1, 12)] = rnd.choice(its)
     inz = np.zeros((hh, w), np.uint8)
     inz[1:-1, 1:-1] = 1
     lc = [rnd.choice((1.0, 1.0, 1.5, 3.0)) for _ in range(nl)]
@@ -298,7 +304,8 @@ def tap(rnd):
 
 
 rnd = random.Random(11)
-for what, many, kw in (('1. random grids', 500, {}), ('2. boxes of several tiles', 50, dict(wide=True)), ('3. prices below one', 200, dict(below=True)),
+for what, many, kw in (('1. random grids', 500, {}), ('2. boxes of several tiles', 50, dict(wide=True)),
+                       ('2. open ground with blocks in it', 60, dict(wide=True, far=True, blocks=True)), ('3. prices below one', 200, dict(below=True)),
                        ('3. a pad\'s way to its pour, one cheap via past it', 20, None),
                        ('4. a pad outside the window', 60, dict(odd='outside')), ('4. a board open to its rim', 60, dict(odd='rim')),
                        ('5. dear ground and two sizes of via', 300, dict(dear=True)),

@@ -2895,7 +2895,7 @@ def routable_pad_count(pcb_data: PCBData, net_id: int, off_board=None) -> int:
     actually reach as endpoints. Off-board pads (#291) are dropped before
     routing, so they don't count. Pass a shared `off_board` predicate
     (check_drc.make_off_board_test) to avoid rebuilding it per net."""
-    pads = pcb_data.pads_by_net.get(net_id, ())
+    pads = [p for p in pcb_data.pads_by_net.get(net_id, ()) if not getattr(p, 'landing', '')]      # (its stand-in counts)
     if off_board is None:
         return len(pads)
     return sum(1 for p in pads if not off_board(p.global_x, p.global_y))
