@@ -975,17 +975,15 @@ class _SecondRound:
 
     def costs(self, name):
         """(what the way of a laid pair costs, whether it is coupled, mm of it where its lines do not run side by side, places where they are too near each other)"""
-        from diff_pair_custody import COUPLED_GAP_FACTOR, coupled_floor_mm, meets_coupled_floor, pair_length_mm
-        from diff_pair_routing import _worth_with_its_group
-        from net_queries import diff_pair_coupling
+        from diff_pair_custody import coupled_floor_mm, meets_coupled_floor, pair_length_mm
+        from diff_pair_routing import pair_way_costs
         q, config = self.its[name], self.state.config
         way, ids = self.state.routed_results[q.p_net_id], (q.p_net_id, q.n_net_id)
         width, gap = (self.state.pair_diff_geom.get(q.p_net_id) or PairGeometry(config.track_width, config.diff_pair_gap)).widest()
         p, n = ([s for s in way.get('new_segments') or () if s.net_id == i] for i in ids)
-        got = diff_pair_coupling(None, *ids, gap_max=COUPLED_GAP_FACTOR * gap, p_tracks=p, n_tracks=n, obstruction=False)
-        apart = max(0.0, got['uncoupled_mm']) + way.get('left_mm', 0.0)
-        return (_worth_with_its_group(way, ids, *config.timed_pairs.get(q.p_net_id, (0, 0.0)), config) + 2 * apart,
-                meets_coupled_floor(got['coupled_mm'], pair_length_mm(got), coupled_floor_mm(width, gap)), apart, _count_pn_overlaps(p, n, config))
+        costs, got = pair_way_costs(way, ids, config, gap)
+        return (costs, meets_coupled_floor(got['coupled_mm'], pair_length_mm(got), coupled_floor_mm(width, gap)),
+                max(0.0, got['uncoupled_mm']) + way.get('left_mm', 0.0), _count_pn_overlaps(p, n, config))
 
     def up(self, name):
         q, state = self.its[name], self.state

@@ -65,7 +65,7 @@ SITES = {
     'py_router/diff_pair_routing.py': ['_collapse_leg_attach_join',
                                        '_gnd_via_offsets', '_create_gnd_vias',
                                        '_settle_gnd_via', '_gnd_via_pair_shortfall',
-                                       '_gnd_via_ring_site',
+                                       '_gnd_vias_clear',
                                        '_own_via_clearance',
                                        '_min_via_center_distance',
                                        '_pair_via_offset', '_try_route_direction',
@@ -147,7 +147,7 @@ ALLOWED = {
      'config.track_width / 2 + config.clearance'):
         (1, 'the centerline setback\'s floor off the pad edge the pair '
             'launched from -- its OWN pad, no other net\'s copper'),
-    ('py_router/diff_pair_routing.py', '_route_direct_coupled_middle',
+    ('py_router/diff_pair_routing.py', '_room_for_partner',
      'config.track_width + config.diff_pair_gap - config.clearance'):
         (1, 'a lane-width COST margin for the partner leg (P and N couple at '
             'the gap; every obstacle stamp already carries its own pair '

@@ -764,7 +764,7 @@ mod tests {
             let key = pose.as_key();
             let found = nodes.find(key);
             let known = map.get(&key).map_or((i32::MAX, false), |n| (n.1, n.8));
-            assert_eq!(nodes.known(&found), known);
+            assert_eq!(found.map_or((i32::MAX, false), |i| (nodes.at(i).g, nodes.at(i).parent & CLOSED != 0)), known);
             assert_eq!(found.ok(), map.get(&key).map(|n| n.0));
             if known.1 {
                 continue;

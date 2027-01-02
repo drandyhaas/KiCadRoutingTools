@@ -413,7 +413,8 @@ def part_b(td):
     c = _grade('check_connected.py', brd4, '--nets', 'DH_*')
     check('3. ...both nets connected', 'ALL NETS FULLY CONNECTED' in c, c[-600:])
 
-    out5, rep5, brd5, _mem5 = _route(td, drv, board, 'b5', '--no-plain')
+    # (vias cheap, so that the coupled middle with its legs' vias stays: at their price two single lines with fewer come to less)
+    out5, rep5, brd5, _mem5 = _route(td, drv, board, 'b5', '--no-plain', '--via-cost', '20')
     if 'DH keeps its hybrid route (no coupled route)' not in out5:
         raise AssertionError('BROKEN TEST: the second search found a coupled route, so case 4 '
                              'tests nothing\n' + out5[-3000:])

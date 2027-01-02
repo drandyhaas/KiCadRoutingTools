@@ -4391,10 +4391,11 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     ends = get_diff_pair_terminals(pcb_data, p_net_id, n_net_id) if terminal_pads is None else ()
     lines, due = its_due_mm(*ends) if len(ends) == 2 else (0.0, math.inf)
     via_mm = config.via_cost * REFERENCE_GRID_STEP
-    _as_it_is, _dear = [], None             # (what two single lines ask for; the least dear way of those over their due: what it asks for, its message, its result)
+    _as_it_is, _dear = [], None             # (what two single lines cost; the least dear way of those over their due: what it costs, its message, its result)
 
     def _two_lines():
-        """what two single lines ask for as the ground is, each for itself: its mm, and its vias as the router prices them; inf where one has no way"""
+        """what two single lines cost as the ground is, each for itself and so a mm twice (pair_way_costs), and a change of layer more, which a pair is
+        worth; inf where one has no way"""
         if not _as_it_is:
             mm = 0.0
             for net_id, mate, a, b in ((p_net_id, n_net_id, (p_src_x, p_src_y, src[4]), (p_tgt_x, p_tgt_y, tgt[4])),
@@ -4402,8 +4403,8 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                 segs, vias, *_rest = _route_hybrid_leg(
                     pcb_data, net_id, config, obstacles if leg_obstacles is None else leg_obstacles, layer_names, coord, b, a, [], [],
                     [v for v in pcb_data.vias if v.net_id in (p_net_id, n_net_id)], partner_pads=pcb_data.pads_by_net.get(mate, []))
-                mm += math.inf if segs is None else sum(math.dist((q.start_x, q.start_y), (q.end_x, q.end_y)) for q in segs) + via_mm * len(vias)
-            _as_it_is.append(mm)
+                mm += math.inf if segs is None else 2 * sum(math.dist((q.start_x, q.start_y), (q.end_x, q.end_y)) for q in segs) + via_mm * len(vias)
+            _as_it_is.append(mm + 2 * via_mm)
         return _as_it_is[0]
     # #1542: (layers, source / target launch steps skipped, retries so far).
     _attempts = [(a, b, 0, 0, 0) for a, b in layer_pairs]
@@ -4488,9 +4489,9 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                             for gx, gy, lyr in simplified]
         mm = sum(math.dist(a[:2], b[:2]) for a, b in zip(centerline_float, centerline_float[1:]))
         if mm > due:                    # (a pair at any price is none: route_diff_pair_with_obstacles)
-            mm += 2 * via_mm * sum(a[2] != b[2] for a, b in zip(centerline_float, centerline_float[1:]))
-            if mm > _two_lines():
-                _rej(a_layer, b_layer, f"coupled middle asks for {mm:.1f} mm, two single lines for {_two_lines():.1f} as the ground is")
+            least = 2 * mm + 2 * via_mm * sum(a[2] != b[2] for a, b in zip(centerline_float, centerline_float[1:]))
+            if least > _two_lines():
+                _rej(a_layer, b_layer, f"coupled middle of {mm:.1f} mm costs {least:.1f}, two single lines {_two_lines():.1f} as the ground is")
                 continue
         # Choose which offset side is P (no coupled polarity stage here). Pick the
         # assignment that minimises terminal-leg crossings: put the P track on the
@@ -4644,28 +4645,8 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             # both tracks -- the bus corridor trick. Prevents the P/N
             # split-around-the-keepout class (EPHY_TX shipped 13% coupled).
             _couple = env_knobs.HYBRID_COUPLE
-            _sib_margin = int(math.ceil(max(
-                0.0, config.track_width + config.diff_pair_gap - config.clearance)
-                / config.grid_step)) if _couple else 0
-            def _split_len(legs_p, legs_n):
-                # Length of leg copper farther than the coupling radius from
-                # every same-layer partner leg -- the "shipped uncoupled" mm.
-                out = 0.0
-                for own, other in ((legs_p, legs_n), (legs_n, legs_p)):
-                    for s in own:
-                        L = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
-                        if L < 1e-9:
-                            continue
-                        n = max(1, int(L / 0.2))
-                        far = 0
-                        for t in range(n + 1):
-                            px = s.start_x + (s.end_x - s.start_x) * t / n
-                            py = s.start_y + (s.end_y - s.start_y) * t / n
-                            if _seg_to_seglist_min_edge(px, py, px, py, 0.0,
-                                                        s.layer, other) > 1.0:
-                                far += 1
-                        out += L * far / (n + 1)
-                return out
+            _sib_margin = _room_for_partner(config)
+
             # Best-of over leg plans (accept-first-success shipped the
             # EPHY_TX split: the P-leads plan succeeds with N forced around
             # the other side of the keepout, and the N-leads plans -- where
@@ -4777,16 +4758,13 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             # partner's final copper as obstacle AND attractor -- and swap it
             # in only when strictly better and every assembly gate passes.
             if getattr(config, 'quick', 0) < 2:
-                def _reask_net(_net, _partner, _cur_segs, _cur_vias):
-                    """One whole-connection A* for _net against _partner's
-                    CURRENT copper (obstacle + attractor). Returns (segs,
+                def _reask_net(_net, _par_s, _par_v, _own_v, _room, _beside_mm):
+                    """One whole-connection A* for _net beside its partner's copper (obstacle + attractor). Returns (segs,
                     vias) or None."""
-                    _par_s = [s for s in _cur_segs if s.net_id == _partner]
-                    _par_v = [v for v in _cur_vias if v.net_id == _partner]
-                    _own_v = [v for v in _cur_vias if v.net_id == _net]
+                    _partner = n_net_id if _net == p_net_id else p_net_id
                     _src_t, _ = term_by[(_net, 'src')]
                     _tgt_t, _ = term_by[(_net, 'tgt')]
-                    _attract = _ordered_grid_path(
+                    _attract = None if _room else _ordered_grid_path(
                         _par_s, (_src_t[0], _src_t[1]), coord, layer_names)
                     _ppads = pads_by_net.get(_partner, [])
                     _obs_s = (_par_s + [s for s in board_segs if s.net_id == _partner]
@@ -4810,81 +4788,24 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                         (_tgt_t[0], _tgt_t[1], _tgt_t[2]), _src_t,
                         _obs_s, _obs_v, pair_vias, partner_pads=_ppads,
                         mid_vias=_own_v,
-                        attract_path=_attract if _attract else None,
+                        attract_path=_attract if _attract else None, sibling_margin=_sib_margin if _room else 0,
                         source_taps=_staps or None,
-                        target_taps=_ttaps or None, steps=REASK_STEPS)
+                        target_taps=_ttaps or None, steps=REASK_STEPS, beside_mm=_beside_mm)
                     if _rs is None:
                         return None
                     return _rs, _rv
 
-                def _joint_score(_segs, _vias):
-                    _pl = [s for s in _segs if s.net_id == p_net_id]
-                    _nl = [s for s in _segs if s.net_id == n_net_id]
-                    _len = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
-                               for s in _segs)
-                    return _len + config.via_cost * REFERENCE_GRID_STEP * len(_vias) + 3.0 * _split_len(_pl, _nl)
-
-                # JOINT re-ask: each net re-asked in turn, the second against
-                # the first's NEW copper -- then the pair result is accepted or
-                # reverted as a unit under the coupledness-priced metric. A
-                # per-net accept deadlocks (the shorter joint corridor looks
-                # "decoupled" until BOTH nets move into it); a raw-length
-                # accept undoes the coupling. Both orders are tried.
-                _base_score = _joint_score(all_segs, all_vias)
-                _other_v = [v for v in all_vias
-                            if v.net_id not in (p_net_id, n_net_id)]
-                _best_joint = None
-                _split1303 = None
-                for _first, _second in ((p_net_id, n_net_id), (n_net_id, p_net_id)):
-                    _cur_s, _cur_v = list(all_segs), list(all_vias)
-                    _reasked = []
-                    for _net in (_first, _second):
-                        _partner = n_net_id if _net == p_net_id else p_net_id
-                        _got = _reask_net(_net, _partner, _cur_s, _cur_v)
-                        if _got is None:
-                            continue
-                        _cur_s = [s for s in _cur_s if s.net_id != _net] + _got[0]
-                        _cur_v = ([v for v in _cur_v
-                                   if v.net_id != _net] + _got[1])
-                        _reasked.append(_net)
-                    if _cur_s is all_segs:
-                        continue
-                    for _mover in _reasked[::-1]:
-                        _cur_s = pull_to_pair_gap(
-                            _cur_s, pcb_data, p_net_id, n_net_id,
-                            _mover, config, cand_vias=_cur_v)
-                    if _pn_tracks_cross_full(_cur_s, pcb_data, p_net_id, n_net_id):
-                        continue
-                    if _connector_grazes_foreign_copper(_cur_s, pcb_data,
-                                                        p_net_id, n_net_id, config):
-                        continue
-                    if not _hybrid_route_connects(pcb_data, p_net_id, n_net_id,
-                                                  _cur_s, _cur_v,
-                                                  terminal_pads=terminal_pads):
-                        continue
-                    # #1303: a re-ask dissolves the seams of a coupled
-                    # pair; it never splits the pair (`seam_splits_pair`).
-                    _sp = seam_splits_pair(all_segs, _cur_s, p_net_id,
-                                           n_net_id, config)
-                    if _sp:
-                        if _split1303 is None or _sp[1] > _split1303[1]:
-                            _split1303 = _sp
-                        continue
-                    if _hole_spread_uncouples(all_segs, _cur_s, p_net_id, n_net_id, config):
-                        continue
-                    _sc = _joint_score(_cur_s, _cur_v)
-                    if _best_joint is None or _sc < _best_joint[0]:
-                        _best_joint = (_sc, _cur_s, _cur_v)
-                if _split1303 is not None and _best_joint is None:
+                _best_joint, _split1303 = _both_lines_again(
+                    pcb_data, (p_net_id, n_net_id), config, all_segs, all_vias, _reask_net, terminal_pads)
+                if _split1303 is not None:
                     print(f"      #444 seam re-ask rejected: it splits the pair "
                           f"({_split1303[0]:.0%} -> {_split1303[1]:.0%} of the "
                           f"route alongside its partner)")
-                if _best_joint is not None and _best_joint[0] < _base_score - 0.2:
+                if _best_joint is not None:
                     print(f"      #444 seam re-ask: joint whole-connection A* "
-                          f"replaces composed pair (score {_base_score:.1f} -> "
-                          f"{_best_joint[0]:.1f})")
-                    all_segs = _best_joint[1]
-                    all_vias = _best_joint[2]
+                          f"replaces composed pair (score {_best_joint[2]:.1f} -> "
+                          f"{_best_joint[3]:.1f})")
+                    all_segs, all_vias = _best_joint[:2]
             # #2077: the vias this candidate ships, where they land -- judged
             # on the finished candidate, since the seam re-ask above can
             # replace the middle's own vias. A chain leg defers it: the chain
@@ -4984,10 +4905,10 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
                 f"{len(leg_segs)} leg seg(s) ({best['iters']} iters){_pol_note}")
         over = _leg_asks(_result, diff_pair, *ends, config) if len(ends) == 2 else None
         if over:                        # (laid after all where no layer has a nearer way and two single lines have none either)
-            asked = over[0] + lines + via_mm * len(best['all_vias'])
+            costs, _beside = pair_way_costs(_result, (p_net_id, n_net_id), config, config.diff_pair_gap)
             _rej(a_layer, b_layer, over[2])
-            if asked <= _two_lines() and best['mid_selfgraze'] == 0 and (_dear is None or asked < _dear[0]):
-                _dear = asked, f"{_msg}: it asks for {asked:.1f} mm, two single lines for {_two_lines():.1f} as the ground is", _result
+            if costs <= _two_lines() and best['mid_selfgraze'] == 0 and (_dear is None or costs < _dear[0]):
+                _dear = costs, f"{_msg}: it {over[2]}, and two single lines are no cheaper as the ground is ({costs:.1f} mm, {_two_lines():.1f})", _result
             continue
         # #269: reject a coupled middle that self-grazes (its own P/N pinch below
         # clearance at a tight bend) and fall through to the next (inner) layer,
@@ -5493,7 +5414,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
                       mid_pt, term, partner_segs, partner_vias, pair_vias,
                       partner_pads=None, mid_vias=None,
                       attract_path=None, sibling_margin=0,
-                      source_taps=None, target_taps=None, apart_cost=None, steps=None):
+                      source_taps=None, target_taps=None, apart_cost=None, steps=None, beside_mm=None):
     """Route ONE point-to-point single-ended leg joining a terminal to the coupled
     middle's near end (term -> mid_pt), routing around partner copper, in no more than STEPS steps where given. Returns
     (segs, vias, iters), ([], [], 0) when the terminal already coincides with the
@@ -5523,7 +5444,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
     around opposite sides of the U1 keepout, shipping a 13%-coupled "pair".
     `attract_path` (the partner's already-routed same-side leg, grid path)
     pulls this leg alongside it with a strong same-layer-only attraction (the
-    bus-member mechanism; `apart_cost`: its price a step, PARTNER_LANE_COST); `sibling_margin` (grid cells) makes the FIRST leg
+    bus-member mechanism; `apart_cost`: its price a step, PARTNER_LANE_COST; `beside_mm`: from middle to middle how far off it costs nothing); `sibling_margin` (grid cells) makes the FIRST leg
     of a side route with room reserved for its sibling (the bus corridor
     wide-probe trick), retried without the margin if it fails outright."""
     from single_ended_routing import _route_leg, _path_to_segments_vias
@@ -5546,7 +5467,8 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
             _att_mm = 1.0
         from lane_price import lane_terms
         from routing_defaults import PARTNER_LANE_COST
-        _lane = lane_terms(config, _pts, cost=PARTNER_LANE_COST if apart_cost is None else apart_cost, free_mm=_att_mm / 2, ramp_mm=_att_mm / 2)
+        _lane = lane_terms(config, _pts, cost=PARTNER_LANE_COST if apart_cost is None else apart_cost,
+                           free_mm=_att_mm / 2 if beside_mm is None else beside_mm, ramp_mm=_att_mm / 2)
     router = GridRouter(
         via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
@@ -6090,15 +6012,93 @@ def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
     return out
 
 
+def _split_len(p_segs, n_segs):
+    """mm of the two lines' track farther than 1 mm from every track of the other on the same layer: what ships uncoupled"""
+    out = 0.0
+    for own, other in ((p_segs, n_segs), (n_segs, p_segs)):
+        for s in own:
+            L = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+            if L < 1e-9:
+                continue
+            n = max(1, int(L / 0.2))
+            far = sum(_seg_to_seglist_min_edge(x, y, x, y, 0.0, s.layer, other) > 1.0
+                      for x, y in ((s.start_x + (s.end_x - s.start_x) * t / n, s.start_y + (s.end_y - s.start_y) * t / n) for t in range(n + 1)))
+            out += L * far / (n + 1)
+    return out
+
+
+def _pair_pitch(config):
+    """mm from the middle of one line of a pair to the middle of the other that still reads as beside each other (diff_pair_custody.COUPLED_GAP_FACTOR), and
+    leaves a line of the grid to run on"""
+    from diff_pair_custody import COUPLED_GAP_FACTOR
+    return config.track_width + max(COUPLED_GAP_FACTOR * config.diff_pair_gap, config.diff_pair_gap + config.grid_step)
+
+
+def _room_for_partner(config):
+    """grid cells that the first line of a pair's leg leaves beside it, so that the lane it takes holds both"""
+    return int(math.ceil(max(0.0, config.track_width + config.diff_pair_gap - config.clearance) / config.grid_step)) if env_knobs.HYBRID_COUPLE else 0
+
+
+def _both_lines_again(pcb_data, own, config, segs, vias, ask, terminal_pads, replaces=()):
+    """THE TWO LINES OF A PAIR'S WAY (SEGS, VIAS), put together from a coupled middle and the single legs of its ends, EACH ASKED FOR ONCE MORE AS A WHOLE:
+    such a way carries detours that no single search makes (#444). The cheapest that lays clean is taken, where it is cheaper (`pair_way_costs`).
+
+    Asked four ways. BESIDE THE PARTNER as it lies, either line first: so a good middle stays. AFRESH, either first as though the pair were not laid, with
+    room for the other, which then goes beside it: so a bad one goes. (Beside a middle that is led round, the first line goes round with it. On six boards'
+    pairs the fresh ways came to a third less than the best of the others, and take a few hundredths of a second.)
+
+    ASK(net, its partner's tracks, its partner's vias, its own vias, whether it is to leave room for its partner, mm off its partner that cost nothing, None:
+    as the legs of a pair go) -> (tracks, vias), None without a way.
+    TERMINAL_PADS: {net: pads} to be joined, None: all of the net's. REPLACES: the ids of copper on the board that this stands for.
+    -> (tracks, vias, what the way came to, what it comes to now) or None; the share beside the partner (before, then) that the best of those refused for
+    it would have left, or None"""
+    cost = lambda ss, vv: pair_way_costs({'new_segments': ss, 'new_vias': vv}, own, config, config.diff_pair_gap)[0]                    # noqa: E731
+    was, best, split = cost(segs, vias), None, None
+    for fresh in (False, True):
+        for first, second in (own, own[::-1]):
+            laid, drilled, asked = list(segs), list(vias), []
+            for net, mate in ((first, second), (second, first)):
+                alone = fresh and net == first
+                its = [v for v in drilled if v.net_id == net and not fresh]
+                got = ask(net, *(([], []) if alone else ([q for q in laid if q.net_id == mate], [v for v in drilled if v.net_id == mate])), its, alone,
+                          _pair_pitch(config) if fresh else None)
+                if got is None:
+                    if fresh:
+                        break
+                    continue
+                # (a via of its own that the line changes layers at again is not among those it lays)
+                used = [v for v in its if len({q.layer for q in got[0] for x, y in ((q.start_x, q.start_y), (q.end_x, q.end_y))
+                                               if math.hypot(x - v.x, y - v.y) < v.size / 2}) > 1]
+                laid = [q for q in laid if q.net_id != net] + got[0]
+                drilled = [v for v in drilled if v.net_id != net] + got[1] + used
+                asked.append(net)
+            if not asked or fresh and len(asked) < 2:
+                continue
+            for mover in asked[::-1]:
+                laid = pull_to_pair_gap(laid, pcb_data, *own, mover, config, cand_vias=drilled, replaces=replaces or None)
+            if (_pn_tracks_cross_full(laid, pcb_data, *own) or _connector_grazes_foreign_copper(laid, pcb_data, *own, config)
+                    or not _hybrid_route_connects(pcb_data, *own, laid, drilled, terminal_pads=terminal_pads, replaces=replaces or None)):
+                continue
+            # #1303: this dissolves the seams of a coupled pair; it never splits the pair
+            apart = seam_splits_pair(segs, laid, *own, config)
+            if apart:
+                split = apart if split is None or apart[1] > split[1] else split
+                continue
+            if _hole_spread_uncouples(segs, laid, *own, config):
+                continue
+            now = cost(laid, drilled)
+            if best is None or now < best[3]:
+                best = laid, drilled, was, now
+    return (best if best and best[3] < was - 0.2 else None), (split if best is None else None)
+
+
 def seam_reask_chain_leg(pcb_data, pair, config, leg_obstacles, layer_names,
                          leg_result):
     """#444 chain-completion seam re-ask for ONE committed chain leg.
 
     Runs after the whole chain routed (pose, hybrid, or relocated legs alike):
-    each net's leg copper is re-asked as ONE island-aware A* against the
-    partner's CURRENT copper (obstacle + attractor), and the pair of
-    replacements is accepted or reverted JOINTLY under the coupledness-priced
-    score. Mutates pcb_data and leg_result in place on accept. Returns True
+    each net's leg copper is re-asked as ONE island-aware A*, and the pair of
+    replacements is accepted or reverted JOINTLY (`_both_lines_again`). Mutates pcb_data and leg_result in place on accept. Returns True
     when the leg was replaced."""
     import os as _os
     if getattr(config, 'quick', 0) >= 2:
@@ -6127,53 +6127,24 @@ def seam_reask_chain_leg(pcb_data, pair, config, leg_obstacles, layer_names,
     _leg_seg_ids = {id(s) for s in leg_result.get('new_segments') or []}
     _leg_via_ids = {id(v) for v in leg_result.get('new_vias') or []}
 
-    def _split_len(a_list, b_list):
-        out = 0.0
-        for own, other in ((a_list, b_list), (b_list, a_list)):
-            for s in own:
-                L = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
-                if L < 1e-9:
-                    continue
-                n = max(1, int(L / 0.2))
-                far = 0
-                for t in range(n + 1):
-                    px = s.start_x + (s.end_x - s.start_x) * t / n
-                    py = s.start_y + (s.end_y - s.start_y) * t / n
-                    if _seg_to_seglist_min_edge(px, py, px, py, 0.0,
-                                                s.layer, other) > 1.0:
-                        far += 1
-                out += L * far / (n + 1)
-        return out
-
-    def _score(segs, vias):
-        _pl = [s for s in segs if s.net_id == p_id]
-        _nl = [s for s in segs if s.net_id == n_id]
-        _len = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
-                   for s in segs)
-        return _len + config.via_cost * REFERENCE_GRID_STEP * len(vias) + 3.0 * _split_len(_pl, _nl)
-
-    def _reask(net, cur_segs, cur_vias):
+    def _reask(net, par_leg, par_v, own_v, room, beside_mm):
         partner = n_id if net == p_id else p_id
-        par_leg = [s for s in cur_segs if s.net_id == partner]
         par_all = par_leg + [s for s in pcb_data.segments
                              if s.net_id == partner and id(s) not in _leg_seg_ids]
-        par_v = ([v for v in cur_vias if v.net_id == partner]
-                 + [v for v in pcb_data.vias
-                    if v.net_id == partner and id(v) not in _leg_via_ids])
-        own_v = [v for v in cur_vias if v.net_id == net]
+        par_v = par_v + [v for v in pcb_data.vias
+                         if v.net_id == partner and id(v) not in _leg_via_ids]
         src_t = _term_pt[(net, 'src')]
         tgt_t = _term_pt[(net, 'tgt')]
         own_isl_s = [s for s in pcb_data.segments
-                     if s.net_id == net and id(s) not in _leg_seg_ids
-                     and id(s) not in {id(x) for x in cur_segs}]
+                     if s.net_id == net and id(s) not in _leg_seg_ids]
         own_isl_v = [v for v in pcb_data.vias
                      if v.net_id == net and id(v) not in _leg_via_ids]
         staps = _terminal_island_taps((src_t[0], src_t[1]), own_isl_s, own_isl_v,
                                       coord, layer_names)
         ttaps = _terminal_island_taps((tgt_t[0], tgt_t[1]), own_isl_s, own_isl_v,
                                       coord, layer_names)
-        attract = _ordered_grid_path(par_leg or par_all, (src_t[0], src_t[1]),
-                                     coord, layer_names)
+        attract = None if room else _ordered_grid_path(
+            par_leg or par_all, (src_t[0], src_t[1]), coord, layer_names)
         ppads = pcb_data.pads_by_net.get(partner, [])
         obs_s = par_all + [seg for pad in ppads
                            for seg in _pad_obstacle_segments(pad, layer_names)]
@@ -6182,62 +6153,28 @@ def seam_reask_chain_leg(pcb_data, pair, config, leg_obstacles, layer_names,
             pcb_data, net, config, leg_obstacles, layer_names, coord,
             tgt_t, src_t, obs_s, par_v, pair_vias_all, partner_pads=ppads,
             mid_vias=own_v,
-            attract_path=attract if attract else None,
-            source_taps=staps or None, target_taps=ttaps or None, steps=REASK_STEPS)
+            attract_path=attract if attract else None, sibling_margin=_room_for_partner(config) if room else 0,
+            source_taps=staps or None, target_taps=ttaps or None, steps=REASK_STEPS, beside_mm=beside_mm)
         if got[0] is None:
             return None
         return got[0], got[1]
 
     old_segs = list(leg_result.get('new_segments') or [])
     old_vias = list(leg_result.get('new_vias') or [])
-    base = _score(old_segs, old_vias)
-    best = None
-    split = None
-    for first, second in ((p_id, n_id), (n_id, p_id)):
-        cur_s, cur_v = list(old_segs), list(old_vias)
-        moved = []
-        for net in (first, second):
-            got = _reask(net, cur_s, cur_v)
-            if got is None:
-                continue
-            cur_s = [s for s in cur_s if s.net_id != net] + got[0]
-            cur_v = [v for v in cur_v if v.net_id != net] + got[1]
-            moved.append(net)
-        if not moved:
-            continue
-        for mover in moved[::-1]:
-            cur_s = pull_to_pair_gap(cur_s, pcb_data, p_id, n_id, mover, config,
-                                     cand_vias=cur_v, replaces=_leg_seg_ids)
-        if _pn_tracks_cross_full(cur_s, pcb_data, p_id, n_id):
-            continue
-        if _connector_grazes_foreign_copper(cur_s, pcb_data, p_id, n_id, config):
-            continue
-        if not _hybrid_route_connects(pcb_data, p_id, n_id, cur_s, cur_v,
-                                      terminal_pads=_leg_pads,
-                                      replaces=_leg_seg_ids | _leg_via_ids):
-            continue
-        # #1303: never split the pair (seam_splits_pair).
-        sp = seam_splits_pair(old_segs, cur_s, p_id, n_id, config)
-        if sp:
-            if split is None or sp[1] > split[1]:
-                split = sp
-            continue
-        sc = _score(cur_s, cur_v)
-        if best is None or sc < best[0]:
-            best = (sc, cur_s, cur_v)
-    if best is None and split is not None:
+    best, split = _both_lines_again(pcb_data, (p_id, n_id), config, old_segs, old_vias, _reask, _leg_pads, _leg_seg_ids | _leg_via_ids)
+    if split is not None:
         print(f"      #444 chain seam re-ask rejected: it splits the pair "
               f"({split[0]:.0%} -> {split[1]:.0%} of the route alongside "
               f"its partner)")
-    if best is None or best[0] >= base - 0.2:
+    if best is None:
         return False
     print(f"      #444 chain seam re-ask: leg replaced "
-          f"(score {base:.1f} -> {best[0]:.1f})")
+          f"(score {best[2]:.1f} -> {best[3]:.1f})")
     from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
     remove_route_from_pcb_data(pcb_data, {'new_segments': old_segs,
                                           'new_vias': old_vias})
-    leg_result['new_segments'] = best[1]
-    leg_result['new_vias'] = best[2]
+    leg_result['new_segments'] = best[0]
+    leg_result['new_vias'] = best[1]
     add_route_to_pcb_data(pcb_data, leg_result, debug_lines=config.debug_lines)
     return True
 
@@ -6261,7 +6198,7 @@ def route_diff_pair_with_obstacles(pcb_data: PCBData, diff_pair: DiffPairNet,
     A PAIR AT ANY PRICE IS NONE: asked for as a whole, between its two terminals, a way that asks for much more track than two single lines
     would (`asks_too_much`) is refused as one that was not found, with who stands in the way of a nearer one: once those are taken up the
     pair has its short way and they have theirs. (A search that finds every way there is led two pairs of a card's edge 90 mm round all the
-    others, for 43.) Where that helps nothing either, the last resort lays it all the same if two single lines would ask for as much, as the
+    others, for 43.) Where that helps nothing either, the last resort lays it all the same if two single lines are no cheaper, as the
     ground is (`_route_direct_coupled_middle`).
     """
     result = _with_its_group(pcb_data, diff_pair, config, obstacles, *args, **kwargs)
@@ -6329,6 +6266,17 @@ def _worth_with_its_group(result, own, others, longest, config) -> float:
 
 #: {what a search of the pair on hand was asked: what it gave}, None while no pair is routed (_route_diff_pair_via_sites)
 _searched = None
+
+
+def pair_way_costs(way, own, config, gap):
+    """(what the WAY of a pair costs: the mm of its two lines, a mm counting twice where they do not run side by side, its vias as the router prices them,
+    and what the nets timed to it are drawn out by; how the two lie beside each other at that GAP (net_queries.diff_pair_coupling))"""
+    from diff_pair_custody import COUPLED_GAP_FACTOR
+    from net_queries import diff_pair_coupling
+    p, n = ([s for s in way.get('new_segments') or () if s.net_id == i] for i in own)
+    got = diff_pair_coupling(None, *own, gap_max=COUPLED_GAP_FACTOR * gap, p_tracks=p, n_tracks=n, obstruction=False)
+    apart = max(0.0, got['uncoupled_mm']) + way.get('left_mm', 0.0)
+    return _worth_with_its_group(way, own, *config.timed_pairs.get(own[0], (0, 0.0)), config) + 2 * apart, got
 
 
 def _route_diff_pair_via_sites(pcb_data: PCBData, diff_pair: DiffPairNet,
