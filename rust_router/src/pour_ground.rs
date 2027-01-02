@@ -93,27 +93,40 @@ pub fn capsule(a: Pt, b: Pt, r: f64, e: f64, least: f64, out: &mut Vec<Pt>) {
     }
 }
 
-/// The convex polygon `p` (counterclockwise) with every side moved out by `r` and an arc of tangents at every corner.
+/// How many corners a whole turn takes where an arc of `r` is drawn by its tangents.
+pub fn tangents_of(r: f64, e: f64) -> f64 { corners_of(r, e).max(16.0) }
+
+/// The corners round `b` of an outline moved out by `r`, where it turns by `turn` from the direction t0 on: tangents of the arc, a
+/// `step` apart about its middle, between the two sides' own lines.
+fn bend(b: Pt, t0: f64, turn: f64, r: f64, step: f64, out: &mut Vec<Pt>) {
+    let k = (turn / step - 1e-7).ceil().max(1.0);
+    let mut last = 0.0;
+    for j in 0..=(k as usize) {
+        let t = if j == k as usize { turn } else { turn / 2.0 + (j as f64 - (k - 1.0) / 2.0) * step };
+        let (d, m) = ((t - last) / 2.0, t0 + (t + last) / 2.0);
+        last = t;
+        if d <= 1e-12 { continue; }
+        let (s, c) = m.sin_cos();
+        out.push(((b.0 + r / d.cos() * c).round(), (b.1 + r / d.cos() * s).round()));
+    }
+}
+
+/// The polygon `p` (counterclockwise) with every side moved out by `r`, an arc of tangents where it turns out, and where it turns in
+/// the sides' own ends with the corner between them (so that what winds the other way there is none of it).
 pub fn rounded(p: &[Pt], r: f64, e: f64, out: &mut Vec<Pt>) {
     out.clear();
     let n = p.len();
-    let step = 2.0 * PI / corners_of(r, e).max(16.0);
+    let step = 2.0 * PI / tangents_of(r, e);
     for i in 0..n {
         let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
-        let t0 = (-(b.0 - a.0)).atan2(b.1 - a.1);
-        let mut turn = (-(c.0 - b.0)).atan2(c.1 - b.1) - t0;
-        while turn < 0.0 { turn += 2.0 * PI; }
-        while turn >= 2.0 * PI { turn -= 2.0 * PI; }
-        if turn < 1e-9 || turn > PI + 1e-9 { continue; }
-        let k = (turn / step - 1e-7).ceil().max(1.0);
-        let mut last = 0.0;
-        for j in 0..=(k as usize) {
-            let t = if j == k as usize { turn } else { turn / 2.0 + (j as f64 - (k - 1.0) / 2.0) * step };
-            let (d, m) = ((t - last) / 2.0, t0 + (t + last) / 2.0);
-            last = t;
-            if d <= 1e-12 { continue; }
-            let (s, co) = m.sin_cos();
-            out.push(((b.0 + r / d.cos() * co).round(), (b.1 + r / d.cos() * s).round()));
+        let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+        let (sin, cos) = (u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1);
+        let turn = sin.atan2(cos);
+        if turn > 1e-9 { bend(b, (-u.0).atan2(u.1), turn, r, step, out); continue; }
+        if turn > -1e-9 { continue; }
+        for (w, l) in [(u, u.0.hypot(u.1)), (v, v.0.hypot(v.1))] {
+            if w == v { out.push(b); }
+            out.push(((b.0 + r * w.1 / l).round(), (b.1 - r * w.0 / l).round()));
         }
     }
     out.dedup();
@@ -184,6 +197,10 @@ impl Core {
         }
     }
 }
+
+/// How far a pour keeps off a region: to its edge, or so far (nm), with so many corners a turn inside the true arcs or as tangents outside.
+#[derive(Clone, Copy)]
+pub enum Off { Nothing, Inside(f64, f64), Outside(f64, f64) }
 
 /// What a knock-out is drawn round, nm: nothing that helps, a segment, or a rectangle (middle, direction, half sides).
 pub enum Round { Nothing, Seg(Pt, Pt), Box(Pt, Pt, Pt) }
@@ -316,9 +333,24 @@ fn seg_far2(p: Pt, a: Pt, b: Pt) -> f64 {
     (p.0 - a.0 - t * dx).powi(2) + (p.1 - a.1 - t * dy).powi(2)
 }
 
-/// The ring in whole nm, turned round, without corners on one place or on the line between their neighbours.
+/// A fill is round of r and never turns back on itself: a spur shorter than this, nm, is the way to a corner of a knock-out that
+/// another one, nearly the same there, goes on from a little before it.
+const SPUR: f64 = 8000.0;
+
+/// The ring in whole nm, turned round, without corners on one place, spurs, or corners on the line between their neighbours.
 fn tidy(mut r: Vec<Pt>) -> Vec<Pt> {
     for p in r.iter_mut() { *p = (p.0.round(), p.1.round()); }
+    r.dedup();
+    let mut i = 0;
+    let mut good = 0;
+    while good < r.len() && r.len() > 3 {
+        let n = r.len();
+        let (a, b, c) = (r[(i + n - 1) % n], r[i % n], r[(i + 1) % n]);
+        let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+        let (l, m, dot) = (u.0.hypot(u.1), v.0.hypot(v.1), u.0 * v.0 + u.1 * v.1);
+        // (it turns by more than 150 degrees)
+        if l == 0.0 || l.min(m) < SPUR && dot < -0.866 * l * m { r.remove(i % n); good = 0; i = (i + n - 2) % (n - 1); } else { good += 1; i = (i + 1) % n; }
+    }
     let mut q: Vec<Pt> = Vec::with_capacity(r.len());
     let flat = |a: Pt, b: Pt, c: Pt| {
         let (dx, dy) = (c.0 - a.0, c.1 - a.1);
@@ -487,8 +519,9 @@ impl Ground {
     }
 
     /// A region with the rings `rings` (inside on the left; a region that is all but an outline has its rings turned
-    /// round and `outside`) that the pour keeps `g` from: arcs of `steps` corners a turn inside the true ones.
-    pub fn region(&mut self, rings: &[Vec<Pt>], g: f64, steps: f64, outside: bool, class: u8, strips: bool, what: u64) {
+    /// round and `outside`) that the pour keeps off as `off` says.
+    pub fn region(&mut self, rings: &[Vec<Pt>], off: Off, outside: bool, class: u8, strips: bool, what: u64) {
+        let (g, steps, tangents) = match off { Off::Nothing => (0.0, 8.0, false), Off::Inside(g, n) => (g, n, false), Off::Outside(g, n) => (g, n, true) };
         let o = self.hair(mix(what) ^ 0x5bd1e995);
         if outside { self.base += 1; }
         let w = g + self.r;
@@ -548,14 +581,11 @@ impl Ground {
                 let (k1, k2) = ((v.0 + g * n1.0, v.1 + g * n1.1), (v.0 + g * n2.0, v.1 + g * n2.1));
                 let mut pts = vec![(v, k1), ((v.0 + w * n1.0, v.1 + w * n1.1), k1)];
                 if g > 0.0 {
-                    let mut ks = vec![n1];
-                    let m = (turn / gstep - 1e-9).ceil().max(1.0) as usize;
-                    for k in 1..m {
-                        let (s, c) = (k as f64 * gstep).sin_cos();
-                        ks.push((n1.0 * c - n1.1 * s, n1.0 * s + n1.1 * c));
+                    let mut k: Vec<Pt> = vec![];
+                    if tangents { bend(v, n1.1.atan2(n1.0), turn, g, gstep, &mut k); } else {
+                        let m = (turn / gstep - 1e-9).ceil().max(1.0) as usize;
+                        for i in 0..=m { let u = if i < m { turned(n1, i as f64 * gstep) } else { n2 }; k.push((v.0 + g * u.0, v.1 + g * u.1)); }
                     }
-                    ks.push(n2);
-                    let k: Vec<Pt> = ks.iter().map(|m| (v.0 + g * m.0, v.1 + g * m.1)).collect();
                     let mut last = n1;
                     for j in 0..k.len() {
                         let nx = if j + 1 < k.len() {
@@ -964,7 +994,7 @@ impl Ground {
                 tips.push(Tip { q: self.back(self.place(p.side, p.t1)), part: k, n1, n2, turn, to: NONE });
             }
         }
-        self.join(pieces, &succ, &pred, &mut tips, least);
+        self.join(pieces, &succ, &pred, &mut tips, least, twice);
         let mut done = vec![false; pieces.len()];
         // the stretch of each part that the edge runs along, and what lies between two of them at a corner rounded twice
         let mut run = vec![(0.0, 1.0); pieces.len()];
@@ -1016,9 +1046,9 @@ impl Ground {
                 let p = &pieces[k as usize];
                 let c = &self.sides[p.side as usize];
                 let (a, b) = run[k as usize];
-                if a < b { e.push(c.kept(p.t0 + (p.t1 - p.t0) * a)); e.push(c.kept(p.t0 + (p.t1 - p.t0) * b)); }
                 let nx = succ[k as usize];
                 let t = tip[k as usize];
+                if a < b { e.push(c.kept(p.t0 + (p.t1 - p.t0) * a)); e.push(c.kept(p.t0 + (p.t1 - p.t0) * b)); }
                 if t == NONE { k = nx; continue; }
                 if let Some(Some(c)) = cuts.get(t as usize) { e.extend_from_slice(&c.path); k = nx; continue; }
                 let t = &tips[t as usize];
@@ -1109,8 +1139,9 @@ impl Ground {
 
     /// Finds the corners of D that point at each other from less than `least` (nm) away, each with the nearest, and pairs them.
     /// KiCad goes round the fill and joins them as it comes to them, but not one that lies at the other end of a straight side of D
-    /// from a corner it has just joined; what it passes over grows together all the same where the arcs of r overlap.
-    fn join(&self, pieces: &[Piece], succ: &[u32], pred: &[u32], tips: &mut [Tip], least: f64) {
+    /// from a corner it has just joined; what it passes over grows together all the same where the arcs of r overlap, unless the pour
+    /// is opened `twice`, which parts it again.
+    fn join(&self, pieces: &[Piece], succ: &[u32], pred: &[u32], tips: &mut [Tip], least: f64, twice: bool) {
         let w = least;
         let cell = |q: Pt| ((q.0 / w).floor() as i64, (q.1 / w).floor() as i64);
         let mut by: Vec<(i64, i64, u32)> = tips.iter().enumerate().filter(|(_, a)| a.turn > BEND).map(|(i, a)| { let c = cell(a.q); (c.0, c.1, i as u32) }).collect();
@@ -1165,7 +1196,7 @@ impl Ground {
             };
             let first = !beside(i as u32) && !beside(j);
             if first { used[i] = true; used[j as usize] = true; }
-            if first || best.0 < 2.0 * self.r { tips[i].to = j; tips[j as usize].to = i as u32; }
+            if first || !twice && best.0 < 2.0 * self.r { tips[i].to = j; tips[j as usize].to = i as u32; }
         }
     }
 }

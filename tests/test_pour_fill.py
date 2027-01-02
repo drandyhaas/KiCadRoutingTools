@@ -13,6 +13,8 @@ is asked again and the two fills are held against each other, edge to edge.
 - two pours of one priority: the one with the larger uuid keeps its ground;
 - an outline that runs out along a line and back on it.
 
+And `fill_board` writes the board with them: read back from the file each island is there, as large, its holes cut open.
+
     python3 tests/test_pour_fill.py
 """
 import json
@@ -20,6 +22,8 @@ import math
 import os
 import sys
 import tempfile
+
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
@@ -103,7 +107,6 @@ ON_SPOKES, RADIUS = [(20, 6), (34, 8)], 0.8
 
 def far(a, b):
     """How far the corners of the rings A lie from the sides of the rings B at most, those on a pad on spokes aside."""
-    import numpy as np
     sides = np.array([(*p, *q) for r in b for p, q in zip(r, [*r[1:], r[0]]) if p != q])
     d = sides[:, 2:] - sides[:, :2]
     worst = 0.0
@@ -116,7 +119,7 @@ def far(a, b):
 
 def main():
     import pour_fill
-    from kicad_exact_fill import refill_islands
+    from kicad_exact_fill import parse_filled_islands, refill_islands
     from kicad_parser import parse_kicad_pcb
     with tempfile.TemporaryDirectory() as folder:
         path = board(folder)
@@ -125,6 +128,18 @@ def main():
             got = len(ours[n]), sum(map(size, ours[n]))
             assert got[0] == pieces and abs(got[1] - mm2) < 0.02, f'{n}: {got[0]} pieces of {got[1]:.4f} mm2, KiCad {pieces} of {mm2}'
             print(f'PASS {n}: {got[0]} pieces, {got[1]:.4f} mm2, KiCad {mm2}')
+        filled = os.path.join(folder, 'filled.kicad_pcb')
+        islands, text = pour_fill.fill_board(path, filled)
+        with open(filled, encoding='utf-8') as f:
+            assert f.read() == text
+        for (n, v), rings in zip(POURS.items(), islands.values()):
+            assert len(rings) == len(ours[n]) and abs(sum(map(area, map(np.ndarray.tolist, rings))) - sum(map(size, ours[n]))) < 1e-4, n
+        back = parse_filled_islands(text)
+        for net in {v[0] for v in POURS.values()}:
+            want = sorted(size(piece) for n, v in POURS.items() if v[0] == net for piece in ours[n])
+            got = sorted(map(area, back[net, 'F.Cu']))
+            assert len(got) == len(want) and all(abs(a - b) < 1e-4 for a, b in zip(got, want)), f'{net}: {got} in the file, {want} made'
+        print(f'PASS the board written with them: {sum(map(len, back.values()))} islands in the file, as large as they were made')
         theirs = refill_islands(path)
         if theirs is None:
             print('SKIP the edges beside those of KiCad: no KiCad here')

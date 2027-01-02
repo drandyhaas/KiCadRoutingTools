@@ -1,13 +1,15 @@
 """Our own fill of a board's pours: what KiCad's fill of them gives, in a fraction of a second and without KiCad.
 
-`fill` hands the board to the compiled `grid_router.fill_pours`, which fills every pour in the order of their priority,
+`fill_board` takes a board file and gives the islands of every pour and the board written with them; `fill` takes a board
+already read. Both hand it to the compiled `grid_router.fill_pours`, which fills every pour in the order of their priority,
 each beside the fill of the higher ones, and takes out the pieces that hang on no pad. What a pour keeps clear of, and
 by how much, how its pads are joined and which pieces stay was measured on KiCad 10.0.6, question by question, on boards
 made for it.
 
 Where the two differ:
 - the hole of a pad on spokes is cut before the thin parts are taken out and not after: up to 0.08 mm, on the pad's own ring;
-- a piece or a neck within a micrometre or so of the least width may stay in the one and go in the other;
+- a piece within a micrometre or so of the least width may stay in the one and go in the other;
+- a neck a little thinner than the least width, which KiCad joins or not by an order of its own where several lie in a row;
 - two pours of one net that overlap grow together here also where a pour of another net comes between them in priority;
 - a pad without its unused rings, in another net's pour, where a pour of its own net reaches its hole.
 What is not read, and so not filled as KiCad does: hatched pours and smoothed corners, copper text, a via without its unused
@@ -16,6 +18,7 @@ rings, a `.kicad_dru` rule on spokes or on how a pad is joined, an alignment tar
 import json
 import math
 import os
+import re
 import sys
 
 import numpy as np
@@ -25,7 +28,9 @@ from check_drc import board_edge_geometry, graphic_own_pad_nets
 from connectivity import copper_reaches_pad_hole, pad_unflashed_layers
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
-from kicad_parser import pad_drill_capsule, pad_is_plated_through
+from kicad_exact_fill import _without_fills
+from kicad_parser import (_iter_zone_spans, find_matching_paren, pad_drill_capsule, pad_is_plated_through, parse_kicad_pcb, read_board_text,
+                          uuid_or_tstamp)
 from list_nets import net_clearance_map_by_id
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
@@ -39,11 +44,50 @@ JOIN = {None: -1, 'none': 0, 'thermal': 1, 'solid': 2, 'thru_hole_only': 3}
 CLEARANCE, MAX_ERROR = 0.2, 0.005
 
 
+def fill_board(board_file, out_file=None, project_from=None):
+    """Fill the pours of a board file: (islands, text).
+
+    islands: {(a pour's uuid, its layer): [island, ..]} for every pour of it, an island an (N, 2) array of mm, one ring with its
+    holes cut open to its outline, as KiCad stores it. text: the board's own text with these fills in place of those it had,
+    written to OUT_FILE where one is given (its project and rules are the caller's to copy, `copy_board`).
+    PROJECT_FROM: the board whose project and rules hold, where that is not this one."""
+    pcb = parse_kicad_pcb(board_file)
+    if project_from:
+        pcb.source_path = os.path.abspath(project_from)
+    fills = fill_pours(**board_arrays(pcb))
+    islands, pours = {}, {}
+    for i, z in enumerate(pcb.zones):
+        islands.setdefault((z.uuid, z.layer), []).extend(r / NM for r in fills.islands(i))
+        pours.setdefault(z.uuid, []).append((i, z.layer))
+    text = _with_fills(read_board_text(board_file, quiet=True), fills, pours)
+    if out_file:
+        with open(out_file, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+    return islands, text
+
+
 def fill(pcb_data, board_file=None):
     """The fill of every pour: for each of `pcb_data.zones` its pieces, for each piece its rings as (N, 2) arrays of whole
     nanometres, the outline first and then its holes. `board_file`: the file whose project and rules hold, where that is
     not the one `pcb_data` was read from."""
-    return fill_pours(**board_arrays(pcb_data, board_file))
+    fills = fill_pours(**board_arrays(pcb_data, board_file))
+    return [fills.pieces(i) for i in range(len(fills))]
+
+
+def _with_fills(text, fills, pours):
+    """The board's TEXT with the fills of its POURS, {uuid: [(its number, its layer)]}, in their blocks."""
+    out, at = [], 0
+    for start, _, _ in _iter_zone_spans(text):
+        stop = find_matching_paren(text, start)
+        block = text[start:stop]
+        mine = pours.get(uuid_or_tstamp(block.split('(polygon', 1)[0]))
+        if not mine:
+            continue                    # (an area with rules, no pour)
+        tab = text[text.rfind('\n', 0, start) + 1:start]
+        body = re.sub(r'\(fill\b(?:\s+(?:yes|no)\b)?', '(fill yes', _without_fills(block)[:-1].rstrip(), count=1)
+        out += [text[at:start], body, '\n', *(fills.text(i, layer, tab + '\t') for i, layer in mine), tab, ')']
+        at = stop
+    return ''.join(out) + text[at:]
 
 
 def _project(path):

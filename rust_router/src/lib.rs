@@ -221,6 +221,7 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     way_book::add(m)?;
     way_out::add(m)?;
     m.add_class::<place_anneal::Placement>()?;
+    m.add_class::<pour_fill::Fills>()?;
     m.add_function(wrap_pyfunction!(pour_fill::fill_pours, m)?)?;
     Ok(())
 }
