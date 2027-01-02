@@ -19,7 +19,6 @@ import json
 import math
 import os
 import pickle
-import signal
 import sys
 import time
 import traceback

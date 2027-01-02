@@ -322,7 +322,7 @@ check('9. ...its copper stands in the way of others there, and is gone with it; 
 Q.set_('L', w)
 po, pq, bars = pt(C, out), pb, (0.3, 0.4, 0.4, 0.5)
 t.line = lambda o, b, _L: [tuple(po[o] + (pq[b] - po[o]) * k / 20) for k in range(21)]
-t.sides = [(C, bars, np.array([C.xy(i * C.nj)[0] for i in range(C.ni)]), np.array([C.xy(j)[1] for j in range(C.nj)]))]
+t.sides = [(C, bars, np.array([C.xy(i * C.nj)[0] for i in range(C.ni)], float), np.array([C.xy(j)[1] for j in range(C.nj)], float))]
 Q.off('L')
 Q.set_('L', w)
 mine = Q.loose('L', w)
@@ -367,7 +367,7 @@ check('12. a full passage: the one that costs least is put off; with room in it,
       and OS.Search.full(fake, {('F', 1): 2}, 'a') == set() and OS.Search.full(fake, {('F', 1): 1}, 'c') == {'a', 'b'} and OS.Search.full(fake, {}, 'c') == set())
 
 # (who stands in each passage is listed once a change: lanes laid, taken off, laid by another way and counted dearer, a hundred times over, and each time asked against the list made anew)
-Z = types.SimpleNamespace(_laid=None, _through=None, _still=(None, {}), while_still=lambda *its: OS.Search.while_still(Z, *its), lanes_laid=lambda: OS.Search.lanes_laid(Z), strips=False, through=lambda: OS.Search.through(Z), too_many=lambda *its: OS.Search.too_many(Z, *its), off_grid={}, off_vias={}, cu={}, way={}, moved=[], fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
+Z = types.SimpleNamespace(_laid=None, _through=None, _still=(None, {}), moved=[], untold={}, bus_of=lambda k: 0, changed=lambda k: OS.Search.changed(Z, k), while_still=lambda *its: OS.Search.while_still(Z, *its), lanes_laid=lambda: OS.Search.lanes_laid(Z), strips=False, through=lambda: OS.Search.through(Z), too_many=lambda *its: OS.Search.too_many(Z, *its), off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
                           p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None)
 rng_, bad_ = np.random.default_rng(5), []
 

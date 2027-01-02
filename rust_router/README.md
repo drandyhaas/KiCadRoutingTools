@@ -62,10 +62,10 @@ All nets planned together (`plan_search.rs`): the search behind the route step's
 [joint plan](../docs/configuration.md#planning-the-nets-together), which gives every
 net a way before one is laid.
 
-The bus step (`awx/`): the inner loops of its search for a group's ends
-(`settle_rows`, `walk_pairs`), the snap's grid search for a single lane and for a
-pair (`lane_search`, `pair_search`), and the test whether a ball still has a way
-out (`cage_test`, `far_cage_test`).
+The bus step (`awx/`): what its [search for a group's ends](#the-bus-steps-search-for-a-groups-ends)
+asks most often, the snap's grid search for a single lane and for a pair
+(`lane_search`, `pair_search`), and the test whether a ball still has a way out
+(`cage_test`, `far_cage_test`).
 
 ## Installing
 
@@ -448,20 +448,26 @@ a vain search's time; `whole_snap` asks it before each search. The
 parameters are described at the top of `src/lane_search.rs` and
 `src/pair_search.rs`.
 
-### settle_rows, walk_pairs
+### The bus step's search for a group's ends
 
-```python
-settle_rows(d, t, go, at, e=None)            # d settled in place
-walk_pairs(d, p, ok, side, turns, shut)      # d settled in place
-```
+Asked through `awx/compiled.py`, which stops and says so where the loaded binary
+lacks one of them. Python keeps the search itself: who is asked next, who is put
+off, what is kept. Every sum is made in one order and without a fused
+multiply-add: of two ways as dear the search takes the first, so a last digit
+decides which.
 
-The inner loops of the bus step's search for a group's ends, asked through
-`awx/ends_kernels.py`: a lane's prices settled along the straight runs of a
-lattice (`awx/one_search.py`, `Side._relax`) and those of a pair's two legs side
-by side (`awx/one_pairs.py`, `Walk.walked`). They take the same sums and minima
-in the same order as the numpy there, which answers where the loaded module
-lacks them. The arguments are described in `src/ends_kernels.rs`; arrays that do
-not fit one another are refused.
+| Class or function | Computes | Called by |
+|---|---|---|
+| `settle_rows`, `BareRow` | A lane's prices settled along the straight runs of a part's lattice; the same on a layer with nobody on it | `awx/one_search.py` (`Side._relax`, `Side.bare`) |
+| `Footing`, `SideCounts`, `cast` | The points a track or a via shuts to others, how often each is shut by whom, and what standing there costs | `awx/one_search.py` (`Side`) |
+| `EndsChoice`, `lanes_crossed` | The cheapest of all ways from one part's rim to another's, over every pair of layers and places; which lanes of its bus it is out of order with | `awx/one_search.py` (`Choice`, `Gap`) |
+| `PairWalk` | The least that the two legs of a pair cost side by side, round their turns, and the way back | `awx/one_pairs.py` (`Walk`) |
+| `Standing` | How far everything that stands on the board is from a point, on every layer | `awx/round_room.py` (`Beside`) |
+| `LaneGround`, `LaneTree`, `LanePassages`, `lines_across`, `gone_over`, `distinct`, `ways_cost` | The shortest ways between two parts past what stands there, which of them cross a line, pass a point or go through a passage, and what that costs | `awx/lane_ways.py`, `awx/one_sides.py` |
+| `WayBook` | Of all that is laid on no lattice: who comes too near a track or a via, whose way another line goes over | `awx/one_buses.py`, `awx/one_parties.py` |
+
+The arguments are described in the sources; arrays that do not fit one another
+are refused.
 
 ### The other functions
 
@@ -504,7 +510,13 @@ src/
 ├── copper_ways.rs        # CopperWays: the shortest ways over poured copper, for the ties between the ground's layers
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
 ├── lattice_route.rs      # awx: an array's live state on its lattice, a lane's way out, the balls still unserved
-└── ends_kernels.rs       # awx ends: a lane's prices settled on a lattice, a pair's two legs walked side by side
+├── ends_kernels.rs       # awx ends: a lane's prices settled on a lattice
+├── ends_tables.rs        # awx ends: what a track and a via shut to others on a lattice, counted
+├── ends_choice.rs        # awx ends: the cheapest of all ways between the rims of two parts
+├── pair_walk.rs          # awx ends: a pair's two legs walked side by side
+├── standing.rs           # awx ends: how much is free at a point, by everything that stands on the board
+├── lane_ways.rs          # awx ends: the shortest ways between two parts past what stands there
+└── way_book.rs           # awx ends: who goes across whom between the parts
 ```
 
 ### Key Components

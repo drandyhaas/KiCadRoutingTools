@@ -752,9 +752,7 @@ def main():
             board = prep
         # ---- THE ENDS (lattice_group.solve): on the board prepared above, every bus's ends and the field round them found by one search on the parts'
         # lattices -- OUT/shared_field.kicad_pcb, OUT/group.json (each bus's plan, its frame, its cuts) -- for the lay
-        import ends_kernels
         import lattice_group as lg_
-        log(f'group ends: {ends_kernels.SAYS}')
         # (what the board was made ready with goes: the search reads the captures and the board by itself, and each of its copies would have these as well, 130 MB of 1900 on a board of
         # 2,500 pads and seven buses)
         caps = first = pcb0 = txt_o = None

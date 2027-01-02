@@ -301,7 +301,25 @@ pub struct EndsChoice {
     mid: Vec<Vec<f64>>,
 }
 
+/// the least that the run alone costs from each place to each stretch of the ends, the ends in the order of the stretches, where each of them begins (one_search.Gap.floor)
+type Floor<'py> = (PyReadonlyArray2<'py, f64>, PyReadonlyArray1<'py, i64>, PyReadonlyArray1<'py, i64>);
+
 impl EndsChoice {
+    /// what each row of a kind comes to at the least, by what its ends `a` and `b` cost
+    fn at_least(&self, a: &[f64], b: &[f64], floor: &Floor, out: &mut [f64]) -> PyResult<()> {
+        let (low, by, first) = (floor.0.as_array(), floor.1.as_array(), floor.2.as_array());
+        if low.shape() != [self.na, first.len()] || by.iter().any(|b| *b as usize >= self.nb) {
+            return Err(bad("the floors do not fit"));
+        }
+        let stretch = |m: usize| first[m] as usize..if m + 1 < first.len() { first[m + 1] as usize } else { by.len() };
+        let near: Vec<f64> = (0..first.len()).map(|m| stretch(m).fold(f64::INFINITY, |a, i| a.min(b[by[i] as usize]))).collect();
+        for (i, (x, a)) in out.iter_mut().zip(a).enumerate() {
+            // (a hair under it: the last digit of a sum goes by the order it was made in)
+            *x = a + low.row(i).iter().zip(&near).fold(f64::INFINITY, |a, (u, v)| a.min(u + v)) - 1e-6;
+        }
+        Ok(())
+    }
+
     fn read<'py>(&self, py: Python<'py>, l: usize) -> PyResult<Read<'py>> {
         let k = self.kinds.get(l).ok_or_else(|| bad("no such kind"))?;
         let fits = |s: &[usize]| s == [self.na, self.nb];
@@ -405,7 +423,7 @@ impl EndsChoice {
         &self,
         a: PyReadonlyArray2<f64>,
         b: PyReadonlyArray2<f64>,
-        floors: Vec<(PyReadonlyArray2<f64>, PyReadonlyArray1<i64>, PyReadonlyArray1<i64>)>,
+        floors: Vec<Floor>,
         mate: Option<(PyReadonlyArray1<i64>, PyReadonlyArray1<i64>)>,
         cross: Option<Vec<f64>>,
     ) -> PyResult<EndsPrices> {
@@ -420,20 +438,32 @@ impl EndsChoice {
             None => None,
         };
         let mut least = vec![0.0f64; n * na];
-        for (l, (low, by, first)) in floors.iter().enumerate() {
-            let (low, by, first) = (low.as_array(), by.as_array(), first.as_array());
-            if low.shape() != [na, first.len()] || by.iter().any(|b| *b as usize >= nb) {
-                return Err(bad("the floors do not fit"));
-            }
-            let e = &ends[1][l * nb..(l + 1) * nb];
-            let ends_of = |m: usize| first[m] as usize..if m + 1 < first.len() { first[m + 1] as usize } else { by.len() };
-            let near: Vec<f64> = (0..first.len()).map(|m| ends_of(m).fold(f64::INFINITY, |a, i| a.min(e[by[i] as usize]))).collect();
-            for (i, x) in least[l * na..(l + 1) * na].iter_mut().enumerate() {
-                // (a hair under it: the last digit of a sum goes by the order it was made in)
-                *x = ends[0][l * na + i] + low.row(i).iter().zip(&near).fold(f64::INFINITY, |a, (u, v)| a.min(u + v)) - 1e-6;
-            }
+        for (l, floor) in floors.iter().enumerate() {
+            self.at_least(&ends[0][l * na..(l + 1) * na], &ends[1][l * nb..(l + 1) * nb], floor, &mut least[l * na..(l + 1) * na])?;
         }
         Ok(EndsPrices { nb, ends, mate, cross, price: vec![Vec::new(); n * na], more: None, least, added: vec![Vec::new(); n] })
+    }
+
+    /// what the ends of kind l of `h` at its one side (`e`) cost is known now, where it was only said to be no less: its rows are to be worked out again, with all that has been put on them
+    fn renew(&self, h: &mut EndsPrices, l: usize, e: usize, ends: PyReadonlyArray1<f64>, floor: Floor) -> PyResult<()> {
+        let (na, nb) = (self.na, self.nb);
+        let n = if e == 0 { na } else { nb };
+        if l >= self.kinds.len() || e > 1 || ends.as_array().len() != n || h.nb != nb || h.price.len() != self.kinds.len() * na {
+            return Err(bad("the ends do not fit"));
+        }
+        h.ends[e][l * n..(l + 1) * n].copy_from_slice(&ends.as_array().to_vec());
+        let rows = l * na..(l + 1) * na;
+        self.at_least(&h.ends[0][rows.clone()], &h.ends[1][l * nb..(l + 1) * nb], &floor, &mut h.least[rows.clone()])?;
+        for &(e, i, by) in &h.added[l] {
+            if e == 0 {
+                h.least[l * na + i] += by;
+            }
+        }
+        h.price[rows.clone()].iter_mut().for_each(|p| *p = Vec::new());
+        if let Some(m) = &mut h.more {
+            m[rows].iter_mut().for_each(|p| *p = Vec::new());
+        }
+        Ok(())
     }
 
     /// those of `rows` of kind l whose run between is not worked out yet

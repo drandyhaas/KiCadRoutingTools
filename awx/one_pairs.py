@@ -10,14 +10,12 @@ at a dive and nowhere else: it owes one.
 Its copper is one piece of two nets: whoever stands in one leg's way puts the pair off, once, and a lane that crosses both owes that
 once. Its own two legs are found each by itself; where they meet in the array, one of them is asked again with the other's copper there,
 the cheaper way about."""
-import collections
 import math
 
 import numpy as np
 
 import compiled
-from ends_kernels import SomeRows
-from held import Held
+from held import Held, SomeRows
 from one_parties import NONE, SHUT
 
 
@@ -43,37 +41,28 @@ class Pair(Leg):
 WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))           # (one_search's)
 
 
-class Wide:
-    """arrays [.., i, j] with SHUT all round them, `p` points wide: at(di, dj) is the array at (i + di, j + dj), SHUT where that is no point, no copy. `A` None: what is in them still to be written"""
-    __slots__ = ('A', 'p')
-
-    def __init__(self, p, shape, A=SHUT):
-        self.p, self.A = p, np.full((*shape[:-2], shape[-2] + 2 * p, shape[-1] + 2 * p), SHUT)
-        if A is not None:
-            self.at(0, 0)[...] = A
-
-    def at(self, di, dj):
-        p, (ni, nj) = self.p, self.A.shape[-2:]
-        return self.A[..., p + di:ni - p + di, p + dj:nj - p + dj]
+def before(x, a, b):
+    """table x [.., i, j] read a step (a, b) before each point, SHUT where that is none"""
+    out, (ni, nj) = np.full(x.shape, SHUT), x.shape[-2:]
+    out[..., max(a, 0):ni + min(a, 0), max(b, 0):nj + min(b, 0)] = x[..., max(-a, 0):ni + min(-a, 0), max(-b, 0):nj + min(-b, 0)]
+    return out
 
 
 class Stand:
-    """TABLES THAT STAND FROM ONE QUESTION TO THE NEXT: the one of that name and shape, whatever is in it; with `wide` a Wide of so many points, whose rim is SHUT for good (nobody writes there).
-    A question of two legs is asked thousands of times, in some forty tables: one of a hundred kilobytes made anew is asked of the system and given back each time (freed_memory.SPARING), three
-    times the time of what is written into it"""
+    """TABLES THAT STAND FROM ONE QUESTION TO THE NEXT: the one of that name and shape, whatever is in it. What a question of two legs is asked of is made thousands of times: a table of a
+    hundred kilobytes made anew is asked of the system and given back each time (freed_memory.SPARING), three times the time of what is written into it"""
     MOST = 1 << 25          # (bytes: a few sides' tables; over that all go, and the next question makes its own)
 
     def __init__(self):
         self.its, self.bytes = {}, 0
 
-    def __call__(self, name, shape, wide=None, kind=float):
-        key = name, shape, wide, kind
-        if key not in self.its:
+    def __call__(self, name, shape):
+        if (name, shape) not in self.its:
             if self.bytes > self.MOST:
                 self.__init__()
-            x = self.its[key] = np.empty(shape, kind) if wide is None else Wide(wide, shape, None)
-            self.bytes += (x if wide is None else x.A).nbytes
-        return self.its[key]
+            self.its[name, shape] = np.empty(shape)
+            self.bytes += self.its[name, shape].nbytes
+        return self.its[name, shape]
 
 
 STAND = Stand()
@@ -139,10 +128,9 @@ class Walk:
         self.far = np.array([single * (d[a] - apart) if x and d[a] < math.inf else 0.0 for a, x in zip((0, 0, 1, 1), self.loose)])
         self.step = sum(h) / 2
         self.by = [single * self.step if x else 0.0 for x in self.loose]            # (a step of one leg beside the other so)
-        # (a step to a point by way k, by the point it comes to; the farthest one turn looks: two offsets)
-        self.wide = 2 * max(k) + 1
+        # (a step to a point by way k, by the point it comes to: every pair's of this side the same)
         if s.into is None:
-            s.into = [Wide(1, s.go[w].shape, s.go[w]).at(-a, -b).copy() for w, (a, b) in enumerate(WAYS)]      # (every pair's of this side the same)
+            s.into = [before(s.go[w], a, b) for w, (a, b) in enumerate(WAYS)]
         self.two = compiled.PairWalk(s.ni, s.nj, self.off, self.ok, self.every, self.unfit, self.by, self.turned, s.into, [int(c) for c in edge], SHUT)
         at = {int(c): i for i, c in enumerate(edge)}
         self.rim = {g: (np.full(len(edge), -1), np.full(len(edge), -1)) for g in (1, -1)}          # hand -> ([edge point] offset, N's edge point)
@@ -172,10 +160,16 @@ class Walk:
         own = {q for c, _x, p, o in start for q in (c, *p, *o)}
         return self.single * self.step * sum(a[0] == b[0] and b[1] not in own for a, b in zip(pts, pts[1:]))
 
-    def rims(self, one, two, rows):
-        """{hand: [row, edge point]} the least that two legs, records of asked_end, cost to walk together to there by that hand, SHUT on a row that is none of `rows`"""
+    def rims(self, one, two, rows, far=()):
+        """{hand: [row, edge point]} the least that two legs, records of asked_end, cost to walk together to there by that hand, SHUT on a row that is none of `rows`; on those of `far` no more than
+        what each of the two costs by itself at the least (one_search.Rows.low)"""
         at = {h: np.full((self.s.nl, len(self.edge)), SHUT) for h in self.rim}
         for r in rows:
+            if r in far:
+                for h, (q, j) in self.rim.items():
+                    low = [leg[4].low()[self.edge] for leg in (one, two)]
+                    at[h][r] = np.where(q >= 0, np.minimum(low[0] + low[1][np.maximum(j, 0)], SHUT), SHUT)
+                continue
             for h, (rim, _how) in self.settle(one, two, r).items():
                 q = self.rim[h][0]
                 at[h][r] = rim[np.maximum(q, 0), np.arange(len(q))]
@@ -213,7 +207,7 @@ class Pairs:
         self.asked += 1
         start, T, V, E = q[:4]
         alone = walk.alone(T, start)
-        return [start, T, V, E, s.reach(start, alone, V, E=E, rows=rows, go=walk.leg_go), alone]
+        return [start, T, V, E, s.ways(start, alone, V, E, (), walk.leg_go)[0] if rows is None else s.reach(start, alone, V, E=E, rows=rows, go=walk.leg_go), alone]
 
     def steps_out(self, walk, legs):
         """the steps that a leg of a pair by itself takes out of a part, `legs` [(leg, its end there)]: a lane's (Side.go). But where, with nobody there, each of the two
@@ -247,10 +241,13 @@ class Pairs:
         rows = [sorted(set(p) & set(n)) for p, n in zip(g.rows(P), g.rows(P.leg))]
         g.shut = shut
 
+        # (of more rows than a few what none costs less than is asked first, and each by itself once the choice falls on it: Choice.leave)
+        far = [set() if bare or len([r for r in rs if r]) <= s.FEW else {r for r in rs if r} for s, rs in zip(sides, rows)]
+
         def walks():
             """(the legs each by itself, [end] {hand: [row, edge point] the least they cost to there, walking together})"""
-            got = [[self.asked_end(end, L, L.net, w, bare, r) for end, w, r in zip(L.ends, P.walk, rows)] for L in (P, P.leg)]
-            return got, [W.rims(got[0][e], got[1][e], rows[e]) for e, W in enumerate(P.walk)]
+            got = [[self.asked_end(end, L, L.net, w, bare, None if f else r) for end, w, r, f in zip(L.ends, P.walk, rows, far)] for L in (P, P.leg)]
+            return got, [W.rims(got[0][e], got[1][e], rows[e], far[e]) for e, W in enumerate(P.walk)]
         # (with nobody there both are the same all search long: what they cost to the edge is kept, and what was asked of a place to come out)
         bare_ = self._bare.get((k, str(rows))) if bare else None
         got, rims = walks() if bare_ is None else (None, bare_[0])
@@ -259,13 +256,23 @@ class Pairs:
             self._bare[k, str(rows)] = rims, done
         st, under = ({}, {}) if bare else (self.standing(k), self.unders(k))
         passes = None if bare else lambda sh, at, line=None: self.beside(sh, [], k, at, line) + (self.meeting(k, line) if line is not None and self.several else 0.0)
-        fN = g.ends(P.leg)
-        F = []
-        for e, (s, W) in enumerate(zip(sides, P.walk)):
-            f = np.stack([fN[e][L] for L in s.lay])
-            F.append({h: np.where(q[None] >= 0, np.minimum(rims[e][h] + f[:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT) for h, (q, j) in W.rim.items()})
+        fN = [np.stack([f[L] for L in s.lay]) for s, f in zip(sides, g.ends(P.leg))]
+
+        def to_end(e, h, rows=slice(None)):
+            """[row, edge point] what the two cost to come out at end e by hand h, with what the second leg's place there does"""
+            W = P.walk[e]
+            q, j = W.rim[h]
+            return np.where(q[None] >= 0, np.minimum(rims[e][h][rows] + fN[e][rows][:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT)
+        F = [{h: to_end(e, h) for h in W.rim} for e, W in enumerate(P.walk)]
         C = g.choice(P, st, under, passes, None if bare else self.at_least(k), None if bare else self.by_length(k, None), None if bare else self.owes_layer(k))
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
+
+        def work_out(e, r):
+            for h, row in P.walk[e].rims(got[0][e], got[1][e], [r]).items():
+                rims[e][h][r] = row[r]
+            for hs, t in hands.items():
+                C.renew(t, e, r, to_end(e, hs[e], slice(r, r + 1))[0])
+        C.leave({(e, r) for e, rs in enumerate(far) for r in rs}, work_out)
         if not bare:
             self.told_there(k, C, hands.values())
         got_, seen, kept = {}, set(), (Kept(), Kept())

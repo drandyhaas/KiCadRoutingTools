@@ -33,6 +33,7 @@ import lane_ways  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import one_buses as OB  # noqa: E402
 import one_search as OS  # noqa: E402
+from book_by_hand import gone, stand  # noqa: E402
 from one_parties import Pad  # noqa: E402
 
 BAD, NCHK = [], [0]
@@ -219,8 +220,10 @@ for what, net, layer, at, want in (('across it', 9, 'F', mid, {'a'}), ('of its o
     Q.others[pad.key], Q.p[pad.key] = pad, 3.0
     track = [(tuple(at - d), tuple(at + d))]
     Q.lines[layer][pad.key], Q._still = (net, track), (None, {})
+    stand(Q, pad.key, [net], [(layer, track)])
     got = Q.ways_over(pad.key, layer, track), Q.tracks_over('a', L, pts), Q.in_way('a', w), Q.beside((), (), 'a', (), (L, pts))
     del Q.lines[layer][pad.key], Q.others[pad.key]
+    gone(Q, pad.key)
     p_ = {pad.key} if want else set()
     check(f'5. a pad\'s track {what}: ' + ('each is in the other\'s way, at its count' if want else 'neither is'), got == (want, p_, p_, 3.0 if want else 0), got)
 
@@ -237,7 +240,9 @@ def told_alike(what, leg, net, L='F'):
     ls = {('pad', 'X'): (9, [(tuple(mid + (0.5, -1.0)), tuple(mid + (0.6, 0.4))), (tuple(mid + (0.6, 0.4)), tuple(mid + (1.0, 0.8)))]), ('pad', 'Y'): (net, [(tuple(mid + (-0.5, -1.0)), tuple(mid + (-0.5, 1.0)))])}
     for o, its in ls.items():
         Q.others[o], Q.lines[L][o] = OS.Pad(o, its[0], [], L, its[1][0][0], [], 0.2), its
+        stand(Q, o, its[:1], [(L, its[1])])
     Q.others['V9'], Q.off_vias['V9'] = OS.Pad('V9', 9, [], 'B', tuple(mid), [], 0.2), [(tuple(mid + (-0.9, 0.2)), 0.35)]
+    stand(Q, 'V9', [9], vias=Q.off_vias['V9'])
     alone = lambda: [Q.crosses(k, (0.0, (), None, 'a', None, None, i)) for i in range(len(ways))]          # noqa: E731
     its, got = alone(), {}
     U = np.array([(*p, *q, i) for i in range(len(ways)) for t in (Q.others[k].track(i),) for p, q in zip(t, t[1:])], float)
@@ -249,9 +254,12 @@ def told_alike(what, leg, net, L='F'):
         met.get(i), met.put(i, Q.others[k].track(i), set(f))
     Q.lines[L][('pad', 'X')], Q.off_vias = (9, [(tuple(mid + (-0.2, -1.0)), tuple(mid + (-0.3, 0.4)))]), {}
     Q.moved += [('pad', 'X'), 'V9']
+    stand(Q, ('pad', 'X'), [9], [(L, Q.lines[L][('pad', 'X')][1])])
+    gone(Q, 'V9')
     again = Q.remembered(k)
     new = alone()
     got['remembered'] = again is met and [again.get(i) for i in range(len(ways))] == new and new != its
+    gone(Q, *ls)
     for o in [k, *ls, 'V9']:
         Q.lines[L].pop(o, None), Q.others.pop(o)
     return got
@@ -263,7 +271,7 @@ check('5. whom the ways of a pad cross, asked of one party for all of them: as o
 
 # (a pad on one leg of a pair: the other leg is no way across either)
 lane, was = Q.lanes['a'], Q.second
-Q.lanes['a'] = types.SimpleNamespace(legs=2, net=1, leg=types.SimpleNamespace(net=2, key='a2'), key='a')
+Q.lanes['a'], Q.untold['a'] = types.SimpleNamespace(legs=2, net=1, leg=types.SimpleNamespace(net=2, key='a2'), key='a'), True
 Q.second = lambda k, w: [pts + (0.0, 0.3)]
 got = {}
 for leg, net in ((0, 1), (1, 2)):
@@ -278,7 +286,7 @@ w = Q.way['a']
 s_, (pts_, _v) = lane.ends[0][0], w[2][0]
 tip = np.array(s_.xy(pts_[-1][1]), float)
 Q.lanes['a'] = types.SimpleNamespace(legs=2, net=1, ends=[lane.ends[0]], leg=types.SimpleNamespace(net=2, key='a2', ends=[lane.ends[0]]), key='a', out=[lambda c: (0.0, 1.2)])
-Q.way['a'] = (*w[:5], {**w[5], 'leg': ([w[2][0]],)})
+Q.way['a'], Q.untold['a'] = (*w[:5], {**w[5], 'leg': ([w[2][0]],)}), True
 Q.second = lambda k, w: []
 Q.bar, tips = 0.2, {}
 its_2 += [told_alike('two', leg, net, w[1][0]) for leg, net in ((0, 1), (1, 2))]
@@ -297,7 +305,7 @@ check('5. ...nor before the tips where the pair comes out, on its layer: a pad o
           for (net, *kind), got in tips.items() if len(kind) == 1 for what in kind), tips)
 check('5. ...and its via stands clear of there, on whatever layer', all(got == (what != 'past where they turn', False) for (net, *kind), got in tips.items() if len(kind) == 2 for what in kind[1:]), tips)
 check('5. ...the same on either leg of a pair, and where it comes out', all(None not in t.values() and t['remembered'] for t in its_2) and all(t['a'] for t in its_2[:2]), its_2)
-Q.way['a'] = w
+Q.way['a'], Q.untold['a'] = w, True
 Q.lanes['a'], Q.second = lane, was
 check('5. ...a pad that hangs on one leg of a pair comes to it from its own side, not across the pair\'s other leg', got == {(0, 'from its own side'): set(), (0, 'across the other'): {'a'},
       (1, 'from its own side'): set(), (1, 'across the other'): {'a'}}, got)
@@ -373,13 +381,25 @@ FL.restore(R, kept)
 check('7. ...the source array takes them along in its state', R.kept_apart == {'a'}, R.kept_apart)
 
 # ---- 8
+class Straights:
+    """a LaneTree of one way each: straight on"""
+    def __init__(self, its):
+        self.its = its
+
+    def meets_lines(self, S):
+        return OB.across(self.its[:, :2], self.its[:, 2:], S).any(1)
+
+    def meets_points(self, at, r):
+        return np.array([any(OS.seg_near(u[:2], u[2:], v, v, x) for v, x in zip(at.tolist(), r)) for u in self.its.tolist()])
+
+
 def least(self, L, met, off=(), rows=slice(None)):
     """Passing.least on straight ways"""
     out = np.zeros((len(self.p), len(self.q)))
     for w, things in off:
         for a, p in enumerate(self.p):
             its = np.concatenate([np.repeat([p], len(self.q), 0), self.q], 1).astype(float)
-            out[a] += w * np.any([hit(it)(its, OB.sides(its)) for _j, it, hit in things], 0)
+            out[a] += w * np.any([hit(it)(Straights(its)) for _j, it, hit in things], 0)
     for _j, line, w in met:
         for a, p in enumerate(self.p):
             hit = OB.across(np.repeat([p], len(self.q), 0).astype(float), np.array(self.q, float), line).any(1)
@@ -433,6 +453,8 @@ for pen in (True, False):
             Q.others[o].net = net
         Q.lines['F']['p'], Q.lines['F']['mine'] = (9, [((4.5, -0.5), (4.5, 3.6)), ((4.5, 3.6), (5.0, 3.9))]), (Q.lanes['a'].net, [((3.0, -9.0), (3.0, 9.0))])
         Q.off_vias = {'p': [((8.0, 2.0), 0.3)], 'r': [((8.0, 0.2), 0.3)], 'mine': [((8.0, 1.0), 9.0)]}
+        for o in Q.off_vias:
+            stand(Q, o, [Q.others[o].net], [('F', Q.lines['F'][o][1])] if o in Q.lines['F'] else (), Q.off_vias[o])
         g, asked = Q.gap_of['a'], []
         was = g.passes
         g.passes = lambda L, a, b, *r: (asked.append((L, a, b)), was(L, a, b, *r))[1]
@@ -473,6 +495,7 @@ for what, run in (('along it', [(x, y - 1.2), (x, y + 1.2)]), ('along it and off
         Q._laid, Q._still = None, (None, {})
         of_b = [j for j, _two in Q.met('b', 'F', pts, Q.leave('a'), (False, False))]
         Q._laid, Q._still = {True: {'F': (OB.pieces(pts)[0], np.zeros(len(pts) - 1, int), ['b'], OB.pieces(pts)[1:])}}, (None, {})
+        stand(Q, 'b', Q.nets('b'), ways=[('F', pts)], lane=True)
         got.setdefault(what, []).append((of_b, list(Q.meetings('a', w))))
 yes, no = [(['a'], ['b'])] * 2, [([], [])] * 2
 check('9. a lane that runs along the edge where another bus\'s goes in goes over it, whichever way round it runs and whichever of the two asks, and one that ends before it does not',

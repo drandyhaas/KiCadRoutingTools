@@ -20,29 +20,28 @@
 11. the same asked from a place of no part to others;
 12. a way that goes round a thing stands also in the thing's passage on whose side its straight line passes the middle;
 13. the gap between two parts is a passage at every pitch along it, where it does not hold all that is laid;
-14. a sight line is asked once, and what several processes read of one board is worked out by whoever comes to it first.
 15. where two things stand nearest each other is found without a table of all their points with all: the same two points to the digit, on tracks side by
    side the first of the many that are as near;
 16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it -- and with a step
    inside its part at either end, of a line that runs along the very edge the ways begin at;
-17. the ways among many corners are found with no table of all of them by all, and what is found is nobody's to write to;
+17. the ways among a thousand corners and more are found, none shorter than with nothing there, and what is found is nobody's to write to;
 18. which of many straights cross which of many segments, those of lines, is the answer to each pair asked by itself: ends that touch, one on another, a segment of no length;
 19. TWO LINES CROSS WHERE THEY CHANGE SIDES: at a corner both turn at, along an edge both run on, they do or only touch, and the answer is the same whichever of the two is
    asked about the other and whichever way round each runs; two that go over each other and come back do;
 20. the points of several lists of them, each once and in their order;
-21. a sight line walked by leaps where all about it is open: nothing is on the way of a leap that a walk step by step would have come to, and every line between two corners is told as by such a walk.
+21. a sight line walked by leaps where all about it is open: nothing is on the way of a leap that a walk step by step would have come to, and every way between two corners is the one that is found by such a walk.
 """
 import heapq
 import itertools
 import os
 import sys
-import tempfile
 import types
 
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router')]
+import compiled  # noqa: E402
 import lane_ways as LW  # noqa: E402
 import round_room  # noqa: E402
 
@@ -207,48 +206,6 @@ b, Wg, wg = gap(40.0, [(1.0, 7.0, 5.0, 7.0, 0.2, 'F.Cu')])
 S1 = Wg.passages(0)[0]
 check('13. ...where nothing else stands in it', len(S1) < len(S) and not ((S1[:, 0] > 1.0) & (S1[:, 0] < 5.0)).any() and len(Wg.passages(1)[0]) == len(S), (len(S), len(S1)))
 
-# (what is read of a board kept for the processes that read the same: each begins at another part of it)
-W0, _w = ways(board(wall))
-U, V = np.random.default_rng(1).uniform([0.0, 4.0], [10.0, 10.0], (2, 150, 2))
-every = np.ones((150, 150), bool)
-plain = W0.clear(U, V, 0, every)
-half = np.random.default_rng(2).uniform(size=every.shape) < 0.5
-check('14. of the lines asked for alone, and the rest after them: the same as all at once', not (W0.clear(U, V, 0, half) & ~half).any()
-      and np.array_equal(W0.clear(U, V, 0, half) | W0.clear(U, V, 0, ~half), plain) and 0 < plain.mean() < 1, plain.mean())
-walked, real = [0], LW.Ways.march
-LW.Ways.march = lambda self, a, d, k: (walked.__setitem__(0, walked[0] + len(a)), real(self, a, d, k))[1]
-W0.seen(U, V, 0, half)
-W0.seen(U, V, 0, every)
-check('14. a line is asked once, whoever asks', walked[0] == every.size and np.array_equal(W0.seen(U, V, 0, half) & half, plain & half) and walked[0] == every.size, walked)
-with tempfile.TemporaryDirectory() as folder:
-    same, done = [], []
-    LW.Ways.LINES = 1000
-    for turn in (0, 1, 2, 3, 0):
-        walked[0], LW.KEPT[:] = 0, (folder, turn, 4)
-        Wk, wk = ways(board(wall))
-        same.append(np.array_equal(Wk.F, W0.F) and np.array_equal(Wk.clear(U, V, 0, every), plain) and np.array_equal(wk.length('F.Cu'), _w.length('F.Cu')))
-        done.append(walked[0])
-    names = len(os.listdir(folder))
-    Wm, wm = ways(board([(3.0, 7.0, 7.0, 7.1, 0.2, 'F.Cu')]))
-    check('14. kept, every process reads the same, those after the first nothing over again', all(same) and done[0] >= every.size and not any(done[1:]), (same, done))
-    check('14. ...and of another board nothing', len(os.listdir(folder)) > names and not np.array_equal(Wm.F, W0.F))
-    # (a process that comes to it while another is at its first piece: it begins elsewhere, and does what is not there)
-    order = []
-
-    def work(i):
-        order.append(i)
-        return np.array([i])
-    LW.KEPT[:] = folder, 2, 4
-    got = LW.pieces(b'x', 8, work)
-    os.remove(next(os.path.join(folder, f) for f in os.listdir(folder) if f.endswith('.5.npy') and np.load(os.path.join(folder, f)).tolist() == [5]))
-    LW.KEPT[:] = folder, 1, 4
-    again = LW.pieces(b'x', 8, work)
-    check('14. each begins at its own part and goes once round, and does what is missing alone', order == [4, 5, 6, 7, 0, 1, 2, 3, 5] and [int(v[0]) for v in got] == [int(v[0]) for v in again] == list(range(8)), order)
-    LW.forget()
-    check('14. ...and when the ends are found the folder goes', not os.path.exists(folder) and LW.KEPT == [None, 0, 1])
-    os.makedirs(folder)
-LW.Ways.march = real
-
 # ---- 15
 ring = np.stack([np.cos(np.arange(24) * np.pi / 12), np.sin(np.arange(24) * np.pi / 12)], 1)
 
@@ -282,7 +239,7 @@ rnd = np.random.default_rng(16)
 Bm = board([(x, y, x + dx, y + dy, 0.2, 'F.Cu') for x, y, dx, dy in np.column_stack([rnd.uniform(0, 10, 14), rnd.uniform(4.8, 9.2, 14), rnd.uniform(-1.5, 1.5, 14), rnd.uniform(-0.6, 0.6, 14)]).tolist()])
 Wm = LW.Ways(Bm, {**BOX, 'C': (4.0, 6.0, 7.0, 8.0)}, {**BOX, 'C': (4.0, 6.0, 7.0, 8.0)}, {'A': (), 'B': (), 'C': ('B.Cu',)})
 wm = Wm.between('A', [(x, 4.0) for x in np.linspace(0.5, 9.5, 13)], 'B', [(x, 10.0) for x in np.linspace(0.5, 9.5, 11)])
-crossed = lambda got: np.zeros((13, 11), bool) if got is None else got             # noqa: E731
+crossed = lambda got: np.zeros((13, 11), bool) if got is None else np.unpackbits(got, axis=1, count=11).astype(bool)             # noqa: E731  (a bit for each way)
 bad, seen, bent = [], 0, 0
 for L in LAYERS:
     for round_ in (False, True):
@@ -302,7 +259,7 @@ for L in LAYERS:
     for round_ in (False, True):
         for n in range(6):
             lines, at, r = rnd.uniform((0, 4, 0, 4), (10, 10, 10, 10), (n + 1, 4)), rnd.uniform((0, 4), (10, 10), (n + 1, 2)), rnd.uniform(0.1, 0.6, n + 1)
-            hits = [np.zeros((13, 11), bool) if v is None else v for v in (wm.meets(L, LW.lies_across(lines), round_), wm.meets(L, LW.runs_beside(at, r), round_))]
+            hits = [crossed(v) for v in (wm.meets(L, LW.lies_across(lines), round_), wm.meets(L, LW.runs_beside(at, r), round_))]
             for p in range(13):
                 for q in range(11):
                     pts = wm.points(L, p, q, round_)
@@ -327,15 +284,9 @@ check('16. ...with a step inside its part at either end: a line that runs along 
 
 # ---- 17
 some = [(float(x), float(y), float(x) + 0.3, float(y), 0.2, 'F.Cu') for x in np.arange(-2.4, 12.4, 0.8) for y in np.arange(4.4, 9.8, 0.75)]
-ways(board(some))[1].length('F.Cu')         # (what is loaded for it once and for all is not counted)
 Wn, wn = ways(board(some))
-N, whole = len(Wn.nodes(0)), wn.length('In1.Cu')
-LW.Ways.PART = 1 << 17
-tracemalloc.start()
-far = wn.length('F.Cu')
-held = tracemalloc.get_traced_memory()[1]
-tracemalloc.stop()
-check('17. among many corners: not one table of them all by all is held', N > 1000 and held < 8 * N * N and (far < LW.NONE).all() and (far >= whole).all(), (N, held, 8 * N * N))
+N, whole, far = len(Wn.nodes(0)), wn.length('In1.Cu'), wn.length('F.Cu')
+check('17. among many corners: a way from every end to every other, none shorter than with nothing there', N > 1000 and (far < LW.NONE).all() and (far >= whole).all(), (N, far))
 
 
 def shut(table):
@@ -346,23 +297,8 @@ def shut(table):
     return False
 
 
-wn._tree('F.Cu', False)
-wn.crosses('F.Cu', wn.points('F.Cu', 0, 0))
-its = [Wn.F, Wn.nodes(0), wn._ways('F.Cu', False)[0], *(v for v in wn._tree('F.Cu', False) if isinstance(v, np.ndarray))]
-check('17. ...and to write to what was found is an error', len(its) == 9 and all(shut(v) for v in its), [shut(v) for v in its])
-
-# (the table of the corner before each corner goes once the tree of the ways is made: the same turns are told by that)
-bad, bent = [], 0
-for L in LAYERS:
-    for round_ in (False, True):
-        one, two = (Wm.between('A', wm.P, 'B', wm.Q) for _ in range(2))
-        two._tree(L, round_)
-        for p in range(len(wm.P)):
-            for q in range(len(wm.Q)):
-                a, b = one.points(L, p, q, round_), two.points(L, p, q, round_)
-                bent += a is not None and len(a) > 2
-                bad += [(L, round_, p, q)] if (a is None) != (b is None) or a is not None and not np.array_equal(a, b) else []
-check('17. ...and every way turns where it did once they are put together', two._ways(L, round_)[2] is None and not bad and bent > 100, (bad[:4], bent))
+its = [Wn.nodes(0), wn.length('F.Cu'), *(v for v in Wn.passages(0) if isinstance(v, np.ndarray))]
+check('17. ...and to write to what was found is an error', len(its) == 5 and all(shut(v) for v in its), [shut(v) for v in its])
 
 # ---- 18
 rng_ = np.random.default_rng(18)
@@ -399,26 +335,27 @@ for what, (want, *two) in LINES.items():
 # ---- 20
 rng_ = np.random.default_rng(20)
 its = [[rng_.integers(0, 90, k) for k in ks] for ks in ((0,), (7,), (3, 0, 40), (200, 200))]
-check('20. the points of several lists, each once and in their order', all(np.array_equal(LW.distinct(v, 90), np.unique(np.concatenate(v))) for v in its) and LW.distinct([], 90).dtype == np.int64 and not len(LW.distinct([], 90)))
+check('20. the points of several lists, each once and in their order', all(np.array_equal(compiled.distinct(v, 90), np.unique(np.concatenate(v))) for v in its) and compiled.distinct([], 90).dtype == np.int64 and not len(compiled.distinct([], 90)))
 
 # ---- 21
 apart = [(float(x), float(y), float(x) + 0.4, float(y) + 0.2, 0.2, 'F.Cu') for x, y in rng_.uniform((-1.5, 4.6), (11.5, 9.4), (9, 2))]
 told, far_, missed = [], [], 0
 for its in (apart, some):
-    W21, _w = ways(board(its))
+    (W21, _w), (slow, _w) = ways(board(its)), ways(board(its))
+    slow.leaps = lambda k: np.ones(slow.n)              # noqa: B023
     N21, leap = W21.nodes(0)[::3], W21.leaps(0)
+    slow.nodes(0)
     far_.append(float(leap.max()))
-    ask = ~np.eye(len(N21), dtype=bool)
-    by_leaps = W21.clear(N21, N21, 0, ask)
-    W21._flat, W21.leaps = {}, lambda k: np.ones(W21.F.shape[:2])
-    told.append((int((by_leaps != W21.clear(N21, N21, 0, ask)).sum()), len(N21), round(float(by_leaps.mean()), 2)))
+    (x, by_leaps), (y, by_steps) = (w_.ground.ways(0, N21, N21, [], False) for w_ in (W21, slow))
+    line = np.hypot(*(N21[:, None] - N21[None]).transpose(2, 0, 1))
+    told.append((np.array_equal(x, y), all(np.array_equal(by_leaps.points(p, q), by_steps.points(p, q)) for p in range(0, len(N21), 7) for q in range(len(N21)) if p != q), len(N21), round(float((x < line + 1e-9).mean()), 2)))
     p21 = rng_.uniform(W21.lo + 0.2, W21.hi - 0.2, (4000, 2))
     n21, a21 = leap[tuple(((p21 - W21.lo) / W21.STEP).astype(int).T)], rng_.uniform(0, 2 * np.pi, len(p21))
     for step in range(1, int(n21.max()) + 1):
         on = p21[n21 >= step] + step * LW.FAR * np.stack([np.cos(a21), np.sin(a21)], 1)[n21 >= step]
         on = on[((on > W21.lo) & (on < W21.hi)).all(1) & (n21[n21 >= step] > 1)]
-        missed += int((W21.at(on, 0) < LW.FAR - 1e-6).sum())
-check('21. every line between two corners is told as by a walk step by step', all(t[0] == 0 and t[1] > 30 and 0.02 < t[2] < 0.98 for t in told) and far_[0] > 3, (told, far_))
+        missed += int((W21.ground.at(0, on) < LW.FAR - 1e-6).sum())
+check('21. every way between two corners is the one found by a walk step by step', all(t[0] and t[1] and t[2] > 30 and 0.02 < t[3] < 0.98 for t in told) and far_[0] > 3, (told, far_))
 check('21. ...and nothing is on the way of a leap', not missed, missed)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')

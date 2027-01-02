@@ -9,8 +9,8 @@ copper of their own net.
    same; two nets share nothing;
 2. a pin starts at either end of its pad: the track inside it costs nothing;
 3. a search that goes on from the ways another left (go_on) lays a party again whose way is none of those it may choose from any more, and leaves the rest;
-4. what a pad's track comes too near among the lines that stand on no lattice is asked of those near it alone (lines_near), and is who it was asked of all, in the order they stand in,
-   whoever is laid or taken off between.
+4. what stands on no lattice is kept in a book told of whoever is laid or taken off (Buses.book, rust_router/src/way_book.rs): who comes too near a track or a via, whose way a track lies
+   across and whose way another line goes over, is who each of them says by itself.
 """
 import os
 import sys
@@ -19,6 +19,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
+import compiled  # noqa: E402
+import lane_ways as LW  # noqa: E402
 import one_search as OS  # noqa: E402
 
 BAD, NCHK = [], [0]
@@ -163,33 +165,54 @@ ok2 = s2.go_on(s.handed_on())
 check('3. a way no longer among a party\'s own is laid again, the others kept', ok and ok2 and first == {'a': at(3, 2), 'b': at(3, 6)}
       and {k: w[2] for k, w in s2.way.items()} == {'a': at(6, 2), 'b': at(3, 6)}, (first, {k: w and w[2] for k, w in s2.way.items()}))
 
+# ---- 4: sixty parties on two layers, one laid, laid anew or taken off before every question
 rng = np.random.default_rng(622)
-point = lambda: tuple(rng.uniform(0, 40, 2).tolist())           # noqa: E731
 
 
 def track(n):
-    """a line of n pieces from anywhere, each a millimetre or two"""
-    pts = [point()]
+    """[(from, to)] a line of n pieces from anywhere, each a millimetre or two"""
+    pts = [tuple(rng.uniform(0, 9, 2).tolist())]
     for d in rng.uniform(-1.5, 1.5, (n, 2)).tolist():
         pts.append((pts[-1][0] + d[0], pts[-1][1] + d[1]))
     return list(zip(pts, pts[1:]))
 
 
-s.bar, s.lines['F'] = 0.2, {f'p{i}': (i, track(3)) for i in range(400)}
-wrong, asked, all_, met = [], 0, 0, 0
-for i in range(300):
-    if i % 3 == 0:          # (one laid anew, one taken off, one laid again elsewhere by as many pieces)
-        s.lines['F'][f'q{i}'] = (1000 + i, track(1 + i % 4))
-        s.lines['F'].pop(f'p{i}', None)
-        s.lines['F'][f'p{i + 1}'] = (i + 1, track(3))
-    mine = track(1 + i % 2)
-    near = s.lines_near('F', mine)
-    of_all = [o for o, (n, ls) in s.lines['F'].items() if any(OS.seg_near(*u, *v, s.bar) for u in mine for v in ls)]
-    of_near = [o for o, n, ls in near if n == s.lines['F'][o][0] and any(OS.seg_near(*u, *v, s.bar) for u in mine for v in ls)]
-    wrong += [(i, of_all, of_near)] if of_all != of_near else []
-    asked, all_, met = asked + sum(len(ls) for _o, _n, ls in near), all_ + sum(len(ls) for _n, ls in s.lines['F'].values()), met + len(of_all)
-check(f'4. {met} met in 300 askings, the same by all {all_} lines and by the {asked} near', not wrong and met > 50 and asked < all_ / 50, (wrong[:2], met, asked, all_))
-check('4. ...and by none where nobody stands', s.lines_near('nowhere', track(2)) == [] and s.lines_near('F', []) == [])
+def turns(ls):
+    return np.array([ls[0][0], *(v for _u, v in ls)], float)
+
+
+def straights(ls):
+    return np.array([(*u, *v) for u, v in ls], float)
+
+
+book, its, wrong, hits = compiled.WayBook(), {}, [], dict.fromkeys(('beside', 'pads beside', 'tracks over', 'ways over', 'met', 'changed sides'), 0)
+for i in range(1500):
+    n = int(rng.integers(60))
+    its.pop(n, None)
+    if rng.random() < 0.25:
+        book.off(n)
+    else:
+        nets, lane = rng.integers(0, 30, 1 + (n % 5 == 0)).tolist(), n % 2 == 1
+        way = track(5) if lane else None            # (from edge to edge the three pieces in the middle, all of them from inside its parts)
+        its[n] = nets, lane, [(int(rng.integers(2)), way)] if lane else [], [(int(rng.integers(2)), track(int(rng.integers(1, 4))))], [(tuple(rng.uniform(0, 9, 2).tolist()), float(rng.uniform(0.1, 0.5)))] if n % 4 == 0 else []
+        book.put(n, nets, lane, not lane, [(L, straights(w[1:4]), straights(w)) for L, w in its[n][2]], its[n][3], its[n][4])
+    L, mine, me, net, bar, at, pad = int(rng.integers(2)), track(int(rng.integers(1, 4))), int(rng.integers(60)), int(rng.integers(30)), 0.3, tuple(rng.uniform(0, 9, 2).tolist()), bool(rng.integers(2))
+    others = {o: q for o, q in sorted(its.items()) if o != me and q[0][0] != net}
+    near = lambda ls, u, v, r: any(OS.seg_near(*t, u, v, r) for t in ls)           # noqa: E731
+    over = lambda ls: bool(LW.across(turns(mine)[:-1], turns(mine)[1:], straights(ls)).any())           # noqa: E731,B023
+    want = {
+        'beside': [o for o, q in others.items() if (pad or not q[1]) and (any(K == L and near(ls, *t, bar) for K, ls in q[3] for t in mine) or pad and any(near(mine, v, v, r) for v, r in q[4]))],
+        'pads beside': [o for o, q in others.items() if not q[1] and any(near(ls, at, at, 0.6) for _K, ls in q[3])],
+        'tracks over': [o for o, q in sorted(its.items()) if not q[1] and q[0][0] not in (net, 7) and any(K == L and over(ls) for K, ls in q[3])],
+        'ways over': [o for o, q in sorted(its.items()) if q[1] and net not in q[0] and any(K == L and over(ls[1:4]) for K, ls in q[2])],
+        'met': [o for o, q in sorted(its.items()) if any(K == L and over(ls) for K, ls in q[2])],
+        'changed sides': [o for o, q in sorted(its.items()) if any(K == L and LW.change_sides(turns(mine), turns(ls), True) for K, ls in q[2])]}
+    got = {'beside': book.beside(L, mine, bar, me, net, pad), 'pads beside': book.pads_beside(at, 0.6, me, net), 'tracks over': book.tracks_over(L, turns(mine), [net, 7]),
+           'ways over': book.ways_over(L, mine, net), 'met': book.met(L, turns(mine), False), 'changed sides': book.met(L, turns(mine), True)}
+    wrong += [(i, k, want[k], got[k]) for k in want if want[k] != got[k]]
+    hits = {k: n_ + len(want[k]) for k, n_ in hits.items()}
+check('4. fifteen hundred times who stands in whose way: who each says by itself', not wrong and min(hits.values()) > 200, (wrong[:3], hits))
+check('4. ...a line of no pieces goes over nobody, one on a layer nobody is on neither', not book.met(0, np.zeros((0, 2)), True) and not book.ways_over(5, track(3), 99) and not book.beside(5, track(3), 0.3, -1, 99, False))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

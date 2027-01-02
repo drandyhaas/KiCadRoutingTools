@@ -4,13 +4,14 @@ on from a via are offered as things stand, and what copper of its own net means 
 A ball or a pin (one_search.Agent): a via on a place beside it, a tie to a neighbour, a way on its own layer to a via, to copper of its net that
 stands, or to a pad close by (one_search.Goal). A pad of another part (`Pad`) stands on no point of a lattice: a track of one diagonal run and one straight one takes it to a
 via, to another pad of its net or to a barrel. And where a via is not the end -- its net has no pour, or none where the via stands -- its way
-on (`On`). Who ends on another's copper hangs on it, and is put off with it. Python and numpy alone."""
+on (`On`). Who ends on another's copper hangs on it, and is put off with it."""
 import collections
 import math
 
 import numpy as np
 
-from lane_ways import crossings, distinct
+from compiled import distinct
+from lane_ways import crossings
 
 OUT = 'out'             # (Parties.piece: nothing more to do)
 PAST_KEPT = 16          # (Parties.past: of so many parties, the last asked, whom each of their ways meets)

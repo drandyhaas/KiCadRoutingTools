@@ -59,6 +59,14 @@ _SAID = weakref.WeakValueDictionary()           # ({a table's shape, kind and di
 LITTLE = 1 << 14                                # (bytes: a smaller one is not worth its digest)
 
 
+class SomeRows(dict):
+    """A TABLE [row, c] OF WHICH A FEW ROWS ARE READ: {row: [c]}, the others not there. A question for a way that keeps to one row reads that one and the pads' (0): with all of them made and
+    filled for each, a pair on a board of twenty layers wrote ten times what it read"""
+
+    def __getitem__(self, at):
+        return dict.__getitem__(self, at[0])[at[1]] if isinstance(at, tuple) else dict.__getitem__(self, at)
+
+
 def fixed(*tables):
     """the arrays `tables` as they stand from here on, for whoever asks, in this process and in its copies: nobody writes to them -- one who does has an error, and nobody other numbers.
     ONE THAT SAYS WHAT ANOTHER SAYS IS THAT OTHER: the ways on two layers on which the same things stand, the windows of two nets. Of what the search for the ends reads off a board of 328

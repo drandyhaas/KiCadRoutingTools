@@ -26,8 +26,8 @@
     the same, at a price: what it walks so is walked by each leg alone, and past the rim they come together over as much again; the farther apart,
     the dearer; and where the steps are short enough it pays nothing;
 14. the answers held for one end of a pair are bounded: one dropped is asked again, and says the same;
-15. ...and each is kept packed, a small part of the tables it was worked out in: by it every way is traced back as by those, and nothing is worked out a
-    second time; those tables stand for the next question, which says the same whatever is left in them;
+15. ...and each is kept packed, a small part of the tables it was worked out in, and nothing is worked out a second time. What two legs cost side by side, by either hand or by both, is what
+    plain numpy makes of it, to the last digit, and every way is traced back as by its tables;
 16. what a pair would pay with nobody there is walked on the bare lattices once a search, however often it is asked; asked again when an end has become dearer
     it says what a search says that never asked before;
 17. another net's track runs out between its two balls, past the last pads to just short of the lattice's outermost line: no two places beside each other are free
@@ -40,9 +40,10 @@ import sys
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'awx'))
+sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'tests')]
 import one_pairs as OP  # noqa: E402
 import one_search as OS  # noqa: E402
+import plain_pair_walk as plain  # noqa: E402
 
 BAD, NCHK = [], [0]
 
@@ -57,8 +58,8 @@ def check(what, ok, got=None):
 NEXT = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))
 
 
-def side(name, ni, nj, layers, x0=0.0, shut=(), h=0.4):
-    """a lattice of steps of `h` mm, a track's shadow on its own points and via's on the next ones too; `shut` {(row, c)}"""
+def side(name, ni, nj, layers, x0=0.0, shut=(), h=0.4, rng=None):
+    """a lattice of steps of `h` mm, a track's shadow on its own points and via's on the next ones too; `shut` {(row, c)}; with `rng` no two steps cost the same"""
     n, nl = ni * nj, len(layers)
     go = np.full((4, nl, ni, nj), OS.SHUT)
     for k, (a, b) in enumerate(OS.WAYS):
@@ -66,7 +67,7 @@ def side(name, ni, nj, layers, x0=0.0, shut=(), h=0.4):
             for c in range(n):
                 i, j = divmod(c, nj)
                 if 0 < i < ni - 1 and 0 < j < nj - 1 and (r, (i + a) * nj + j + b) not in shut:
-                    go[k, r, i, j] = 0.05
+                    go[k, r, i, j] = 0.05 if rng is None else 0.05 * rng.uniform(0.5, 1.5)
     ok = np.zeros(n, bool)
     for c in range(n):
         i, j = divmod(c, nj)
@@ -104,9 +105,9 @@ def walk(s, e, apart=0.23, most=0.59, single=0.01):
     return OP.Walk(s, apart, most, single, lambda i, j: hand(OUT[f[i]], xy[i], xy[j], e == 1) if f[i] == f[j] else 0, arriving=e == 1)
 
 
-def bus(pins, ni=12, nj=16, names=('F', 'B', 'I1'), shutA=(), shutB=(), short=False, singles=(), single=0.01, h=0.4, most=0.59):
+def bus(pins, ni=12, nj=16, names=('F', 'B', 'I1'), shutA=(), shutB=(), short=False, singles=(), single=0.01, h=0.4, most=0.59, rng=None):
     """two parts side by side, a pair with its balls at pins = ((P, N) at A, (P, N) at B) (i, j), and single lanes [(at A, at B)]"""
-    A, B = side('A', ni, nj, names, shut=shutA, h=h), side('B', ni, nj, names, x0=h * ni + 2.0, shut=shutB, h=h)
+    A, B = side('A', ni, nj, names, shut=shutA, h=h, rng=rng), side('B', ni, nj, names, x0=h * ni + 2.0, shut=shutB, h=h, rng=rng)
     end = lambda s, q: (s, [(q[0] * s.nj + q[1], 0.0, [], [])], np.zeros(s.n))      # noqa: E731
     P, N = [end(A, pins[0][0]), end(B, pins[1][0])], [end(A, pins[0][1]), end(B, pins[1][1])]
     lanes = [OP.Pair('D_N', 1, P, 1, OP.Leg('D_P', 2, N, 2), [walk(A, 0, single=single, most=most), walk(B, 1, single=single, most=most)], 2.07)]
@@ -309,11 +310,11 @@ check('10. ...a pad of the second leg\'s net on that leg\'s copper is no foe of 
 Q, A, B = bus((((7, 7), (7, 8)), ((5, 7), (5, 8))), ni=15, nj=15, single=1.0)
 P, W = Q.lanes['D_N'], Q.lanes['D_N'].walk[0]
 one, two = (Q.asked_end(L.ends[0], L, L.net, W) for L in (P, P.leg))
-told, near, n = W.settle(one, two, 0), [], 0
+told, near, n = W.settle(one, two, 0, told=True), [], 0
 how = OP.packed(0, (), told, None)
 for h, (q, js) in W.rim.items():
     for i, c in enumerate(W.edge):
-        if q[i] < 0 or told[h][0][q[i]][0][divmod(int(c), A.nj)] >= OS.NONE:
+        if q[i] < 0 or told[h][0][q[i], i] >= OS.NONE:
             continue
         p1, p2, _far = W.back(how, h, int(q[i]), int(c))
         n += 1
@@ -327,8 +328,8 @@ got = []
 for k in range(4):
     pts = [(0, (7 + t) * 15 + 7) for t in range(k + 1)] + [(1, (7 + t) * 15 + 7) for t in range(k, 5)]
     held = Q.held_to(A, one, pts, pts[k][1], 1)
-    told = W.settle(held, two, 1)
-    e = min((float(told[1][0][q][0][divmod(int(c), 15)]), i) for i, (c, q) in enumerate(zip(W.edge, W.rim[1][0])) if q >= 0)[1]
+    told = W.settle(held, two, 1, told=True)
+    e = min((float(told[1][0][q, i]), i) for i, q in enumerate(W.rim[1][0]) if q >= 0)[1]
     (way, via), _n = Q.both(A, W, held, two, OP.packed(1, (), told, None), 1, e, 1)[0]
     got.append((via, way[:k + 2] == pts[:k + 2]))
 check('12. the leg that stands goes on from its own via', got == [((7 + k) * 15 + 7, True) for k in range(4)], got)
@@ -342,11 +343,11 @@ start = [(ball, 0.0, [], []), (to, 0.1, [ball, over], [over])]
 long_ = Q.led(A, W, [start, *one[1:4]])
 pts = [(0, ball), (0, over), (0, to), (0, to + 15), (0, to + 30)]
 held = Q.held_to(A, long_, pts, None, 0)
-told = W.settle(held, two, 0)
+told = W.settle(held, two, 0, told=True)
 ways, odd, how = 0, [], OP.packed(0, (), told, None)
 for h, (q, _js) in W.rim.items():
     for i, c in enumerate(W.edge):
-        if q[i] < 0 or told[h][0][q[i]][0][divmod(int(c), 15)] >= OS.NONE:
+        if q[i] < 0 or told[h][0][q[i], i] >= OS.NONE:
             continue
         way = Q.both(A, W, held, two, how, 0, i, h)[0][0][0]
         ways += 1
@@ -397,47 +398,22 @@ check('14. ...the last ones asked stay, as far as the bytes go', made == [0, 1, 
 # ---- 15: on lattices with a third of their points shut at random: the answers kept without end, and none kept
 import held as HD  # noqa: E402
 
-kept_init, settle, packed_, sizes, alike, again, ways, last = OP.Kept.__init__, OP.Walk.settle, OP.packed, [], [], [], [], [None]
+kept_init, settle, packed_, sizes, alike, ways = OP.Kept.__init__, OP.Walk.settle, OP.packed, [], [], []
 
 
-def by_one_hand(self, one, two, r, hands=(1, -1)):
-    """settle: and where one hand alone is asked, is it what both asked together say of it; and the same again, whatever was left in the tables"""
-    last[0], first = self, {h: [d.copy() for d in told[0]] for h, told in settle(self, one, two, r, hands).items()}
-    if len(hands) == 1:
-        both = settle(self, one, two, r)
-        alike.append(list(first) == list(hands) and all(np.array_equal(a, b) for a, b in zip(first[hands[0]], both[hands[0]][0])))
-    for (name, _shape, wide, kind), x in OP.STAND.its.items():
-        if name[0] not in ('alone', 'shut to'):         # (the legs' own: what is asked)
-            (x if wide is None else x.at(0, 0))[...] = np.nan if kind is float else True
-    got = settle(self, one, two, r, hands)
-    again.append(all(np.array_equal(a, b) for h in hands for a, b in zip(first[h], got[h][0])))
+def held_to_plain(self, one, two, r, hands=(1, -1), told=False):
+    """Walk.settle: and is what it says the plain walk's, by one hand or by both, and every seventh way it traces back"""
+    got, want, (i, j) = settle(self, one, two, r, hands, told), plain.settle(self, one, two, r, hands), divmod(self.edge, self.s.nj)
+    for h in hands:
+        alike.append(np.array_equal(got[h][0], np.stack([d[i, j] for d in want[h][0]])))
+        ways.extend(plain.back(self, want[h], o, c) == self.back({'marks': {h: got[h][1]}}, h, o, c) for o in range(4) for c in np.flatnonzero(want[h][0][o] < OP.NONE)[::7] if told)
     return got
 
 
-def traced(W, told, q, c):
-    """Walk.back, by the tables themselves that `told` (Walk.settle's, of one hand) was worked out in"""
-    (D, init, side, turns), nj, last_ = told, W.s.nj, None
-    i, j = divmod(int(c), nj)
-    P, N, far = [(i, j)], [(i + W.off[q][0], j + W.off[q][1])], float(W.far[q])
-    while D[q][0, i, j] < init[q][0, i, j] - 1e-6:
-        def came(q0, a, b, cost):
-            return 0 <= a < W.s.ni and 0 <= b < nj and D[q0][0, a, b] < OP.NONE and abs(float(D[q0][0, a, b] + cost[0, i, j]) - float(D[q][0, i, j])) < 1e-5
-        got = next(((q, i - OP.WAYS[k][0], j - OP.WAYS[k][1], [(k, 1)], [(k, 1)], k) for k, cost in sorted(side[q], key=lambda t: t[0] != last_) if came(q, i - OP.WAYS[k][0], j - OP.WAYS[k][1], cost)), None)
-        q0, i, j, stP, stN, last_ = got or next((q0, i + at[0], j + at[1], stP, stN, None) for q0, q2, at, cost, stP, stN in turns if q2 == q and came(q0, i + at[0], j + at[1], cost))
-        far += max(W.by[q], W.by[q0]) * sum(n for _k, n in (*stP, *stN))
-        q = q0
-        for L, steps in ((P, stP), (N, stN)):
-            for k, n in reversed(steps):
-                for _t in range(n):
-                    L.append((L[-1][0] - OP.WAYS[k][0], L[-1][1] - OP.WAYS[k][1]))
-    return [a * nj + b for a, b in P[::-1]], [a * nj + b for a, b in N[::-1]], far
-
-
 def packed(r, legs, told, shut):
-    """an answer packed: how large it is against what it was made from, and is every seventh way traced back by it the one traced back by that"""
+    """an answer packed: how many numbers a point of the row it is kept in"""
     q = packed_(r, legs, told, shut)
-    sizes.append((HD.bytes_of([legs, {h: list(t[:4]) for h, t in told.items()}]), HD.bytes_of([q['legs'], [m[0] for m in q['marks'].values()]])))
-    ways.extend(traced(last[0], t, o, c) == last[0].back(q, h, o, c) for h, t in told.items() for o in range(4) for c in np.flatnonzero(t[0][o][0].reshape(-1) < OP.NONE)[::7])
+    sizes.append(HD.bytes_of([q['legs'], [m[0] for m in q['marks'].values()]]) / 8 / next(iter(q['marks'].values()))[0][0].size)
     return q
 
 
@@ -446,24 +422,20 @@ OP.packed = packed
 for how, room in (('kept', 1 << 40), ('not kept', 1)):
     OP.Kept.__init__ = lambda self, room=room: self.__dict__.update(rim={}, small=HD.Held(room))
     count = []
-    OP.Walk.settle = lambda self, *a, **k: count.append(1) or by_one_hand(self, *a, **k)
+    OP.Walk.settle = lambda self, *a, **k: count.append(1) or held_to_plain(self, *a, **k)
     rng = np.random.default_rng(5)
     for t in range(40):
         shut = [{(int(L), int(c)) for L, c in zip(rng.integers(0, 3, 190), rng.integers(0, 192, 190))} - {(L, q) for L in range(3) for q in (5 * 16 + 8, 5 * 16 + 6, 6 * 16 + 8, 6 * 16 + 6)} for _ in 'AB']
         flip = t % 2
-        Q, A, B = bus((((5, 8), (5, 6)), ((6, 6), (6, 8)) if flip else ((6, 8), (6, 6))), shutA=shut[0], shutB=shut[1])
+        # (one in three where the lattice's steps are longer than its legs may stand apart; every other two where no two steps cost the same)
+        Q, A, B = bus((((5, 8), (5, 6)), ((6, 6), (6, 8)) if flip else ((6, 8), (6, 6))), shutA=shut[0], shutB=shut[1], most=0.35 if t % 3 == 0 else 0.59, rng=rng if t % 4 > 1 else None)
         w = Q.ask('D_N')
         said.setdefault(how, []).append(None if w is None else (w[0], w[1], w[2], w[4], w[5]['leg']))
     worked[how] = len(count)
 OP.Kept.__init__, OP.Walk.settle, OP.packed = kept_init, settle, packed_
-check('15. a way traced back by the packed answer is the way by the tables it was made from', len(ways) > 1000 and all(ways) and sum(w is not None for w in said['kept']) > 20, (len(ways), ways.count(False)))
+check('15. what two legs cost side by side is the plain walk\'s to the last digit, by both hands and by one', len(alike) > 300 and all(alike), (len(alike), alike.count(False)))
+check('15. ...and every way is traced back as by its tables', len(ways) > 1000 and all(ways) and sum(w is not None for w in said['kept']) > 20, (len(ways), ways.count(False)))
 check('15. ...kept, nothing is worked out twice, where without it the most is, and says the same', said['kept'] == said['not kept'] and worked['not kept'] > worked['kept'], worked)
-check('15. ...and a question round one leg by the hand its way was found by: what both hands asked together say of it', len(alike) > 100 and all(alike), (len(alike), alike.count(False)))
-check('15. ...the same whatever is left in the tables that stand', len(again) > 100 and all(again), (len(again), again.count(False)))
-rims = [(x.A, x.at(0, 0).copy(), x) for x in OP.STAND.its.values() if isinstance(x, OP.Wide)]
-for _A, _inner, x in rims:
-    x.at(0, 0)[...] = OP.SHUT
-check('15. ...of which nobody writes to a rim', len(rims) > 4 and all((A == OP.SHUT).all() for A, _inner, _x in rims), len(rims))
 import gc  # noqa: E402
 import weakref  # noqa: E402
 gc.disable()
@@ -473,7 +445,7 @@ gone_ = weakref.ref(K.small)
 del K
 check('15. ...and all of it goes with the question, no collector needed', gone_() is None)
 gc.enable()
-check('15. ...and packed an answer is a small part of the whole', len(sizes) > 50 and max(b / a for a, b in sizes) < 0.2, (len(sizes), max((b / a for a, b in sizes), default=0)))
+check('15. ...and packed an answer is no more than five numbers a point', len(sizes) > 50 and max(sizes) < 5.0, (len(sizes), max(sizes, default=0)))
 
 # ---- 16. the price with nobody there, asked again and again
 n_, settle_ = [], OP.Walk.settle

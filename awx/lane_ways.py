@@ -17,7 +17,6 @@ import math
 import numpy as np
 
 import compiled
-from compiled import distinct  # noqa: F401  (the points of several lists, all below a number, each once and in their order)
 from held import fixed
 
 NONE = 1e8          # (longer: no way)
@@ -99,7 +98,7 @@ class Ways:
             _u, i = np.unique(np.round(p / 0.02).astype(int), axis=0, return_index=True)
             p = p[np.sort(i)]
             p = p[self.ground.at(k, p) >= -SLACK]
-            self._nodes[k] = p[self.beside.spare(p)[0][:, k] >= 0] if len(p) else p
+            self._nodes[k], = fixed(p[self.beside.spare(p)[0][:, k] >= 0] if len(p) else p)
             self.ground.corners(k, self.leaps(k), self._nodes[k])
         return self._nodes[k]
 
@@ -202,15 +201,6 @@ class Ways:
         return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks, inside)
 
 
-def packed(yes):
-    """a table of yes and no kept a bit each, row by row: bits() gives it back"""
-    return np.packbits(yes, 1), yes.shape[1]
-
-
-def bits(kept):
-    return np.unpackbits(kept[0], axis=1, count=kept[1]).view(bool)
-
-
 def lines(S):
     return np.asarray(S, float).reshape(-1, 4)
 
@@ -238,11 +228,6 @@ def over(A, B, S, at=None):
     another, and two lines, each from its one end to its other, CHANGE SIDES where their pieces cross an odd number of times: the one comes to what they share from one side of the
     other and leaves it on the other side (gone_over). Every end is told from a point among them, `at` or the first, or its last digits are lost"""
     return compiled.lines_across(points(A), points(B), lines(S), True, None if at is None else tuple(map(float, at)))
-
-
-def as_they_stand(A, B, C, D):
-    """[n]: of straights A[n] -> B[n] and C[n] -> D[n] that cross moved by a hair, whether they do as they stand, no end of the one on the other"""
-    return compiled.stands_across(np.concatenate([A, B], 1), np.concatenate([C, D], 1))
 
 
 def gone_over(A, B, S, inside=False):

@@ -201,7 +201,7 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lattice_route::lattice_route, m)?)?;
     m.add_class::<lattice_route::LatticeState>()?;
     m.add_function(wrap_pyfunction!(ends_kernels::settle_rows, m)?)?;
-    m.add_function(wrap_pyfunction!(ends_kernels::walk_pairs, m)?)?;
+    m.add_class::<ends_kernels::BareRow>()?;
     m.add_function(wrap_pyfunction!(geometry_kernels::capsule_spans, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::capsule_cells, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::point_segment_distances, m)?)?;

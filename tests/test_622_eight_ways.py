@@ -91,8 +91,9 @@ check('4. a way over by its turn, one that needs none, none where none is clear'
       [[[0.0, 0.0], [0.1, 0.1], [0.2, 0.1]], [[0.0, 0.4], [0.2, 0.4]], None, None])
 check('4. ...as long as it is drawn', (round(float(W.length('F.Cu')[0, 0]), 6), bool(W.length('F.Cu')[0, 1] >= lane_ways.NONE), bool((W.length('F.Cu', True) >= lane_ways.NONE).all())),
       (round(long([(0, 0), (0.1, 0.1), (0.2, 0.1)]), 6), True, True))
-check('4. ...met by a line across it', W.cross('F.Cu', np.array([[0.15, 0.0, 0.15, 0.2]])).tolist(), [[True, False], [False, False]])
-meets = lambda L, hit, r=False: (lambda got: None if got is None else got.tolist())(W.meets(L, hit, r))           # noqa: E731
+table = lambda got: None if got is None else np.unpackbits(got, axis=1, count=2).astype(bool).tolist()           # noqa: E731  (a bit for each way)
+check('4. ...met by a line across it', table(W.cross('F.Cu', np.array([[0.15, 0.0, 0.15, 0.2]]))), [[True, False], [False, False]])
+meets = lambda L, hit, r=False: table(W.meets(L, hit, r))           # noqa: E731
 check('4. ...asked as a lane\'s ways between two parts are, what lies across it or stands beside it: the way it is, whichever of its pieces',
       [meets('F.Cu', lane_ways.lies_across(np.array([[0.15, 0.0, 0.15, 0.2]]))), meets('F.Cu', lane_ways.lies_across(np.array([[0.0, 0.1, 0.1, 0.0]]))), meets('B.Cu', lane_ways.lies_across(np.array([[0.1, 0.3, 0.1, 0.5]]))),
        meets('F.Cu', lane_ways.runs_beside(np.array([[0.2, 0.15]]), np.array([0.06]))), meets('F.Cu', lane_ways.runs_beside(np.array([[0.2, 0.15]]), np.array([0.04])))],

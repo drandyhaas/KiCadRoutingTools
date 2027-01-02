@@ -148,16 +148,6 @@ pub fn lines_across<'py>(
     Ok((i_.into_pyarray(py), s_.into_pyarray(py)))
 }
 
-/// awx/lane_ways.as_they_stand: of pairs of straights l[n], s[n] that cross moved by a hair, whether they do as they stand
-#[pyfunction]
-pub fn stands_across<'py>(py: Python<'py>, l: PyReadonlyArray2<f64>, s: PyReadonlyArray2<f64>) -> PyResult<Bound<'py, PyArray1<bool>>> {
-    let (l, s) = (segments(&l)?, segments(&s)?);
-    if l.len() != s.len() {
-        return Err(PyValueError::new_err("stands_across: pairs"));
-    }
-    Ok(l.iter().zip(&s).map(|(l, s)| stand_across(l, s)).collect::<Vec<bool>>().into_pyarray(py))
-}
-
 /// awx/lane_ways.gone_over: ([i], [i]) of the straights a[i] -> b[i] and the one line of the pieces s
 #[pyfunction]
 #[allow(clippy::type_complexity)]
@@ -436,14 +426,6 @@ impl LaneGround {
             f.leaps = leaps;
         }
         Ok(())
-    }
-
-    /// whether the straights from u[i] to v[i] keep a lane's bar off everything on layer k
-    fn clear<'py>(&self, py: Python<'py>, k: usize, u: PyReadonlyArray2<f64>, v: PyReadonlyArray2<f64>) -> PyResult<Bound<'py, PyArray1<bool>>> {
-        let (u, v) = (points(&u)?, points(&v)?);
-        let s = self.standing.borrow(py);
-        let (walk, mut open) = (self.walk(&s, k)?, Vec::new());
-        Ok(u.iter().zip(&v).map(|(a, b)| walk.clear(*a, *b, &mut open)).collect::<Vec<bool>>().into_pyarray(py))
     }
 
     /// THE SHORTEST WAY from each of `p` to each of `q` on layer k past all that stands there and through none of the boxes `shut`: ([p, q] how long it is, no less than NONE where there is none,
@@ -1167,7 +1149,6 @@ pub fn add(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<LaneTree>()?;
     m.add_class::<LanePassages>()?;
     m.add_function(wrap_pyfunction!(lines_across, m)?)?;
-    m.add_function(wrap_pyfunction!(stands_across, m)?)?;
     m.add_function(wrap_pyfunction!(gone_over, m)?)?;
     m.add_function(wrap_pyfunction!(ways_cost, m)?)?;
     m.add_function(wrap_pyfunction!(distinct, m)?)?;

@@ -68,6 +68,7 @@ import lattice_ends as FL  # noqa: E402
 import one_search as OS  # noqa: E402
 import one_sides as SI  # noqa: E402
 import pad_agents as PA  # noqa: E402
+from book_by_hand import stand  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 import eight_ways  # noqa: E402
 import field_ties  # noqa: E402
@@ -691,7 +692,7 @@ for what, off in (('on it', 0.0), ('a hair too near', bar_ - 0.01), ('clear of i
     s18.set_(z.key, wz, [(S['U1'], ([], None, None, (np.zeros(0, int), np.zeros(0, int)), np.zeros(0, int)))])
     one_ = s18.crosses(h.key, wh)
     s18.off(z.key)
-    s18.lines[h.layer][h.key] = (h.net, list(zip(h.track(i_), h.track(i_)[1:])))
+    stand(s18, h.key, [h.net], [(h.layer, list(zip(h.track(i_), h.track(i_)[1:])))])
     seen_[what] = one_ == {z.key}, s18.crosses(z.key, wz) == {h.key}
 check('18. a pad\'s track keeps off another net\'s via that stands on no lattice, on whatever layer it is come to, and such a via off the track',
       seen_ == {'on it': (True, True), 'a hair too near': (True, True), 'clear of it': (False, False)}, seen_)

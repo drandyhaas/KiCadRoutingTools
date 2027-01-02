@@ -8,8 +8,7 @@ limit, no order that decides. The best state, the fewest waiting, is kept and go
 
 What it asks of a part is `Side`: points, steps, places, and what may not stand beside what as offsets. It never asks
 what kind of part it is. What lies between two parts of a bus is `Gap`: it chooses a lane's two ends, their layer and
-its place in the bus's order in one go. Python and numpy, the innermost loop compiled where the router has it (ends_kernels)."""
-import bisect
+its place in the bus's order in one go. Its inner loops are compiled (compiled.py)."""
 import collections
 import math
 import time
@@ -17,11 +16,8 @@ import time
 import numpy as np
 
 import compiled
-import ends_kernels
 import one_matched as OM
-from ends_kernels import SomeRows
-from held import Held, fixed
-from lane_ways import distinct
+from held import Held, SomeRows, fixed
 from one_buses import Buses
 from one_layer import Layered
 from one_leaving import Leaving
@@ -31,6 +27,34 @@ from one_parties import NONE, OUT, SHUT, Hang, On, Out, Pad, Parties, Tie, seg_n
 WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 DIAG = ((1, 1), (1, -1), (-1, 1), (-1, -1))
 CASTS, CAST = 1 << 25, 800            # (the bytes the shadows of the ways past one edge are kept in, and what one takes beside its points: held.Held)
+
+
+class Rows(SomeRows):
+    """THE PRICES OF A WAY TO EVERY POINT OF A SIDE, {row: [c]} (Side.ways): those of the pads' row `d0` [i, j], and those of any other once it is read, come to by a via at the prices `V` [c]. A lane's choice falls
+    on two rows or three of a dozen: the rest are known by what none of them costs less than (`low`)"""
+
+    def __init__(self, s, d0, T, V, E, go):
+        super().__init__({0: d0.reshape(-1)})
+        self.s, self.ask, self._low = s, (T, V, E, go), None
+
+    def begin(self):
+        """[1, i, j] what a way comes to another row at, by its via"""
+        d = np.minimum(self[0] + self.ask[1], SHUT).reshape(1, self.s.ni, self.s.nj)
+        d[:, 0, :] = d[:, -1, :] = d[:, :, 0] = d[:, :, -1] = SHUT
+        return d
+
+    def __missing__(self, r):
+        T, _V, E, go = self.ask
+        got = self[r] = self.s._relax(self.begin(), T, slice(r, r + 1), E, go).reshape(-1)
+        return got
+
+    def low(self):
+        """[c] what a way to a point of any other row costs at the least: with nobody on it (and a hair: the last digits of a sum go by the order it was made in)"""
+        if self._low is None:
+            d = self.begin()[0]
+            self.s.bare().settle(d)
+            self._low = d.reshape(-1) - 1e-5
+        return self._low
 
 
 class Side:
@@ -78,7 +102,7 @@ class Side:
         self.by_row = {}            # {another row than the balls' that a track comes to a via on, a far face's pad's: the same two for it} (from_row)
         self.counts = compiled.SideCounts(ni, nj, self.na, (self.Ct, self.Pt), (self.Cv, self.Pv), (self.Ce, self.Pe), (self.Cw, self.Pw))         # (who lays on and takes off: ends_tables.rs)
         self._in, self._taken = np.zeros(self.na * self.n, bool), {}
-        self._foot = None           # (footing)
+        self._foot, self._bare = None, None             # (footing, bare)
         self._xy = None             # (points)
         self.Ot, self.Ov = collections.defaultdict(set), collections.defaultdict(set)
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
@@ -217,7 +241,7 @@ class Side:
     def lie_over(self, S2, bars, X2, Y2):
         """side S2's points lie among this one's: `bars` mm (another's track off a track; another's via off a track of the pads' row of
         S2, of another; another's via off a via), X2 / Y2 the lines of S2's points"""
-        self.over.append((S2, bars, np.asarray(X2), np.asarray(Y2)))
+        self.over.append((S2, bars, np.asarray(X2, float), np.asarray(Y2, float)))
 
     def cast(self, S2, bars, X2, Y2, xy, names, via, half=0.0, free=False):
         """the shadow on side S2 of copper that does not stand on its points: tracks through `xy` [(x, y)] on the layers `names` (one name: all of them on it),
@@ -339,6 +363,24 @@ class Side:
             D[at] = self._relax(d1, T, at, E, go)
         return D.reshape(self.nl, -1)
 
+    FEW = 2             # (so many rows past the pads' are worked out at once: to say what none of them costs less than takes half of one)
+
+    def ways(self, start, T, V, E, rows, go=None):
+        """(`reach`, its rows worked out as they are read (Rows), {those of `rows` that are only known to cost no less than its `low`})"""
+        T = T if isinstance(T, SomeRows) else T.reshape(-1, self.ni, self.nj)
+        d0 = np.full((1, self.ni, self.nj), SHUT)
+        for c, (x, _before) in self.first(start, T, E).items():
+            d0[0, c // self.nj, c % self.nj] = min(SHUT, x)
+        D = Rows(self, self._relax(d0, T, slice(0, 1), E, go), T, V, E, go)
+        far = [r for r in rows if r]
+        return D, set(far) if len(far) > self.FEW else set()
+
+    def bare(self):
+        """a row past the pads' with nobody on it, at each step the cheapest of them all (ends_kernels.rs's BareRow)"""
+        if self._bare is None:
+            self._bare = compiled.BareRow(np.ascontiguousarray(self.go[:, 1:].min(1)))
+        return self._bare
+
     def first(self, start, T, E=None):
         """{point: (price, the points before it)}: where a way may begin as things stand. The pin's own point costs nothing more; one
         reached by a long step what stands on it and on the open points passed. A pin's point may lie in another's shadow -- what stands
@@ -431,37 +473,15 @@ class Side:
 
     def _relax(self, d, T, at, E=None, go=None):
         """every straight run of the rows `at` settled along both axes in turn, until nothing changes: a run's price from a
-        point is the difference of two running sums, so one pass settles whole runs (ends_kernels.settle_rows: the same sums in the same order)"""
+        point is the difference of two running sums, so one pass settles whole runs (ends_kernels.rs)"""
         go = self.go if go is None else go
         if isinstance(T, SomeRows):             # (one row alone, `at` a slice of it)
             E = E and (E[0].reshape(4, -1, self.ni, self.nj)[:, at], E[1])
             T, go, at = T[at.start].reshape(1, self.ni, self.nj), go[:, at], slice(0, 1)
-        if ends_kernels.settle_rows is not None:
-            whole = np.ascontiguousarray            # (no copy of what is one piece of memory already)
-            ends_kernels.settle_rows(d, whole(T), [whole(g) for g in go], list(range(len(T))[at] if isinstance(at, slice) else at),
-                                     None if E is None else [whole(e.reshape(-1, self.ni, self.nj)) for e in E[0]])
-            return d
-        go, t = go[:, at], T[at]
-        up, dn, rt, lf = (np.zeros_like(t) for _ in range(4))
-        e = [t] * 4 if E is None else [t + E[0][k].reshape(-1, self.ni, self.nj)[at] for k in range(4)]
-        up[:, 1:] = np.cumsum(go[0][:, :-1] + e[0][:, 1:], axis=1)
-        dn[:, :-1] = np.cumsum((go[1][:, 1:] + e[1][:, :-1])[:, ::-1], axis=1)[:, ::-1]
-        rt[:, :, 1:] = np.cumsum(go[2][:, :, :-1] + e[2][:, :, 1:], axis=2)
-        lf[:, :, :-1] = np.cumsum((go[3][:, :, 1:] + e[3][:, :, :-1])[:, :, ::-1], axis=2)[:, :, ::-1]
-        mn, out = np.minimum.accumulate, d
-        on = np.arange(d.shape[0])
-        while True:
-            o = d
-            d = np.minimum(d, mn(d - up, axis=1) + up)
-            d = np.minimum(d, mn((d - dn)[:, ::-1], axis=1)[:, ::-1] + dn)
-            d = np.minimum(d, mn(d - rt, axis=2) + rt)
-            d = np.minimum(d, mn((d - lf)[:, :, ::-1], axis=2)[:, :, ::-1] + lf)
-            more = ((o - d) > 1e-6).reshape(d.shape[0], -1).any(axis=1)
-            out[on] = d
-            if not more.any():
-                return out
-            if not more.all():
-                on, d, up, dn, rt, lf = on[more], d[more], up[more], dn[more], rt[more], lf[more]
+        whole = np.ascontiguousarray            # (no copy of what is one piece of memory already)
+        compiled.settle_rows(d, whole(T), [whole(g) for g in go], list(range(len(T))[at] if isinstance(at, slice) else at),
+                             None if E is None else [whole(e.reshape(-1, self.ni, self.nj)) for e in E[0]])
+        return d
 
     def through(self, seeds, r, T, E, go=None):
         """the cheapest way on row r alone from points `seeds` {c: price} to every point: [c] prices; `go`: reach"""
@@ -910,6 +930,7 @@ class Choice:
         self.extra, self.lands, self._made, num = {}, {}, {}, {}
         # (a pair changes layer no nearer an end than a lane that has a via there, its own ends flat or not)
         self.vias = [g.vias(kind) for kind in self.kinds]
+        self.at, self.rough, self.work_out = [(g.A.row[kind[0]], g.B.row[kind[1]]) for kind in self.kinds], set(), None         # (the rows a way of each kind comes out on, and in)
         self.free = [g.free(lane, (not va, not vb) if n == 1 else (False, False)) if g.free is not None else np.ones(shape, bool) for va, vb in self.vias]
         whole, at = np.ascontiguousarray, lambda L: num.setdefault(L, len(num))         # noqa: E731
         self.table = compiled.EndsChoice(np.asarray(g.oa, float), shape[1], n, [([whole(g.run[L]) for L in on], [whole(g.on[L]) if L in g.on else None for L in on], whole(ok), [at(L) for L in on],
@@ -953,8 +974,28 @@ class Choice:
         new = self.table.unknown(l, rows)
         self.table.fill(h, l, rows, new, self.terms(l, np.array(new)) if new else [], self.over_all(l, rows) if h.bounded else None)
 
+    def leave(self, rough, work_out):
+        """`rough` {(end, row)}: what the ends of the tables put so far cost there is only known to be no less. `work_out(end, row)` renews them, once the choice falls on such a row"""
+        self.rough, self.work_out = set(rough), work_out
+
+    def renew(self, h, e, r, to):
+        """`to` [edge point] what the way to end e on that side's row r costs, known now"""
+        for l, (kind, at) in enumerate(zip(self.kinds, self.at)):
+            if at[e] == r:
+                self.table.renew(h, l, e, np.ascontiguousarray(to + self.fronts[e][kind[e]]), self.g.floor(kind[3], kind[1], self.lane, h.mate))
+
+    def worked_out(self, its):
+        """the rows `its` [(end, row)] worked out where they are not: the first of them"""
+        late = [t for t in its if t in self.rough][:1]
+        for t in late:
+            self.rough.discard(t)
+            self.work_out(*t)
+        return bool(late)
+
     def whole(self, h):
         """[kind, a, b] every price of `h`"""
+        while self.worked_out(sorted(self.rough)):
+            pass
         for l, known in enumerate(h.known):
             rest = np.flatnonzero(~known).tolist()
             if rest:
@@ -993,6 +1034,9 @@ class Choice:
             if ch is None:
                 return None
             x, l, a, b = ch
+            # (the end on the smaller lattice first: where that turns out dearer the other need not be asked)
+            if self.rough and self.worked_out(sorted(enumerate(self.at[l]), key=lambda t: (g.A, g.B)[t[0]].n)):
+                continue
             f = l, a, b
             second = (int(h.mate[0][a]), int(h.mate[1][b])) if h.mate is not None else None
             kind = self.kinds[l]
@@ -1149,22 +1193,28 @@ class Search(Parties, Pairs, Buses, Leaving, OM.Matched, Layered):
         if L_.legs == 2:
             return self.pair(k)
         g = self.gap_of[k]
-        got = []
+        got, rim, rough = [], [], set()
         for e, ((s, start, more), rows) in enumerate(zip(L_.ends, g.rows(L_))):
             T, V, E = self.maps(s, L_.num, L_.net if L_.net in self.shared else None)
             pads, by = [self.from_pad(a, s, T, V, E) for a in self.pads_at.get((k, e), ())], None
             V = self.via_there(s, L_.net, np.where(s.place(L_.net), V + self.VIA + more, SHUT), V)
             if pads:
-                D, by = s.reach_by(start, T, V, E, pads, rows)
+                (D, by), far = s.reach_by(start, T, V, E, pads, rows), set()
             else:
-                D = s.reach(start, T, V, E=E, rows=rows)
+                D, far = s.ways(start, T, V, E, rows)
+            edge, to = g.edges[e], np.full((s.nl, len(g.edges[e])), SHUT)
+            for r in range(s.nl) if pads else {0, *rows}:
+                to[r] = D.low()[edge] if r in far else D[r][edge]
+            rim.append(to)
+            rough |= {(e, r) for r in far}
             got.append((s, start, T, V, D, E, by))
             self.asked += 1
         st, under, drawn, owes = self.standing(k), self.unders(k), self.by_length(k, got), self.owes_layer(k)
         while True:
             passes = lambda sh, at, line=None: self.beside(sh, [], k, at, line) + (self.meeting(k, line) if line is not None and self.several else 0.0)          # noqa: E731
             c = g.choice(L_, st, under, passes, self.at_least(k), drawn, owes)
-            h = c.put(got[0][4][:, g.edges[0]], got[1][4][:, g.edges[1]])
+            h = c.put(*rim)
+            c.leave(rough, lambda e, r: c.renew(h, e, r, got[e][4][r][g.edges[e]]))             # noqa: B023
             self.told_there(k, c, [h])
             ch = c.least(h)
             way = g.choose_under(L_, got[0][4], got[1][4], st, self.maps,
