@@ -561,6 +561,28 @@ fn left_turn(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> bool {
     (cy - ay) * (bx - ax) > (by - ay) * (cx - ax)
 }
 
+/// From a straight piece of track to each of some others, the axes of slots and holes (single_ended_routing.py, `_seg_capsule_axis_dist`): 0 where it crosses one
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn axis_distances<'py>(py: Python<'py>, x1: f64, y1: f64, x2: f64, y2: f64, ax: PyReadonlyArray1<f64>, ay: PyReadonlyArray1<f64>, bx: PyReadonlyArray1<f64>,
+                           by: PyReadonlyArray1<f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (ax, ay, bx, by) = (ax.as_array(), ay.as_array(), bx.as_array(), by.as_array());
+    if [ay.len(), bx.len(), by.len()] != [ax.len(); 3] {
+        return Err(PyValueError::new_err("the axes' ends are of different numbers"));
+    }
+    let (sx, sy) = (x2 - x1, y2 - y1);
+    Ok((0..ax.len()).map(|k| {
+        let (ax, ay, bx, by) = (ax[k], ay[k], bx[k], by[k]);
+        let (hx, hy) = (bx - ax, by - ay);
+        let (o1, o2) = (sx * (ay - y1) - sy * (ax - x1), sx * (by - y1) - sy * (bx - x1));
+        let (o3, o4) = (hx * (y1 - ay) - hy * (x1 - ax), hx * (y2 - ay) - hy * (x2 - ax));
+        if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+            return 0.0;
+        }
+        to_line(ax, ay, x1, y1, x2, y2).min(to_line(bx, by, x1, y1, x2, y2)).min(to_line(x1, y1, ax, ay, bx, by)).min(to_line(x2, y2, ax, ay, bx, by))
+    }).collect::<Vec<_>>().into_pyarray(py))
+}
+
 /// The closed lines a board is cut along, or any polygons: how far a track stands from them, and whether a point is inside one
 #[pyclass]
 pub struct EdgeLines {
@@ -842,6 +864,7 @@ fn corner_by_side(corners: PyReadonlyArray2<f64>, ring: PyReadonlyArray2<f64>, l
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(corner_by_side, m)?)?;
+    m.add_function(wrap_pyfunction!(axis_distances, m)?)?;
     m.add_class::<DrawnPads>()?;
     m.add_class::<TrackRows>()?;
     m.add_class::<PadRows>()?;

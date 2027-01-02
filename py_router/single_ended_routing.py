@@ -1343,29 +1343,11 @@ def _seg_foreign_hole_dist(pcb_data, net_id, x1, y1, x2, y2,
 
 def _seg_capsule_axis_dist(x1, y1, x2, y2, ax, ay, bx, by):
     """Exact distance from segment (x1,y1)-(x2,y2) to each capsule AXIS segment
-    (ax,ay)-(bx,by) (vectorized over the capsule arrays), returned per capsule.
+    (ax,ay)-(bx,by), arrays, returned per capsule: in the compiled router (room.rs).
     Segment-to-segment distance = min of the four endpoint-to-other-segment
     distances, or 0 where the two segments properly cross -- the same measure
     check_drc uses for track-hole."""
-    def pt_to_seg(px, py, qx1, qy1, qx2, qy2):
-        dx = qx2 - qx1; dy = qy2 - qy1
-        L2 = dx * dx + dy * dy
-        safe = np.where(L2 > 0, L2, 1.0)
-        t = np.clip(((px - qx1) * dx + (py - qy1) * dy) / safe, 0.0, 1.0)
-        return np.hypot(px - (qx1 + t * dx), py - (qy1 + t * dy))
-    d = np.minimum(pt_to_seg(ax, ay, x1, y1, x2, y2),
-                   pt_to_seg(bx, by, x1, y1, x2, y2))
-    d = np.minimum(d, pt_to_seg(x1, y1, ax, ay, bx, by))
-    d = np.minimum(d, pt_to_seg(x2, y2, ax, ay, bx, by))
-    # Proper crossing -> distance 0 (orientation sign test, per capsule).
-    sdx, sdy = x2 - x1, y2 - y1
-    hdx, hdy = bx - ax, by - ay
-    o1 = sdx * (ay - y1) - sdy * (ax - x1)
-    o2 = sdx * (by - y1) - sdy * (bx - x1)
-    o3 = hdx * (y1 - ay) - hdy * (x1 - ax)
-    o4 = hdx * (y2 - ay) - hdy * (x2 - ax)
-    crossing = (o1 * o2 < 0) & (o3 * o4 < 0)
-    return np.where(crossing, 0.0, d)
+    return _kernels().axis_distances(x1, y1, x2, y2, ax, ay, bx, by)
 
 
 def _pair_floor(config, net_id, layer=None):
