@@ -1607,9 +1607,9 @@ def _nets_of(sj, routed):
     return {n.name for n in pcb.nets.values() if n.name and keys.get(n.name, n.name) in its}
 
 
-#: The most lanes of a group that is laid whole a second time for what its first lay taught (_lay_taught): of 31 laid again so the groups of up to 64 took six to ten minutes each time, one of 89
-#: twenty-five, with its remedies, and the rest of its board did not come within the hour
-LAID_AGAIN = 64
+#: The most lanes of a group that is laid whole a second time for what its first lay taught (_lay_taught): one of 230 took eleven minutes for it on an M6, with its remedies, and its board
+#: came whole in under half of the hour
+LAID_AGAIN = 256
 
 
 def _lay_taught(lay, work, name, env, log, refs=()):

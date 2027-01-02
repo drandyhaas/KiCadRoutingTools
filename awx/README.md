@@ -1149,7 +1149,7 @@ only where it grades strictly better -- nets open, violations, pads walled
 in; a pocket it still leaves over-full is named in its grade. Where that lay
 is the better one and leaves a pocket elsewhere, whose pads the lesson did not
 have, the group is laid once more with both: each lay has to be better than the
-last. A group of more than `LAID_AGAIN` lanes (64) is not laid again: its second
+last. A group of more than `LAID_AGAIN` lanes (256) is not laid again: its second
 lay would take as long as the first. A pocket the board came with is named and teaches
 nothing (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`,
 `tests/test_622_lay_teaches_the_field.py`).
