@@ -12,7 +12,8 @@ should not carry one at all (`rotate_frame.frame_copy`).
 On the in-repo orangecrab board, with a real obstacle map in the cache:
   1. `flip_frame.to_front_frame` and `rotate_frame.to_axis_aligned_frame`
      both copy the board;
-  2. the copy has no `_rescue_map_cache`, the original keeps its own;
+  2. the copy has no `_rescue_map_cache`, nor the pieces of its pours as the
+     compiled router floods them (`_valid_islands`), the original keeps its own;
   3. run state the fanout reads survives: `_copper_epoch` and the
      `_fanout_all_foreign_immovable` flag a rescue sets before it calls in;
   4. a board its caller needs no more (`own`) is turned over itself, no copy
@@ -26,6 +27,8 @@ import io
 import os
 import sys
 from collections import OrderedDict
+
+import numpy as np
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
@@ -59,6 +62,8 @@ def main():
     with contextlib.redirect_stdout(io.StringIO()):
         omap = build_base_obstacle_map(pcb, cfg, [nid])
     pcb._rescue_map_cache = OrderedDict({(nid,): (omap, None, None)})
+    from routing_utils import _kernels
+    pcb._valid_islands = {}, {}, {1: (None, _kernels().PourGround([np.array([(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)])], 0.2))}
     pcb._copper_epoch = 7
     pcb._fanout_all_foreign_immovable = True
 
@@ -75,8 +80,8 @@ def main():
         if rp is None:
             continue
         print(f'2./3. {name}: what the copy carries')
-        check(f'{name}: the copy carries no rescue cache',
-              not hasattr(rp, '_rescue_map_cache'))
+        check(f'{name}: the copy carries no rescue cache and no pieces of pours',
+              not hasattr(rp, '_rescue_map_cache') and not hasattr(rp, '_valid_islands'))
         check(f'{name}: the copy keeps the run state',
               getattr(rp, '_copper_epoch', None) == 7
               and getattr(rp, '_fanout_all_foreign_immovable', None) is True)

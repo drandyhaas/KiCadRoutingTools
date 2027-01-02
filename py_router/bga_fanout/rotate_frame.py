@@ -25,14 +25,19 @@ from typing import Callable, Tuple
 from kicad_parser import PCBData
 
 
+#: ...whose names do not say so: a pour's pieces as the compiled router floods them (pour_guard), what was read of the paste's openings and of the parts'
+#: capacitors, and the rescue's searches that found nothing, all of which only the board as it stands answers for
+_RUN_CACHES = ('_valid_islands', '_paste_own_pad_lift', '_paste_shape_index', '_paste_net_index', '_decap_view', '_asked_in_vain')
+
+
 def _is_run_cache(name: str) -> bool:
     """A board attribute that caches something DERIVED from the board as it
-    stands: the router's `_..._cache` / `_..._memo` attributes and the plane
-    fill models (`plane_fill_model`'s two). Run state -- epochs, ledgers,
-    flags a caller sets for the fanout it calls -- is not one."""
+    stands: the router's `_..._cache` / `_..._memo` attributes, `_RUN_CACHES`
+    and the plane fill models (`plane_fill_model`'s two). Run state -- epochs,
+    ledgers, flags a caller sets for the fanout it calls -- is not one."""
     from plane_fill_model import _CACHE_ATTR, _NC_ATTR
     return (name.startswith('_') and ('_cache' in name or '_memo' in name)) \
-        or name in (_CACHE_ATTR, _NC_ATTR)
+        or name in (*_RUN_CACHES, _CACHE_ATTR, _NC_ATTR)
 
 
 def frame_copy(pcb_data: PCBData) -> PCBData:
