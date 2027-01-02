@@ -17,8 +17,12 @@ resistor -> IC pins) are routed as a CHAIN of terminals:
 """
 from __future__ import annotations
 
+import functools
+import importlib.machinery
 import importlib.util
 import math
+import os
+import sys
 from itertools import permutations
 from typing import List, Optional, Tuple
 
@@ -135,6 +139,24 @@ def _oriented(terminal: Tuple[Pad, Pad], pair: DiffPairNet) -> Tuple[Pad, Pad]:
     return terminal
 
 
+@functools.lru_cache(maxsize=1)
+def _assignment():
+    """scipy's linear_sum_assignment out of its own compiled file where that is found: by its package all of scipy.optimize is loaded with it, 0.17 s of each step
+    that asks which nets of a board are a pair"""
+    if 'scipy.optimize' not in sys.modules:
+        try:
+            import scipy
+            path = next(p for s in importlib.machinery.EXTENSION_SUFFIXES for p in [os.path.join(scipy.__path__[0], 'optimize', '_lsap' + s)] if os.path.exists(p))
+            spec = importlib.util.spec_from_file_location('_lsap', path)
+            alone = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(alone)
+            return alone.linear_sum_assignment
+        except Exception:               # (another scipy keeps it elsewhere)
+            pass
+    from scipy.optimize import linear_sum_assignment
+    return linear_sum_assignment
+
+
 def _min_cost_matching(cost: List[List[float]]) -> List[Tuple[int, int]]:
     """Minimum-total-cost bipartite matching of a rectangular cost matrix
     (rows x cols). Returns min(rows, cols) (row, col) index pairs, each row and
@@ -148,8 +170,7 @@ def _min_cost_matching(cost: List[List[float]]) -> List[Tuple[int, int]]:
         return []
     if HAS_SCIPY:
         import numpy as np
-        from scipy.optimize import linear_sum_assignment    # (0.15 s of every start, where few runs match anything)
-        ri, ci = linear_sum_assignment(np.array(cost, dtype=float))
+        ri, ci = _assignment()(np.array(cost, dtype=float))
         return list(zip(ri.tolist(), ci.tolist()))
 
     # No scipy: brute-force the smaller side over the larger. Pad counts per net

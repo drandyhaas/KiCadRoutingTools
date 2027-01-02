@@ -1489,7 +1489,7 @@ class PCBData:
         the part is drawn (net_tie_exempt_pad_ids has the pairs it ties)."""
         pairs = getattr(self, '_overlaid_pads', None)
         if pairs is None:
-            from check_drc import _pad_has_no_copper, pad_copper_gap
+            from check_drc import _pad_has_no_copper, _pad_copper_box, pad_copper_gap
             from geometry_utils import UnionFind
             from net_queries import expand_pad_layers
             copper = list(self.board_info.copper_layers) if self.board_info else []
@@ -1512,21 +1512,23 @@ class PCBData:
                     if not on or _pad_has_no_copper(p):
                         continue
                     # (the half diagonal: a tilted pad's box is wider than its sides)
-                    r = math.hypot(p.size_x, p.size_y) / 2.0
+                    r, box = math.hypot(p.size_x, p.size_y) / 2.0, _pad_copper_box(p)
                     cells = [(i, j)
                              for i in range(int((p.global_x - r) // cell), int((p.global_x + r) // cell) + 1)
                              for j in range(int((p.global_y - r) // cell), int((p.global_y + r) // cell) + 1)]
-                    for other, q, theirs, rq in {id(e[1]): e for c in cells for e in grid.get(c, ())}.values():
+                    for other, q, theirs, rq, at in {id(e[1]): e for c in cells for e in grid.get(c, ())}.values():
                         if (other == key or q.net_id == p.net_id or not on & theirs
                                 or apart(p.net_id, q.net_id)
                                 or math.hypot(p.global_x - q.global_x, p.global_y - q.global_y) > r + rq
+                                # (the boxes round the two beside each other: no outline is measured)
+                                or max(box[0] - at[2], at[0] - box[2], box[1] - at[3], at[1] - box[3]) > 0.0
                                 or pad_copper_gap(p, q) > 0.0):
                             continue
                         for a, b in ((p, q), (q, p)):
                             if a.net_id:
                                 pairs.setdefault(a.net_id, {}).setdefault(id(b), ([], b))[0].append(a)
                     for c in cells:
-                        grid.setdefault(c, []).append((key, p, on, r))
+                        grid.setdefault(c, []).append((key, p, on, r, box))
             self._overlaid_pads = pairs
         return pairs.get(net_id, {})
 

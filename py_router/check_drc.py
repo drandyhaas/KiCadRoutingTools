@@ -1182,6 +1182,17 @@ def _pad_reach_box(pad):
     return (pad.global_x - r, pad.global_y - r, pad.global_x + r, pad.global_y + r)
 
 
+def _pad_copper_box(pad):
+    """The box round a pad's copper as `_pad_copper_core` has it, a hair larger: `_pad_reach_box` is the one round its circumscribed circle."""
+    xs, ys = zip(*(q for poly in getattr(pad, 'polygons', None) or () for q in poly or ())) if any(getattr(pad, 'polygons', None) or ()) else ((), ())
+    if xs:
+        return min(xs) - _GRID_EPS, min(ys) - _GRID_EPS, max(xs) + _GRID_EPS, max(ys) + _GRID_EPS
+    turn = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
+    c, s = abs(math.cos(turn)), abs(math.sin(turn))
+    hx, hy = (pad.size_x * c + pad.size_y * s) / 2.0 + _GRID_EPS, (pad.size_x * s + pad.size_y * c) / 2.0 + _GRID_EPS
+    return pad.global_x - hx, pad.global_y - hy, pad.global_x + hx, pad.global_y + hy
+
+
 def _build_graphic_unification(pcb_data):
     """Set the module-level map `check_drc` reads. See `graphic_effective_nets`."""
     global _GRAPHIC_EFFECTIVE_NETS, _GRAPHIC_OWN_PAD_NETS, _FOOTPRINT_OWN_COPPER_NETS, _GRAPHIC_BRIDGES
