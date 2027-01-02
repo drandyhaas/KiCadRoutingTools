@@ -752,7 +752,11 @@ widened only where it keeps its clearance from every other net's copper at
 the minimum, as KiCad grades it (a shortfall inside KiCad's DRC epsilon is
 no reason to ship the piece narrow); one that would not stays at its width, as the console says. A track
 already narrower than the width the run draws its net at was necked to keep
-a clearance and stays as it is, as does locked and input copper. Every
+a clearance and stays as it is, as does locked and input copper. A minimum
+that asks for just the run's own width binds no track of the run, and holds
+where a later step would go narrower: the rungs of a rescue, of the last
+escalation and of a fine-pitch tap take the regions of their own width, so a
+gap is closed at the minimum inside the region or stays open. Every
 track the run ships below a region's minimum (rule, net, layer, count) is
 listed in JSON_SUMMARY `area_width_shortfalls`: KiCad grades each as a
 track_width error. This

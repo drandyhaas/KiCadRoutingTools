@@ -338,7 +338,10 @@ connected either way. Both members are narrowed together -- one width, on a
 centreline map built for it -- from one grid step under the widest layer width down
 to the fab floor, on each layer raised to what a rule of the board asks of a member
 there, widest first; the first width that routes is kept. A pair that fits at no
-width the rules allow stays single-ended, and the run names the rules (`width_held`
+width the rules allow is asked for as two lines side by side at its full width (the
+last resort of a pair without a coupled middle, which on such a run waits until every
+narrower width was tried). Where that is no cheaper than each line by itself it stays
+single-ended, and the run names the rules (`width_held`
 in its `pair_reports[]` record: `layers`, `min`, `rule`). Then every centreline edge where
 the full-width pair fits goes back to the layer width: the full pair's centreline is
 free there on the full-width map and both full-width members clear every foreign pad,
