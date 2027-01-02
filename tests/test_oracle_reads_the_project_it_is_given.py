@@ -24,6 +24,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
 GIVEN = []      # [(the project's own mark, the rules)] of each call
+BOARD = ('(kicad_pcb (version 20260206) (generator "pcbnew") (layers (0 "F.Cu" signal) (2 "B.Cu" signal))\n'
+         ' (zone (net "G") (layer "F.Cu") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9)))))\n')
 
 
 def python(argv, **_k):
@@ -41,7 +43,7 @@ def main():
 
     def put(folder, name, **files):
         os.makedirs(folder, exist_ok=True)
-        for ext, text in dict(files, kicad_pcb='(kicad_pcb (version 20260206) (generator "pcbnew"))').items():
+        for ext, text in dict(files, kicad_pcb=BOARD).items():
             with open(os.path.join(folder, f'{name}.{ext}'), 'w', encoding='utf-8') as f:
                 f.write(text)
         return os.path.join(folder, f'{name}.kicad_pcb')
