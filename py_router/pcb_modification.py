@@ -8530,18 +8530,23 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
                         def held(poly, leg_pos):
                             tl, pl = _legsets(poly, leg_pos)
+                            # {(which line or pad, which leg): how near the two come}: many stretches of the chain ask of the same legs
+                            to_line, to_pad = {}, {}
+
+                            def nearest(of, k, i, j, off):
+                                """the least OFF of the thing K from the legs I to J - 1, kept in OF"""
+                                return min(of[k, p] if (k, p) in of else of.setdefault((k, p), off(*poly[p], *poly[p + 1])) for p in range(i, j))
 
                             def span_free(i, j):
                                 ax, ay = poly[i]
                                 bx, by = poly[j]
                                 owed.clear()
-                                for line, half, r, legs in tl:
+                                for k, (line, half, r, legs) in enumerate(tl):
                                     if any(i <= p < j for p in legs):
                                         off = min(_pt_seg_dist(ax, ay, *line), _pt_seg_dist(bx, by, *line))
                                         if off >= r:
                                             return False
-                                        near = off if off <= half + near_tol else min(
-                                            segment_to_segment_distance(*poly[p], *poly[p + 1], *line) for p in range(i, j))
+                                        near = off if off <= half + near_tol else nearest(to_line, k, i, j, lambda *leg: segment_to_segment_distance(*leg, *line))      # noqa: B023
                                         if off > near + near_tol:
                                             owed.append((line, max(half, near)))
                                 # Pad touches are exempt only when the pad EXACTLY
@@ -8549,13 +8554,12 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                                 # radius "near the endpoint" test waived mid-span pad
                                 # contacts on big rect pads (anyshake GNDA: C75/C76
                                 # stranded, masked in-pass by pour outline credit).
-                                for pad, legs in pl:
+                                for k, (pad, legs) in enumerate(pl):
                                     if any(i <= p < j for p in legs):
                                         off = min(point_to_pad_distance(ax, ay, pad), point_to_pad_distance(bx, by, pad))
                                         if off > w / 2.0 + near_tol:
                                             return False
-                                        near = off if off <= near_tol else min(
-                                            segment_to_pad_copper_distance(*poly[p], *poly[p + 1], pad) for p in range(i, j))
+                                        near = off if off <= near_tol else nearest(to_pad, k, i, j, lambda *leg: segment_to_pad_copper_distance(*leg, pad))      # noqa: B023
                                         if off > near + near_tol:
                                             owed.append((pad, near))
                                 return True
