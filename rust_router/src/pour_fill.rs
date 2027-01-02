@@ -15,7 +15,7 @@ use numpy::{ndarray::Array2, PyArray2, PyReadonlyArray2};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An outline goes counterclockwise, a hole clockwise; nm.
 pub(crate) type Ring = Vec<Pt>;
@@ -249,10 +249,13 @@ impl Rows {
     fn left(&self, p: Pt, skip: u32) -> Option<(f64, u32, u32, bool)> {
         let k = self.row(p.1);
         let mut best: Option<(f64, u32, u32, bool)> = None;
+        let mut lean = 0.0;
         for &(a, b, q, i) in &self.side[self.first[k] as usize..self.first[k + 1] as usize] {
             if q == skip || (a.1 > p.1) == (b.1 > p.1) { continue; }
-            let x = a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1);
-            if x <= p.0 && best.map_or(true, |t| x > t.0) { best = Some((x, q, i, a.1 > b.1)); }
+            let m = (b.0 - a.0) / (b.1 - a.1);
+            let x = a.0 + (b.0 - a.0) * ((p.1 - a.1) / (b.1 - a.1));
+            // (of two that meet at the height of p the one that is the nearer just past it)
+            if x <= p.0 && best.map_or(true, |t| x > t.0 || x == t.0 && m > lean) { best = Some((x, q, i, a.1 > b.1)); lean = m; }
         }
         best
     }
@@ -835,6 +838,12 @@ impl Board {
             let on = self.hang(&fills, Some(z.net));
             if let Some(f) = self.kept(z, fills[i].as_ref().unwrap(), &on[i]) { fills[i] = Some(f); }
             lost[i] = true;
+        }
+        // (of two pours of one net the first was settled beside what the second had before)
+        let twins: BTreeSet<i32> = (0..n).filter(|&i| lost[i] && self.zones.iter().enumerate().any(|(j, o)| j != i && o.net == self.zones[i].net && o.layer == self.zones[i].layer)).map(|i| self.zones[i].net).collect();
+        for net in twins {
+            let on = self.hang(&fills, Some(net));
+            for i in 0..n { if lost[i] && self.zones[i].net == net { if let Some(f) = self.kept(&self.zones[i], fills[i].as_ref().unwrap(), &on[i]) { fills[i] = Some(f); } } }
         }
         // whatever became of a fill since it was made, no copper of another net lies in it or nearer than it may
         for &i in &rank {

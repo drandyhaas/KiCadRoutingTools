@@ -1126,14 +1126,23 @@ impl Ground {
         if twice {
             cuts.resize_with(tips.len(), || None);
             let upper = |k: u32| self.shapes[self.sides[pieces[k as usize].side as usize].of as usize].class & UPPER != 0;
+            let sharp = |t: u32| t != NONE && tips[t as usize].to == NONE && !upper(tips[t as usize].part) && !upper(succ[tips[t as usize].part as usize]);
             for i in 0..tips.len() {
-                let t = &tips[i];
-                if t.to != NONE || upper(t.part) || upper(succ[t.part as usize]) { continue; }
-                let Some(c) = self.cut(pieces, &succ, &pred, &tip, t) else { continue };
+                if !sharp(i as u32) || cuts[i].is_some() { continue; }
+                // (a corner whose cut reaches past the next one is cut together with that: the end of a part of D hardly wider than nothing)
+                let (mut c, mut last) = (self.cut(pieces, &succ, &pred, &tip, &tips, &[i as u32]), vec![i as u32]);
+                while c.is_none() && last.len() < 4 {
+                    let t = tip[succ[tips[last[last.len() - 1] as usize].part as usize] as usize];
+                    if !sharp(t) || last.contains(&t) || cuts[t as usize].is_some() { break; }
+                    last.push(t);
+                    c = self.cut(pieces, &succ, &pred, &tip, &tips, &last);
+                }
+                let Some(c) = c else { continue };
                 if c.lost.iter().any(|&k| run[k as usize] != (0.0, 1.0)) || c.end.1 <= run[c.end.0 as usize].0 || c.start.1 >= run[c.start.0 as usize].1 { continue; }
                 for &k in &c.lost { run[k as usize] = (1.0, 0.0); }
                 run[c.end.0 as usize].1 = c.end.1;
                 run[c.start.0 as usize].0 = c.start.1;
+                for &t in &last[1..] { cuts[t as usize] = Some(Cut { lost: vec![], end: c.end, start: c.start, top: None, path: vec![] }); }
                 cuts[i] = Some(c);
             }
             // what is left of a piece of D may have become too small: it goes, and a neck that led to it is a corner again
@@ -1236,17 +1245,21 @@ impl Ground {
         for j in (1..n).rev() { let w = turned(u, j as f64 * step); e.push((q.0 + self.r * w.0, q.1 + self.r * w.1)); }
     }
 
-    /// The corner t of D after a second opening. Its arc was a polygon; its sides moved in by r pass the corner at a little distance,
-    /// those at the two ends of the arc before all others, and cut it off: what is left are corners of their own, each with its arc.
-    fn cut(&self, pieces: &[Piece], succ: &[u32], pred: &[u32], tip: &[u32], t: &Tip) -> Option<Cut> {
+    /// The corner `of[0]` of D after a second opening, or some that follow each other so close that they are cut as one. Its arc was a
+    /// polygon; its sides moved in by r pass the corner at a little distance, those at the two ends of the arc before all others, and
+    /// cut it off: what is left are corners of their own, each with its arc.
+    fn cut(&self, pieces: &[Piece], succ: &[u32], pred: &[u32], tip: &[u32], tips: &[Tip], of: &[u32]) -> Option<Cut> {
         let (r, step) = (self.r, 2.0 * PI / self.arc);
-        let u2 = (-t.n2.0, -t.n2.1);
+        let (t, end) = (&tips[of[0] as usize], &tips[of[of.len() - 1] as usize]);
         let n = (t.turn / step - 1e-9).ceil().max(1.0);
-        let h = t.turn.min(step) / 2.0;
-        // the two sides' directions, and how far past the corner they come
-        let mut line = vec![(turned(u2, h), h, r * (1.0 - h.cos()))];
-        if n > 1.0 { let h = (t.turn - (n - 1.0) * step) / 2.0; line.push((turned(u2, t.turn - h), t.turn - h, r * (1.0 - h.cos()))); }
-        let over = |p: Pt, j: usize| (p.0 - t.q.0) * line[j].0.0 + (p.1 - t.q.1) * line[j].0.1 + line[j].2;
+        // the two sides: the direction of each, how far past its corner it comes, and that corner
+        let h = end.turn.min(step) / 2.0;
+        let mut line = vec![(turned((-end.n2.0, -end.n2.1), h), end.q, r * (1.0 - h.cos()))];
+        if n > 1.0 || of.len() > 1 {
+            let h = if n > 1.0 { (t.turn - (n - 1.0) * step) / 2.0 } else { t.turn.min(step) / 2.0 };
+            line.push((turned((-t.n2.0, -t.n2.1), t.turn - h), t.q, r * (1.0 - h.cos())));
+        }
+        let over = |p: Pt, j: usize| (p.0 - line[j].1.0) * line[j].0.0 + (p.1 - line[j].1.1) * line[j].0.1 + line[j].2;
         let ends = |k: u32| { let p = &pieces[k as usize]; (self.back(self.place(p.side, p.t0)), self.back(self.place(p.side, p.t1))) };
         let mut lost = vec![];
         // along D's edge from the corner to where it is not cut off: the part, the place on it, by which of the two
@@ -1269,10 +1282,21 @@ impl Ground {
             None
         };
         let (k1, s1, j1, x1) = out(t.part, false)?;
-        let (k2, s2, j2, x2) = out(succ[t.part as usize], true)?;
+        let (k2, s2, j2, x2) = out(succ[end.part as usize], true)?;
+        if of.len() > 1 {
+            if j1 != 1 || j2 != 0 { return None; }
+            // (all that lies between them goes: else they are corners apart)
+            let mut k = succ[t.part as usize];
+            while k != succ[end.part as usize] {
+                let (a, b) = ends(k);
+                if !(0..2).any(|j| over(a, j) > 0.0 && over(b, j) > 0.0) { return None; }
+                lost.push(k);
+                k = succ[k as usize];
+            }
+        }
         if j1 < j2 { return None; }
         // (past the ends of the arc's side the knock-out's own edge holds)
-        let on = |x: Pt, j: usize| ((x.0 - t.q.0) * line[j].0.1 - (x.1 - t.q.1) * line[j].0.0).abs() <= r * (1.0 - line[j].2 / r).acos().sin();
+        let on = |x: Pt, j: usize| ((x.0 - line[j].1.0) * line[j].0.1 - (x.1 - line[j].1.1) * line[j].0.0).abs() <= r * (1.0 - line[j].2 / r).acos().sin();
         if !on(x1, j1) || !on(x2, j2) { return None; }
         let at = |v: Pt, w: Pt| (v.0 + r * w.0, v.1 + r * w.1);
         let angle = |w1: Pt, w2: Pt| (w2.0 * w1.1 - w2.1 * w1.0).atan2(w1.0 * w2.0 + w1.1 * w2.1);
@@ -1283,10 +1307,11 @@ impl Ground {
         path.push(at(x1, m1));
         let mut top = None;
         if j1 != j2 {
-            let (s1, s2) = (-line[j1].2, -line[j2].2);
+            let (q1, q2) = (line[j1].1, line[j2].1);
+            let (s1, s2) = (-line[j1].2, (q2.0 - q1.0) * m2.0 + (q2.1 - q1.1) * m2.1 - line[j2].2);
             let d = m1.0 * m2.1 - m1.1 * m2.0;
             if d.abs() < 1e-9 { return None; }
-            let v = (t.q.0 + (s1 * m2.1 - s2 * m1.1) / d, t.q.1 + (m1.0 * s2 - m2.0 * s1) / d);
+            let v = (q1.0 + (s1 * m2.1 - s2 * m1.1) / d, q1.1 + (m1.0 * s2 - m2.0 * s1) / d);
             path.push(at(v, m1));
             self.round(v, m2, angle(m1, m2), &mut path);
             path.push(at(v, m2));
@@ -1318,11 +1343,10 @@ impl Ground {
     /// KiCad goes through the corners in its `order`; what it joins it does not touch again, nor the corners next to them in the list
     /// of their outline (its last and its first are not next to each other there), and never joins the last corner of one outline to
     /// the first of another. What is passed over so grows together all the same where the arcs of r overlap, unless the pour is
-    /// opened `twice`, which parts it again. (In such a pour two corners further apart than those arcs reach are joined or not by
-    /// what does not show here: they are left apart, so that no connection is claimed that is not there.)
+    /// opened `twice`, which parts it again.
     #[allow(clippy::too_many_arguments)]
     fn join(&self, pieces: &[Piece], succ: &[u32], pred: &[u32], tip: &[u32], order: &[Vec<u32>], tips: &mut [Tip], least: f64, twice: bool) {
-        let w = if twice { 2.0 * self.r } else { least };
+        let w = least;
         let cell = |q: Pt| ((q.0 / w).floor() as i64, (q.1 / w).floor() as i64);
         let mut by: Vec<(i64, i64, u32)> = tips.iter().enumerate().filter(|(_, a)| a.turn > BEND).map(|(i, a)| { let c = cell(a.q); (c.0, c.1, i as u32) }).collect();
         by.sort_unstable();
