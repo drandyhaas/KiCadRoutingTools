@@ -632,14 +632,14 @@ class _Rows:
                     self.forbidden.setdefault(id(a), (a, []))[1].append(r)
 
     def areas(self):
-        its = [a for a, _ in self.forbidden.values() if self.meant(a.net_id) and not getattr(a, 'graphic', False)]
+        """The rows of what `not_allowed` was told of: how far a track or via reaches into an area, and the rule that forbids it"""
+        its = [(a, found) for a, found in self.forbidden.values() if self.meant(a.net_id) and not getattr(a, 'graphic', False)]
         if not its:
             return
-        layers = [l for l in self.pcb.board_info.copper_layers or () if l.endswith('.Cu')]
-        tracks, vias = [a for a in its if hasattr(a, 'start_x')], [a for a in its if not hasattr(a, 'start_x')]
-        self.bad += cd.keepout_census(self.pcb, layers, tol=cd._grade_tol(self.clearance, self.margin), segments=tracks, vias=vias)
-        for a, found in self.forbidden.values():
-            by = next((r for r in found if r['by'][0] == 'rule'), None)
-            if by is not None and a in its:
-                row = {'type': 'items-not-allowed', 'item': 'track', 'layer': a.layer, 'seg_loc': self.ends(a)} if hasattr(a, 'start_x') else {'type': 'items-not-allowed', 'item': 'via', 'layer': ','.join(via_copper_layers(a, layers)), 'via_loc': (a.x, a.y)}
-                self.bad.append(dict(row, net1=self.net(a.net_id), rule=by['by'][1], severity=by['by'][2]))
+        tracks, vias = ([a for a, _ in its if hasattr(a, 'start_x') is track] for track in (True, False))
+        self.bad += cd.keepout_census(self.pcb, self.layers, tol=cd._grade_tol(self.clearance, self.margin), segments=tracks, vias=vias)
+        for a, found in its:
+            for _what, rule, severity in (r['by'] for r in found if r['by'][0] == 'rule'):
+                row = dict(item='track', layer=a.layer, seg_loc=self.ends(a)) if hasattr(a, 'start_x') else dict(item='via', layer=','.join(via_copper_layers(a, self.layers)), via_loc=(a.x, a.y))
+                self.bad.append({'type': 'items-not-allowed', **row, 'net1': self.net(a.net_id), 'rule': rule, 'severity': severity})
+                break
