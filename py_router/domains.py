@@ -138,13 +138,15 @@ _KEPT = collections.OrderedDict()       # (_kept) {what something is made of: wh
 KEPT = 200
 
 
-def _kept(key, make):
+def _kept(key, make, of_pads=True):
     """What MAKE gives, KEPT under its KEY. Every sub-run of a step asks for the ground beside the other sides, on a board of two hundred routes some 180 times in a chain,
-    and what lies on a layer is mostly what lay there the time before: it took a second each time, up to five on a large board"""
+    and what lies on a layer is mostly what lay there the time before: it took a second each time, up to five on a large board. What hangs on the pads and the vias alone (OF_PADS)
+    is the same for the thirty processes of a chain, step after step and check after check, and they share it"""
     if key in _KEPT:
         _KEPT.move_to_end(key)
         return _KEPT[key]
-    got = _KEPT[key] = make()
+    from kicad_parser import kept
+    got = _KEPT[key] = kept(lambda: ('domains', key), make) if of_pads else make()
     while len(_KEPT) > KEPT:
         _KEPT.popitem(last=False)
     return got
@@ -229,7 +231,7 @@ class Domains(list):
             shape = shapely.intersection(shapely.difference(_united(off), own, grid_size=GRID_MM), around, grid_size=GRID_MM)
             return _united(shapely.Polygon(g.exterior, [r for r in g.interiors if own.intersects(shapely.Polygon(r))]) for g in getattr(shape, 'geoms', [shape])
                            if g.geom_type == 'Polygon' and not g.is_empty)
-        return {layer: _kept((self._name, mine, share, layer, _told(*((self.apart(mine, k), its) for k, its in on.items()))), lambda: near(layer))        # noqa: B023
+        return {layer: _kept((self._name, mine, share, layer, _told(*((self.apart(mine, k), its) for k, its in on.items()))), lambda: near(layer), layer is None)        # noqa: B023
                 for layer, on in laid.items()}
 
     def closest(self, a, b):
