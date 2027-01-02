@@ -17,7 +17,7 @@ FLAGS = ['--ac-couple-match', '--length-match-tolerance', str(TOL), *GRID]
 KEY = 'ac-chain:DPA+DPB'
 
 
-def _board(d, tail=1.36):
+def _board(d, tail=1.36, locked=True):
     """The chain's board with copper of its own off the lanes: a track of `tail` mm from DPB_N's last
     pad on, which leads to nothing. (The router left such an end itself once; its pairs have none now.)"""
     board = Path(d) / 'in.kicad_pcb'
@@ -25,7 +25,7 @@ def _board(d, tail=1.36):
                Path(ROOT) / 'kicad_files/cap_chain.kicad_pcb', board], accept=True)
     text = board.read_text(encoding='utf-8').rstrip()
     net = next(i for i, n in parse_kicad_pcb(str(board)).nets.items() if n.name == 'DPB_N')
-    board.write_text(f'{text[:-1]}  (segment (start 25.225 17.54) (end 25.225 {17.54 + tail:g}) (width 0.15) (locked yes) '
+    board.write_text(f'{text[:-1]}  (segment (start 25.225 17.54) (end 25.225 {17.54 + tail:g}) (width 0.15) {"(locked yes) " if locked else ""}'
                      f'(layer "F.Cu") (net {net}))\n)\n', encoding='utf-8')
     return str(board)
 
@@ -92,8 +92,10 @@ def test_lane_guards():
                '--nets', *NETS, '--layers', 'F.Cu', 'B.Cu', '--diff-pair-intra-match', *FLAGS]
         run_check([*cmd, *LANES[:3]], refuse='Missing --diff-pair-intra-lane for DPB_P', code=2)
         run_check([*cmd, *LANES[:-1], 'DPB_N=C2.99:J2.2'], refuse='C2.99 names 0', code=2)
-        run_check([*cmd, *LANES, '--polarity-swap-nets', 'DPB*'],
-                  refuse='overlaps the named AC lane on DPB', code=2)
+        with tempfile.TemporaryDirectory() as free:      # (a locked net's pads are not swapped at all)
+            at = cmd.index(src)
+            run_check([*cmd[:at], _board(free, locked=False), *cmd[at + 1:], *LANES, '--polarity-swap-nets', 'DPB*'],
+                      refuse='overlaps the named AC lane on DPB', code=2)
         assert not (Path(d) / 'out.kicad_pcb').exists()
         Path(src).with_suffix('.kicad_dru').write_text(
             '(version 1)\n(rule "data skew" (condition "A.inDiffPair(\'DPA*\')") '
