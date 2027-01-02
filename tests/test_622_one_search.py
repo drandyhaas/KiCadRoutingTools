@@ -359,16 +359,20 @@ check('11. drawn in two steps where nothing stands beside it, or a via that shut
 
 # (a passage two lanes fit in: the third puts off the one that costs least; one it does not use, or with room, nobody)
 
-there = lambda *g: ('F', 0, 0, 0, 0, {'mid': ('F', False, 0.0, (), {('F', i): 2 for i in g})})        # noqa: E731
-fake = types.SimpleNamespace(lanes={k: OS.Lane(k, 0, [], 0) for k in 'abcd'}, way={'a': there(1), 'b': there(1, 2), 'c': None, 'd': there(2)}, p={'a': 3.0, 'b': 5.0, 'd': 1.0}, _through=None, strips=False)
-fake.through, fake.lanes_laid = lambda: OS.Search.through(fake), lambda: [(k, w) for k, w in fake.way.items() if w is not None]
+there = lambda *g: ('F', ('F', 'F'), 0, 0, (0, 0), {'mid': ('F', False, 0.0, (), {('F', i): 2 for i in g}), 'on': (), 'thru': None})        # noqa: E731
+flat = types.SimpleNamespace(place=lambda *a: [])
+passages = lambda: dict(_through={}, _load={}, _mids={}, _under={}, _rank={}, strips=False)         # noqa: E731  (the lanes as they stand: Search.stands_in)
+fake = types.SimpleNamespace(lanes={k: OS.Lane(k, 0, [], 0) for k in 'abcd'}, way={'a': there(1), 'b': there(1, 2), 'c': None, 'd': there(2)}, p={'a': 3.0, 'b': 5.0, 'd': 1.0},
+                             gap_of=dict.fromkeys('abcd', flat), **passages())
+for k in fake.lanes:
+    OS.Search.stands_in(fake, k)
 fake.too_many = lambda *its: OS.Search.too_many(fake, *its)
 check('12. a full passage: the one that costs least is put off; with room in it, nobody', OS.Search.full(fake, {('F', 1): 2}, 'c') == {'a'} and OS.Search.full(fake, {('F', 1): 3}, 'c') == set()
       and OS.Search.full(fake, {('F', 1): 2}, 'a') == set() and OS.Search.full(fake, {('F', 1): 1}, 'c') == {'a', 'b'} and OS.Search.full(fake, {}, 'c') == set())
 
 # (who stands in each passage is listed once a change: lanes laid, taken off, laid by another way and counted dearer, a hundred times over, and each time asked against the list made anew)
-Z = types.SimpleNamespace(_laid=None, _through=None, _still=(None, {}), moved=[], untold={}, bus_of=lambda k: 0, changed=lambda k: OS.Search.changed(Z, k), while_still=lambda *its: OS.Search.while_still(Z, *its), lanes_laid=lambda: OS.Search.lanes_laid(Z), strips=False, through=lambda: OS.Search.through(Z), too_many=lambda *its: OS.Search.too_many(Z, *its), off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
-                          p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None)
+Z = types.SimpleNamespace(_laid=None, _still=(None, {}), moved=[], untold={}, bus_of=lambda k: 0, changed=lambda k: OS.Search.changed(Z, k), while_still=lambda *its: OS.Search.while_still(Z, *its), lanes_laid=lambda: OS.Search.lanes_laid(Z), gap_of=dict.fromkeys('abcdef', flat), stands_in=lambda k: OS.Search.stands_in(Z, k), too_many=lambda *its: OS.Search.too_many(Z, *its), off_grid={}, off_vias={}, cu={}, way={}, fellows_of={}, byte_of={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
+                          p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None, **passages())
 rng_, bad_ = np.random.default_rng(5), []
 
 
@@ -395,7 +399,7 @@ for _n in range(100):
         at = {('F', int(g)): float(rng_.choice([1.0, 2.5, 3.5, 5.0])) for g in rng_.choice(4, 2, replace=False)}
         if OS.Search.full(Z, at, but) != anew(at, but):
             bad_.append((_n, but, at))
-check('12. ...and after every change of who stands where', not bad_ and Z._through is not None, bad_[:2])
+check('12. ...and after every change of who stands where', not bad_ and len(Z._through) > 2, bad_[:2])
 
 # (the counts as the search left them, put back after every one was set to one: the prices of every place to the digit)
 Q.set_('L', w)

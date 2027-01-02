@@ -351,11 +351,10 @@ class Buses:
             if vs and self.net(o) not in nets:
                 got[o].append((('via', o), vs, lambda vs: runs_beside(np.array([at for at, _r in vs], float), np.array([r for _at, r in vs]) - 1e-6)))
         gaps = self.gap_of[k].passing.gaps(L)
-        for name in self.through():
-            if name in gaps:
-                g, room, S = gaps[name]
-                for j in self.too_many(name, room, k):
-                    got[j].append((('gap', g), S, lambda S, g=g: lies_across(S[g:g + 1])))
+        for name in self.too_full(gaps, k):
+            g, room, S = gaps[name]
+            for j in self.too_many(name, room, k):
+                got[j].append((('gap', g), S, lambda S, g=g: lies_across(S[g:g + 1])))
         return [(self.p[o] if self.pen else self.pres, things) for o, things in got.items()]
 
     def in_between(self, k, L, free, dive):

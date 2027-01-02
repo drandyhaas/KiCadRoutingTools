@@ -609,7 +609,7 @@ def by_hand(S, T, legs, pad_):
     ls = [(OS.Lane if len(legs) == 1 else Two)('L', 100, [(S, [(legs[0][0][0][1], 0.0, [], [])], np.zeros(S.n)), (T, [], np.zeros(T.n))], 1)]
     if len(legs) == 2:
         ls[0].leg = OS.Lane('M', 101, [(S, [(legs[1][0][0][1], 0.0, [], [])], np.zeros(S.n)), (T, [], np.zeros(T.n))], 2)
-    s = OS.Search([S, T], ls, {'L': type('G', (), {'bus': 0, 'room': None, 'passing': None})()}, ['L'], log=mute, pads=[pad_])
+    s = OS.Search([S, T], ls, {'L': type('G', (), {'bus': 0, 'room': None, 'passing': None, 'place': lambda self, *_a: []})()}, ['L'], log=mute, pads=[pad_])
     s.pen, s.cu = True, {}
     end = lambda n: (legs[n], ([(1, pt(2, 5))], None))          # noqa: E731
     s.set_('L', (0.0, ('B', 'B'), end(0), None, (0, 0), {'thru': None, 'via': {}, 'on': ('B',), 'leg': (end(1),) if len(legs) == 2 else None}))

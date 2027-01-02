@@ -236,8 +236,11 @@ class Parties:
         far = self.VIA if low else g.far
         if g.end is None:
             return far
-        got = [j for j, b in self.others.items() if getattr(getattr(b, 'goal', None), 'end', None) is g.end and self.way.get(j) is not None
-               and self.way[j][2] is not None and (laid or j != k)]
+        if self._ends is None:
+            self._ends = collections.defaultdict(list)
+            for j, b in self.others.items():
+                self._ends[id(getattr(getattr(b, 'goal', None), 'end', None))].append(j)
+        got = [j for j in self._ends[id(g.end)] if self.way.get(j) is not None and self.way[j][2] is not None and (laid or j != k)]
         return far - self.VIA * (min(got, key=str) != k if laid and got else bool(got))
 
     def bears(self, o, out):

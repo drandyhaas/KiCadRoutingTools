@@ -600,7 +600,7 @@ class Fronts:
         read as shut in on its pads' layer and taken to another, by two vias that no two pins so close leave room for
         side by side. The boundary stands farther out than the stub's end by the room the lattice's vias take; that much
         of the way is the pair's own copper"""
-        key = (R.ref, skip, 'pair', p, net, other)
+        key, bare = (R.ref, skip, 'pair', p, net, other), (R.ref, skip, 'pair', p)
         if key not in self.memo:
             import types
             import fanout_from_plan as fp
@@ -609,10 +609,14 @@ class Fronts:
             at = lambda x_, y_: x_ * n_[0] + y_ * n_[1]     # noqa: E731
             stub = max(at(q.global_x, q.global_y) + (q.size_x if n_[0] else q.size_y) / 2 for q in R.pads) + R.pt / 2
             m = types.SimpleNamespace(net=net, direction=FACE_DIR[f_], exit_pt=R.xy(p), layer=R.pad_layer, kind='surface')
-            with self.given():
-                ok = fp.pair_exit_clear(self.pcb, net, other, m, reach=fp.PAIR_EXIT_REACH - max(0.0, at(*m.exit_pt) - stub),
-                                        free=self.kids, skip=skip)
-            self.memo[key] = 0 if ok else 2
+
+            def clear(net, other):
+                with self.given():
+                    return fp.pair_exit_clear(self.pcb, net, other, m, reach=fp.PAIR_EXIT_REACH - max(0.0, at(*m.exit_pt) - stub), free=self.kids, skip=skip)
+            # (asked once with no net its own: clear of everybody's copper it is clear for every pair, and hardly a place is not)
+            if bare not in self.memo:
+                self.memo[bare] = clear(-1, -1)
+            self.memo[key] = 0 if self.memo[bare] or clear(net, other) else 2
         return self.memo[key]
 
 
