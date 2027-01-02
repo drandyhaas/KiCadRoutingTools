@@ -72,6 +72,31 @@ def fill_board(board_file, out_file=None, project_from=None):
     return islands, text
 
 
+def fields(board_file, nets=(), stay=False):
+    """The fill of a board's pours, and of those on NETS the fields too that go, for they hang on no pad: ({a pour's uuid: (its net, [(layer,
+    whether the field goes, its outline)])} in the order of the file, whether it is the same with STAY and without). Outlines as in
+    `fill_board`; a pour without a uuid, or with that of one before it, goes by its place. STAY: as if none of those fields went: a pour
+    that lies under one stands beside it then."""
+    pcb = parse_kicad_pcb(board_file)
+    arrays, its, same, on = board_arrays(pcb), {}, True, set()
+    arrays['zones'][:, 8] += [4 * (stay and z.net_name in nets) for z in pcb.zones]
+    fills, rank = fill_pours(**arrays), arrays['zones'][:, 2]
+    boxes = [(*np.min(z.polygon, 0), *np.max(z.polygon, 0)) if len(z.polygon) else (math.inf,) * 4 for z in pcb.zones]
+    for i, z in enumerate(pcb.zones):
+        before = pcb.zones[i - 1]
+        if not i or z.layer in on or (z.uuid, z.polygon) != (before.uuid, before.polygon):
+            own, on = z.uuid if z.uuid and z.uuid not in its else str(i), set()
+            its[own] = z.net_name, []
+        on.add(z.layer)
+        gone = [r / NM for r in fills.gone(i)] if z.net_name in nets else []
+        if z.layer in pcb.board_info.copper_layers:
+            its[own][1].extend([(z.layer, False, r / NM) for r in fills.islands(i)] + [(z.layer, True, r) for r in gone])
+        for (x0, y0), (x1, y1) in ((r.min(0), r.max(0)) for r in gone):
+            same &= not any(rank[j] < rank[i] and o.layer == z.layer and o.net_id != z.net_id and b[0] < x1 and x0 < b[2] and b[1] < y1 and y0 < b[3]
+                            for j, (o, b) in enumerate(zip(pcb.zones, boxes)))
+    return its, same
+
+
 def fill(pcb_data, board_file=None):
     """The fill of every pour: for each of `pcb_data.zones` its pieces, for each piece its rings as (N, 2) arrays of whole
     nanometres, the outline first and then its holes. `board_file`: the file whose project and rules hold, where that is
@@ -352,7 +377,7 @@ def board_arrays(pcb_data, board_file=None):
     pads      net, its own clearance, its hole x1, y1, x2, y2, radius, the hole's clearance, layers, those it has a ring on
               whether it is used there or not, how it is joined (JOIN), its relief, spoke width and angle (NaN: as the pour says), its turn,
               whether it is round, its two sides, the middle of its copper, whether it is plated through (2: a via without its unused
-              rings, behind the pads)
+              rings, behind the pads), its angle as it is written
     forms     a pad's copper: pad, layers, kind, and for 0 a capsule x1, y1, x2, y2, radius; for 1 a rectangle its middle, half
               sides, direction, corner radius; for 2 the number of its ring
     plates    a filled drawing: its ring, layers
@@ -360,7 +385,7 @@ def board_arrays(pcb_data, board_file=None):
               as the board's edge (a line on the Margin layer)
     free      a drawing that is copper of a net as well: 0 a track or 1 a plate, its number, the net
     zones     layer, net, rank (the higher is filled first), clearance, least width, how it joins pads (JOIN; 4 a teardrop), relief, spoke width, islands (0 go, 1 stay, 2
-              go below the area), that area in mm2, the board edge's clearance
+              go below the area; 4 more: the other pours stand beside those that go all the same), that area in mm2, the board edge's clearance
     asked     see `_asked`"""
     on_edge, on_margin, bare = _in_the_file(getattr(pcb_data, 'source_path', '') or '', pcb_data.footprints)
     if board_file:
@@ -444,7 +469,7 @@ def board_arrays(pcb_data, board_file=None):
         gap = max(p.local_clearance or 0.0, hole_rule, edge_rule if _unplated_slot(p) else 0.0)
         said = [math.nan if v is None else v for v in (p.thermal_gap, p.thermal_bridge_width, p.thermal_bridge_angle)]
         pads.append((p.net_id, (p.local_clearance or 0) * NM, *hole, gap * NM, on, there, JOIN[p.zone_connection], said[0] * NM, said[1] * NM, said[2], math.radians(p.rect_rotation or 0.0),
-                     p.shape == 'circle', p.size_x * NM, p.size_y * NM, p.global_x * NM, p.global_y * NM, pad_is_plated_through(p)))
+                     p.shape == 'circle', p.size_x * NM, p.size_y * NM, p.global_x * NM, p.global_y * NM, pad_is_plated_through(p), (p.rotation or 0.0) % 360))
         held.append(p)
         alike = {}
         for l in layers:
@@ -477,7 +502,7 @@ def board_arrays(pcb_data, board_file=None):
         r, on = (v.drill or 0) * NM / 2, every if v.via_type == 'through' else mask([l for l in layers if via_on_layer(v, l)])
         forms.append((len(pads), on, 0, v.x * NM, v.y * NM, v.x * NM, v.y * NM, v.size * NM / 2, 0, 0))
         pads.append((v.net_id, 0, v.x * NM, v.y * NM, v.x * NM, v.y * NM, r, hole_rule * NM, on, on & (1 | 1 << len(layers) - 1) if bare[v.uuid] else 0, JOIN['solid'],
-                     math.nan, math.nan, math.nan, 0, True, v.size * NM, v.size * NM, v.x * NM, v.y * NM, 2))
+                     math.nan, math.nan, math.nan, 0, True, v.size * NM, v.size * NM, v.x * NM, v.y * NM, 2, 0))
         held.append(SimpleNamespace(via=v, net_id=v.net_id, global_x=v.x, global_y=v.y, size_x=v.size, size_y=v.size, drill=v.drill, local_clearance=0.0, pad_type='via'))
 
     bans = []
@@ -510,7 +535,7 @@ def board_arrays(pcb_data, board_file=None):
         return np.round(np.array(points, float) * NM)
 
     return dict(
-        tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 21), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 4), free=table(free, 3),
+        tracks=table(tracks, 7), vias=table(vias, 6), pads=table(pads, 22), forms=table(forms, 10), rings=rings, plates=table(plates, 2), bans=table(bans, 4), free=table(free, 3),
         zones=table(zones, 11), zone_rings=[[whole(q) for q in [z.polygon, *z.holes]] for z in pcb_data.zones], asked=table(_asked(pcb_data, laid, held, hole_rule, edge_rule) if ruled else [], 4),
         outlines=[whole(q) for q in outer or ()], cutouts=[whole(q) for q in cutouts],
         edges=table([(*a, *b) for a, b in on_edge or [s for q in outline for s in zip(q, [*q[1:], q[0]])] if a != b], 4) * NM,

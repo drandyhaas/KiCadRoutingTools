@@ -47,6 +47,8 @@ pub(crate) struct Pad {
     pub(crate) width: f64,
     pub(crate) angle: f64,
     pub(crate) turn: f64,
+    /// its angle as the file has it
+    pub(crate) said: f64,
     pub(crate) round: bool,
     pub(crate) size: Pt,
     pub(crate) at: Pt,
@@ -58,6 +60,8 @@ pub(crate) struct Pad {
     pub(crate) ring: u64,
     /// the layers on which its own net's pours keep off it as the others do (`flash`)
     pub(crate) apart: u64,
+    /// the layers on which it does not count (`twins`)
+    pub(crate) twin: u64,
 }
 /// A piece of copper: a capsule, a rectangle (middle, half sides, direction, corner radius), or a ring of the board's list.
 #[derive(Clone)]
@@ -73,6 +77,8 @@ pub(crate) struct Zone {
     pub(crate) width: f64,
     /// its islands: 0 go, 1 stay, 2 go where they are smaller than `least` mm2
     pub(crate) mode: i32,
+    /// what goes by that is told apart, and the other pours stand beside it all the same
+    pub(crate) hold: bool,
     pub(crate) least: f64,
     pub(crate) edge: f64,
     pub(crate) rings: Vec<Ring>,
@@ -511,14 +517,14 @@ impl Board {
         for &(a, b) in &self.edges { f(&Form::Cap(a, b, 0.0), z.edge, 8.0); }
         for (pi, p) in self.pads.iter().enumerate() {
             let (a, b, h) = p.hole;
-            if h <= 0.0 || self.mine(z, p) { continue; }
+            if h <= 0.0 || self.mine(z, p) || p.twin & on != 0 { continue; }
             let mut w = z.asked.get(&(PAD_HOLE, pi as i32)).copied().unwrap_or(p.hole_gap);
             if p.ring & on == 0 && p.plated { w = w.max(self.pad_gap(z, pi, p)); }
             f(&Form::Cap(a, b, h), w, 8.0);
         }
         for (pi, ls, form) in &self.forms {
             let p = &self.pads[*pi as usize];
-            if ls & on != 0 && !self.mine(z, p) && p.ring & on != 0 { f(form, self.pad_gap(z, *pi as usize, p), 16.0); }
+            if ls & on != 0 && !self.mine(z, p) && p.ring & on != 0 && p.twin & on == 0 { f(form, self.pad_gap(z, *pi as usize, p), 16.0); }
         }
     }
 
@@ -608,19 +614,11 @@ impl Board {
         // (a pad of the pour's own net has a relief only where it comes onto the pour's outline)
         let mut reaches = vec![false; self.pads.len()];
         for (pi, ls, f) in &self.forms { if self.mine(z, &self.pads[*pi as usize]) && ls & on != 0 && self.over(f, &z.rings) { reaches[*pi as usize] = true; } }
-        // (of two pads of the same copper in one place the first drawn is the one that counts)
-        let mut first: FxHashSet<[u64; 8]> = FxHashSet::default();
-        let mut twin = vec![false; self.pads.len()];
-        for (pi, ls, f) in &self.forms {
-            if ls & on == 0 || !self.mine(z, &self.pads[*pi as usize]) { continue; }
-            let key = match f { Form::Cap(a, b, r) => [a.0, a.1, b.0, b.1, *r, 0.0, 0.0, 0.0], Form::Box(c, h, u, rho) => [c.0, c.1, h.0, h.1, u.0, u.1, *rho, 1.0], Form::Poly(_) => continue };
-            if !first.insert(key.map(f64::to_bits)) { twin[*pi as usize] = true; }
-        }
         // (the hole of a pad on spokes is cut out of them once the thin parts are gone: of the fill, or between two openings)
         let mut drills: Vec<Ring> = vec![];
         for (pi, p) in self.pads.iter().enumerate() {
             let (a, b, h) = p.hole;
-            if h <= 0.0 || !self.mine(z, p) || twin[pi] || p.layers & on == 0 || !reaches[pi] || self.joined(z, p) != 1 || !near(&box_of(a, b, h), 0.0) { continue; }
+            if h <= 0.0 || !self.mine(z, p) || p.twin & on != 0 || p.layers & on == 0 || !reaches[pi] || self.joined(z, p) != 1 || !near(&box_of(a, b, h), 0.0) { continue; }
             let mut k = vec![];
             capsule(a, b, h, self.e, 8.0, &mut k);
             if twice { g.convex(&k, PIECE | UPPER, Round::Seg(a, b)); } else { drills.push(k); }
@@ -629,7 +627,7 @@ impl Board {
         let mut reliefs: Vec<(u32, Ring, bool)> = vec![];
         for (pi, ls, f) in &self.forms {
             let p = &self.pads[*pi as usize];
-            if ls & on == 0 || !self.mine(z, p) || twin[*pi as usize] { continue; }
+            if ls & on == 0 || !self.mine(z, p) || p.twin & on != 0 { continue; }
             // (one that is not joined is kept off; a spoke of another pad parts that as it parts a relief)
             let (w, spokes) = match self.joined(z, p) {
                 2 => continue,
@@ -782,12 +780,34 @@ impl Board {
         fills.iter().enumerate().map(|(i, f)| (0..f.as_ref().map_or(0, |f| f.n as u32)).map(|p| { let r = l.find(first[i] + p); pad[r as usize] }).collect()).collect()
     }
 
-    /// The fill without the pieces that go by the pour's own rule, or None where all stay (as they do where none hangs on a pad).
-    fn kept(&self, z: &Zone, f: &Fill, on: &[bool]) -> Option<Fill> {
-        if z.mode == 1 || !on.iter().any(|&b| b) { return None; }
+    /// Leaves out of the fill of the pour `i` the pieces that go by its own rule, `on` saying which hang on a pad: whether there are any
+    /// (where none hangs on one all stay). `whole` has the fill with all its pieces from then on, and which of them are left.
+    fn settle(&self, i: usize, on: &[bool], fills: &mut [Option<Fill>], whole: &mut [Option<(Fill, Vec<bool>)>]) -> bool {
+        let (z, f) = (&self.zones[i], fills[i].as_ref().unwrap());
+        if z.mode == 1 || !on.iter().any(|&b| b) { return false; }
         let size: Vec<f64> = f.pieces().iter().map(|p| p.iter().map(|r| area(r)).sum::<f64>() / 1e12).collect();
         let keep: Vec<bool> = (0..f.n).map(|k| on[k] || z.mode == 2 && size[k] >= z.least).collect();
-        if keep.iter().all(|&b| b) { None } else { Some(f.only(&keep)) }
+        if keep.iter().all(|&b| b) { return false; }
+        let less = f.only(&keep);
+        let all = fills[i].replace(less).unwrap();
+        match &mut whole[i] {
+            Some((_, left)) => { let mut k = keep.iter(); for b in left.iter_mut().filter(|b| **b) { *b = *k.next().unwrap(); } }
+            w => *w = Some((all, keep)),
+        }
+        true
+    }
+
+    /// Of two pads of one net with the same copper in one place, turned alike, the first drawn alone counts for a pour: what the later one
+    /// asks for, its hole too, does not.
+    fn twins(&mut self) {
+        let mut had: FxHashMap<(i32, [u64; 9]), (u64, u32)> = FxHashMap::default();
+        for &(pi, ls, ref f) in &self.forms {
+            let p = &mut self.pads[pi as usize];
+            let key = match f { Form::Cap(a, b, r) => [a.0, a.1, b.0, b.1, *r, 0.0, 0.0, 0.0, p.said], Form::Box(c, h, u, rho) => [c.0, c.1, h.0, h.1, u.0, u.1, *rho, 1.0, p.said], Form::Poly(_) => continue };
+            let e = had.entry((p.net, key.map(f64::to_bits))).or_insert((0, pi));
+            if e.1 != pi { p.twin |= e.0 & ls; }
+            *e = (e.0 | ls, pi);
+        }
     }
 
     /// Gives a pad without its unused rings back those that are used: on every layer of a thing of its net that touches it, by its hole
@@ -820,8 +840,10 @@ impl Board {
         }
     }
 
-    /// The fill of every pour, in the order of `zones`. An error names the pour whose edge did not close, which none should.
-    pub(crate) fn fills(&mut self) -> Result<Vec<Fill>, String> {
+    /// The fill of every pour, in the order of `zones`, and of each the pieces that went, for they hang on no pad. An error names the pour
+    /// whose edge did not close, which none should.
+    pub(crate) fn fills(&mut self) -> Result<(Vec<Fill>, Vec<Fill>), String> {
+        self.twins();
         self.flash();
         let n = self.zones.len();
         let mut rank: Vec<usize> = (0..n).collect();
@@ -831,8 +853,8 @@ impl Board {
         for &i in &rank { let f = self.fill(i, &fills, &mut drawn[i])?; fills[i] = Some(f); }
         let on = self.hang(&fills, None);
         let (mut lost, mut anew) = (vec![false; n], vec![false; n]);
-        let mut before: Vec<Option<Fill>> = (0..n).map(|_| None).collect();
-        for i in 0..n { if let Some(f) = self.kept(&self.zones[i], fills[i].as_ref().unwrap(), &on[i]) { before[i] = fills[i].replace(f); lost[i] = true; } }
+        let mut whole: Vec<Option<(Fill, Vec<bool>)>> = (0..n).map(|_| None).collect();
+        for i in 0..n { lost[i] = !self.zones[i].hold && self.settle(i, &on[i], &mut fills, &mut whole); }
         // what lies under a pour that lost a piece is filled again beside what is left of it
         for &i in &rank {
             let z = &self.zones[i];
@@ -840,8 +862,8 @@ impl Board {
             let f = self.fill(i, &fills, &mut drawn[i])?;
             fills[i] = Some(f);
             let on = self.hang(&fills, Some(z.net));
-            before[i] = None;
-            if let Some(f) = self.kept(z, fills[i].as_ref().unwrap(), &on[i]) { before[i] = fills[i].replace(f); }
+            whole[i] = None;
+            if !z.hold { self.settle(i, &on[i], &mut fills, &mut whole); }
             lost[i] = true;
             anew[i] = true;
         }
@@ -852,11 +874,11 @@ impl Board {
         let under = |i: usize, j: usize| !same(i, j) && self.zones[i].layer == self.zones[j].layer && self.zones[j].rank < self.zones[i].rank;
         let mut again: BTreeSet<i32> = (0..n).filter(|&i| lost[i] && (0..n).any(|j| j != i && same(i, j) && self.zones[i].layer == self.zones[j].layer)).map(|i| self.zones[i].net).collect();
         for i in 0..n {
-            if before[i].is_some() && (0..n).any(|j| j != i && anew[j] && same(i, j)) && !(0..n).any(|j| anew[j] && under(i, j)) { fills[i] = before[i].take(); again.insert(self.zones[i].net); }
+            if whole[i].is_some() && (0..n).any(|j| j != i && anew[j] && same(i, j)) && !(0..n).any(|j| anew[j] && under(i, j)) { fills[i] = whole[i].take().map(|w| w.0); again.insert(self.zones[i].net); }
         }
         for net in again {
             let on = self.hang(&fills, Some(net));
-            for i in 0..n { if lost[i] && self.zones[i].net == net { if let Some(f) = self.kept(&self.zones[i], fills[i].as_ref().unwrap(), &on[i]) { fills[i] = Some(f); } } }
+            for i in 0..n { if lost[i] && !self.zones[i].hold && self.zones[i].net == net { self.settle(i, &on[i], &mut fills, &mut whole); } }
         }
         // whatever became of a fill since it was made, no copper of another net lies in it or nearer than it may
         for &i in &rank {
@@ -867,7 +889,12 @@ impl Board {
                 if !self.too_near(&self.zones[i], fills[i].as_ref().unwrap(), &fills).is_empty() { return Err(format!("pour {}: it lies on copper of another net", i)); }
             }
         }
-        Ok(fills.into_iter().flatten().collect())
+        if self.zones.iter().any(|z| z.hold) {
+            let on = self.hang(&fills, None);
+            for i in 0..n { if self.zones[i].hold { self.settle(i, &on[i], &mut fills, &mut whole); } }
+        }
+        let gone = whole.into_iter().map(|w| w.map_or(Fill::new(vec![]), |(f, left)| f.only(&left.iter().map(|b| !b).collect::<Vec<_>>()))).collect();
+        Ok((fills.into_iter().flatten().collect(), gone))
     }
 }
 
@@ -922,7 +949,7 @@ fn ring(a: &PyReadonlyArray2<f64>) -> Ring { a.as_array().rows().into_iter().map
 /// The fills of a board's pours, whole nm; a pour by its place among them. And for each pad the layers without a ring of its own on
 /// which a pour of its net joins it.
 #[pyclass(frozen)]
-pub struct Fills { of: Vec<Fill>, joined: Vec<u64> }
+pub struct Fills { of: Vec<Fill>, gone: Vec<Fill>, joined: Vec<u64> }
 
 fn points<'py>(py: Python<'py>, r: &Ring) -> Bound<'py, PyArray2<i64>> {
     PyArray2::from_owned_array(py, Array2::from_shape_fn((r.len(), 2), |(i, k)| if k == 0 { r[i].0 as i64 } else { r[i].1 as i64 }))
@@ -948,6 +975,9 @@ impl Fills {
 
     /// The same, each piece one ring with its holes cut open to its outline, as KiCad stores it.
     fn islands<'py>(&self, py: Python<'py>, pour: usize) -> Vec<Bound<'py, PyArray2<i64>>> { self.of[pour].islands().iter().map(|r| points(py, r)).collect() }
+
+    /// In the same form the pieces that went, for they hang on no pad.
+    fn gone<'py>(&self, py: Python<'py>, pour: usize) -> Vec<Bound<'py, PyArray2<i64>>> { self.gone[pour].islands().iter().map(|r| points(py, r)).collect() }
 
     /// For each pad the layers (as bits) on which its unused ring is there because a pour of its net joins it.
     fn joined(&self) -> Vec<u64> { self.joined.clone() }
@@ -987,8 +1017,8 @@ pub fn fill_pours<'py>(
     for r in vias.as_array().rows() { b.vias.push(Via { at: (r[0], r[1]), r: r[2], hole: r[3], net: r[4] as i32, layers: r[5] as u64 }); }
     for r in pads.as_array().rows() {
         b.pads.push(Pad {
-            net: r[0] as i32, own: r[1], hole: ((r[2], r[3]), (r[4], r[5]), r[6]), hole_gap: r[7], layers: r[8] as u64, ring: r[9] as u64, apart: 0, join: r[10] as i32,
-            gap: r[11], width: r[12], angle: r[13], turn: r[14], round: r[15] != 0.0, size: (r[16], r[17]), at: (r[18], r[19]), plated: r[20] != 0.0, via: r[20] == 2.0,
+            net: r[0] as i32, own: r[1], hole: ((r[2], r[3]), (r[4], r[5]), r[6]), hole_gap: r[7], layers: r[8] as u64, ring: r[9] as u64, apart: 0, twin: 0, join: r[10] as i32,
+            gap: r[11], width: r[12], angle: r[13], turn: r[14], round: r[15] != 0.0, size: (r[16], r[17]), at: (r[18], r[19]), plated: r[20] != 0.0, via: r[20] == 2.0, said: r[21],
         });
     }
     for r in forms.as_array().rows() {
@@ -1001,7 +1031,7 @@ pub fn fill_pours<'py>(
     for r in free.as_array().rows() { b.free.insert((r[0] as u32, r[1] as u32, r[2] as i32)); }
     for (r, q) in zones.as_array().rows().into_iter().zip(&zone_rings) {
         b.zones.push(Zone {
-            layer: r[0] as u32, net: r[1] as i32, rank: r[2] as i64, clearance: r[3], mw: r[4], join: r[5] as i32, gap: r[6], width: r[7], mode: r[8] as i32, least: r[9], edge: r[10],
+            layer: r[0] as u32, net: r[1] as i32, rank: r[2] as i64, clearance: r[3], mw: r[4], join: r[5] as i32, gap: r[6], width: r[7], mode: r[8] as i32 & 3, hold: r[8] as i32 & 4 != 0, least: r[9], edge: r[10],
             rings: q.iter().map(ring).collect(), asked: FxHashMap::default(),
         });
     }
@@ -1010,6 +1040,6 @@ pub fn fill_pours<'py>(
     b.cutouts = cutouts.iter().map(ring).collect();
     for r in edges.as_array().rows() { b.edges.push(((r[0], r[1]), (r[2], r[3]))); }
     let unused: Vec<u64> = b.pads.iter().map(|p| if p.plated && p.net > 0 { p.layers & !p.ring } else { 0 }).collect();
-    let of = py.detach(|| b.fills()).map_err(PyRuntimeError::new_err)?;
-    Ok(Fills { of, joined: b.pads.iter().zip(unused).map(|(p, u)| u & !p.apart).collect() })
+    let (of, gone) = py.detach(|| b.fills()).map_err(PyRuntimeError::new_err)?;
+    Ok(Fills { of, gone, joined: b.pads.iter().zip(unused).map(|(p, u)| u & !p.apart).collect() })
 }

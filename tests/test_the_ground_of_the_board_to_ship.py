@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ground_finish.py: the ground of the board to ship as far from the other nets as leaves it whole, its plated holes joined by spokes.
 
-  python3 tests/test_the_ground_of_the_board_to_ship.py          (KiCad fills each board; exit 77 without one)
+  python3 tests/test_the_ground_of_the_board_to_ship.py
 
 Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything and solid on every pad, as a run leaves it.
 
@@ -20,20 +20,19 @@ Boards of 30 x 20 mm with the ground poured on both faces, 0.1 mm off everything
    a screw's hole; a pin that has a surface pad round its one hole gets spokes;
 8. TWO GROUNDS, each on a face of its own: both are set off and joined by spokes, by the same fills;
 9. the command writes that board and nothing but the pours' own words and the solid holes' marks changes; it says what it did; the board stays
-   as it is where no pour is the run's, and where there is no KiCad;
-10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse, and one that does with a tie is asked for without; how many links KiCad misses on it is said;
+   as it is where no pour is the run's; no KiCad is asked for anything;
+10. in the chain (autoroute.finish_ground) its board ships only where it grades no worse, and one that does with a tie is asked for without; how many links are missing on it is said;
 11. A LINE MADE FOR A GAP, an antenna's or one of a recorded coplanar gap: on its layer the ground stands no farther off than that, on the other as far as ever;
-12. one KiCad at a time, and none after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15, nor
-    the ground with spokes where a hole has lost its hold without them;
-13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. KiCad's fill stands off that one alone, and 0.15 mm off is too near to the other
-    by KiCad's own check: that face stays as near as it was, the other goes to 0.25, and KiCad finds nothing on the board;
+12. no fill after the answer is known: a face that goes to 0.2 mm is not asked for at 0.15, nor the ground with spokes where a hole has lost its hold without them;
+13. STACKED: two pads of another net on one place, one with a clearance of its own, 0.05 mm. The fill stands off that one alone, as KiCad's does, and 0.15 mm off is too near to the other
+    by the check: that face stays as near as it was, the other goes to 0.25, and the check finds nothing on the board;
 14. a fill whose corners taken out leave one hole in another is mended before anything is asked of it: no overlay with such a shape comes to an end;
 15. a board with a picture of areas that forbid pours is done as any other;
 16. ITS OWN SPOKES: a surface pad that asks for spokes by its own word, a track on either side of it, has one into the open and one into the strip between it and the
-    next pad. At 0.2 mm the strip is gone and the pad has too few by KiCad's check: that face goes to 0.15 mm, the other to 0.25;
+    next pad. At 0.2 mm the strip is gone and the pad has too few by the check: that face goes to 0.15 mm, the other to 0.25;
 17. SLOT, with ties: a signal goes between two pads 4 mm wide that part the ground of its face. As near as a run pours it the ground passes there beside the line, 0.25 mm off it
     does not, and the line's return current has a way of 30 mm round by the pins of both halves. So the ties are asked for once more when the pours have changed: one then, none before. The
-    board finished again stays as it is, to its pours' distances and spokes, and nobody asks about them. And KiCad is asked about the board with that second look's ties: a hole that has a
+    board finished again stays as it is, to its pours' distances and spokes, and nobody asks about them. And the board with that second look's ties is asked about: a hole that has a
     spoke too few for one of them is joined solid then, and nothing else changes."""
 import contextlib
 import io
@@ -48,7 +47,6 @@ from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'tests')]
 import ground_finish as GF  # noqa: E402
-import kicad_exact_fill as EF  # noqa: E402
 from list_nets import board_grounds  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 from pour_last import GROUND  # noqa: E402
@@ -121,9 +119,6 @@ def main():
             b.pad('S1', 22, 10, 'GND')
             b.seg(3, 15, 27, 15, 'T')
         text, new, said = settled(written(at('free'), free))
-        if said['left'] == 'no KiCad to fill it':
-            print('SKIP: no KiCad to fill the pours')
-            return 77
         check('1. with nothing in the way both faces stand 0.25 off', said['distance'] == {'F.Cu': 0.25, 'B.Cu': 0.25} and '(clearance 0.25)' in zone(new, 'F.Cu'), said)
         check('1. ...the holes by spokes, the pads of a face solid', said['spokes'] == {'width': 0.2, 'gap': 0.5} and not said['solid'] and all(
             x in zone(new, 'B.Cu') for x in ('thru_hole_only', '(thermal_gap 0.5)', '(thermal_bridge_width 0.2)')), zone(new, 'B.Cu')[:260])
@@ -163,30 +158,10 @@ def main():
         with open(path, 'w', encoding='utf-8') as f:
             f.write(new.replace(zone(new, 'F.Cu'), zone(new, 'F.Cu').replace('(clearance 0.1)', '(clearance 0.25)')))
         close = GF.Said(open(path, encoding='utf-8').read(), path, ['GND'], near=True)
-        check('13. ...where KiCad finds nothing, and would have at 0.25', (dict(rows.near), dict(close.near)) == ({}, {'F.Cu': 1}), (rows.near, close.near))
+        check('13. ...where the check finds nothing, and would have at 0.25', (dict(rows.near), dict(close.near)) == ({}, {'F.Cu': 1}), (rows.near, close.near))
         with contextlib.redirect_stdout(io.StringIO()):
             two = [GF.two_on_one_place(parse_kicad_pcb(p)) for p in (path, written(at('one'), free))]
         check('13. ...which it is asked where two pads lie on one place, and nowhere else', two == [True, False], two)
-        import board_check
-        import threading
-        at_once, most, real = [0], [0], board_check.filled
-        lock = threading.Lock()
-
-        def counted(*a, **k):
-            with lock:
-                at_once[0] += 1
-                most[0] = max(most[0], at_once[0])
-            try:
-                return real(*a, **k)
-            finally:
-                with lock:
-                    at_once[0] -= 1
-        board_check.filled = counted
-        try:
-            settled(written(at('one'), lambda b: pocket(b, True)))
-        finally:
-            board_check.filled = real
-        check('12. one KiCad at a time', most[0] == 1, most[0])
         _t, new, said = settled(written(at('edge'), edge))
         check('4. a hole that would keep one spoke stays solid', said['solid'] == ['E1.1'] and new.count('(zone_connect 2)') == 1, said)
         shell = ('  (footprint "synth:P" (layer "F.Cu") (uuid "synth-e1") (at 1.2 10)\n    (property "Reference" "E1" (at 0 -2 0) (layer "F.SilkS") (uuid "synth-e1r"))\n'
@@ -213,7 +188,7 @@ def main():
         with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
         _t, new, said = settled(path)
-        check('12. ...and no ground is asked for twice, nor one with spokes that has lost a hold without them', said['fills'] == 7 + bool(EF._CHANGED_NOT_HERE), said['fills'])      # (a KiCad that cannot fill some pours alone is asked once more)
+        check('12. ...and no ground is asked for twice, nor one with spokes that has lost a hold without them', said['fills'] == 7, said['fills'])
         check('4. so does one that no spoke reaches, and it alone', said['solid'] == ['E1.1'] and said['spokes'] and said['holes'] == 2 and said['open'][0] == said['open'][1] and new.count('(zone_connect 2)') == 1, said)
         _t, _n, said = settled(written(at('header'), header, rect=True))
         check('5. the spokes leave the strip that the fingers hang on', said['spokes'].get('gap') == 0.4 and not said['solid'] and set(said['distance'].values()) == {0.25}, said)
@@ -286,7 +261,7 @@ def main():
         real, kicad_oracle.find_kicad_cli = kicad_oracle.find_kicad_cli, lambda warn=True: None
         text, new, did = settled(src)
         kicad_oracle.find_kicad_cli = real
-        check('9. without a KiCad it stays too', did['left'] == 'no KiCad to fill it' and new == text, did)
+        check('9. without a KiCad it is done all the same', not did['left'] and new != text, did)
         import autoroute as AP
         was, a = {'open': 1, 'drc': 0}, {'grounds': ['GND'], 'via': 0.6, 'drill': 0.3}
         size, tie = ['--via-size', '0.6', '--via-drill', '0.3'], {'said': 'so', 'left': '', 'open': [1, 1], 'ties': [{'kind': 'gap'}]}

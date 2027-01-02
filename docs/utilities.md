@@ -3878,8 +3878,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (without a KiCad: none). Which pads get hot is read off the board's
    [record](circuit-record.md) where an agent looked it up. The step names each pad
    with what it had, got and should have.
-13. **The ground as it ships** (`autoroute.finish_ground`, `ground_finish.py`),
-   where a KiCad is installed: with all copper laid, the ground of the layers is tied
+13. **The ground as it ships** (`autoroute.finish_ground`, `ground_finish.py`):
+   with all copper laid, the ground of the layers is tied
    with vias, each of which has to earn its place
    ([The Ground of the Layers, Tied](route-plane.md#the-ground-of-the-layers-tied)), the
    pours the run made of it are set as far off the other nets as leaves it whole, 0.25 mm

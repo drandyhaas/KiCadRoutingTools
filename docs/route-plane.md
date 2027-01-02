@@ -279,8 +279,7 @@ may stand off, since a tie holds a field at a distance that would lose it, and o
 gaps in a ground that stands farther off. So a board that has its ties gets none when it is finished again.
 
 No tie comes nearer to other copper than the board's rules allow, stands in a pad, parts another net's pour or comes
-into a [keep-away band](design-brief.md#keep_away-two-net-groups-apart) of the design brief. It needs KiCad, which fills
-the board; without one it lays nothing and says so. The run counts what the vias are for:
+into a [keep-away band](design-brief.md#keep_away-two-net-groups-apart) of the design brief. The run counts what the vias are for:
 
 ```
 Ground: 69 via(s) tie the ground of the layers: 44 keep 3489 mm2 that the fill would drop, 20 where a signal changes its layer, 5 at loose ends
@@ -300,8 +299,8 @@ So the last step of a full route (`autoroute.py`, and its `--finish` on a chain 
 is `ground_finish.py`. It [ties the layers of the ground](#the-ground-of-the-layers-tied), and of the ground's pours it changes two things and nothing else:
 
 - **The distance.** Each layer's ground stands 0.25 mm off the other nets, or 0.2, or 0.15, the farthest at which it stays
-  whole: KiCad fills the board, and a distance at which a pad would lose its ground, or a piece of it would go (more than
-  1 % of the layer), is not taken there, nor one that KiCad's own fill then breaks (it keeps off one alone of two pads on one
+  whole: the board is filled as KiCad fills it, and a distance at which a pad would lose its ground, or a piece of it would go (more than
+  1 % of the layer), is not taken there, nor one that the fill then breaks (it keeps off one alone of two pads on one
   place), nor one that leaves a pad with too few of the spokes it asks for itself. A net class, a rule of the `.kicad_dru` or a pad's own clearance that asks for more holds as ever, and beside a line whose impedance was worked out with ground beside it the ground comes no farther than that gap.
 - **The spokes.** Each plated hole of the ground is joined by spokes 0.2 mm wide over a gap of 0.5 mm (0.4 or 0.3 where
   that leaves more holes their spokes), at least two on each layer, or as many as the project asks for. Surface pads stay solid.
@@ -311,10 +310,8 @@ is `ground_finish.py`. It [ties the layers of the ground](#the-ground-of-the-lay
 
 **A pour the board came with stays as it is**, and so does a hole that says itself how it is joined (KiCad's *Pad
 connection*): to have one pin solid, or the whole ground, set it so on the board you route. A pour that this step has set stays as well
-when the board is finished again. It needs KiCad to fill the pours, five times on
-most boards: for a question about the distance KiCad 10 fills only those that have changed, for one about the spokes the whole board, as other
-KiCads do for each. What is wrong with the board so filled [our own check](utilities.md#kicads-check-our-own-board_checkpy) says. Without a KiCad the
-ground stays as it was, and the run says so.
+when the board is finished again. The pours are filled five times on most boards, by our own fill of them
+(`pour_fill.py`), and what is wrong with the board so filled [our own check](utilities.md#kicads-check-our-own-board_checkpy) says: no KiCad is asked.
 
 ```
 Ground: In1.Cu/B.Cu 0.25 mm, F.Cu 0.15 mm off the other nets, 95 % of its area kept; 38 soldered pin(s) by spokes, 9 hole(s) solid

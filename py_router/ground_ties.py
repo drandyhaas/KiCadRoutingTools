@@ -10,7 +10,7 @@ WHAT CARRIES IT: of the pours beside the track and over and under it, the neares
 Two layers that are a board's thickness apart have it in the ground beside the track; where the next layer is a fifth of a
 millimetre away, both have it.
 
-THE WAYS. The poured copper of the board (KiCad's own fill of it), the tracks and pads of its nets, their vias and plated
+THE WAYS. The poured copper of the board (as KiCad fills it: pour_fill), the tracks and pads of its nets, their vias and plated
 pads and the capacitors between a supply and a ground are one graph (Copper). Each place along a signal's track where all that
 carried its return current ends and something else goes on (a gap), and each of its vias between two layers where other copper
 carries it (a turn), is a pair of points in it; the way round is the shortest way between the two (breaks).
@@ -36,7 +36,7 @@ the others have theirs, for the last tie laid may be half of its short way; and 
 cut in the copper under a signal.
 
 None is laid that would part another net's pour from a pad of its own, or leave one on a thread of it (pour_guard), nor
-where no pour of the ground reaches a pad. Without a KiCad to fill the board nothing is laid. No track, via or pour of the
+where no pour of the ground reaches a pad. No track, via or pour of the
 board changes.
 """
 import collections
@@ -82,7 +82,7 @@ def _parity(rings, x0, y0, h, shape):
 
 
 class Copper:
-    """The poured copper of PCB, a raster a layer. FILLS {(net name, layer): [polygon]}: KiCad's fill of it. `fill`: the pours alone, `at`: with the tracks,
+    """The poured copper of PCB, a raster a layer. FILLS {(net name, layer): [polygon]}: the fill of it. `fill`: the pours alone, `at`: with the tracks,
     pads and vias of their nets, every TIMES-th cell; `isles` {(net, layer): what `_isles` says of its polygons}, of the GROUNDS;
     `barrels` [(x, y, net, its layers, radius)], `caps` [(pad, pad)]"""
 
@@ -583,25 +583,6 @@ class Ground:
                 near[cells[k]] = 0.0                    # (none stands there, or it is not worth one: the next)
 
 
-def with_every_field(text, grounds):
-    """the board's TEXT with the pours of the nets GROUNDS keeping every field, those too that no pad stands in (island_removal_mode 1)"""
-    import re
-    from kicad_parser import find_matching_paren
-    out, i = [], 0
-    for m in re.finditer(r'\n[\t ]*\(zone\b', text):
-        start = text.index('(', m.start())
-        head = text[start:find_matching_paren(text, start)].split('(filled_polygon', 1)[0]
-        net = re.search(r'\(net(?:_name)? "((?:[^"\\]|\\.)*)"\)', head)
-        fill = re.search(r'\(fill\b', head)
-        if not net or net[1] not in grounds or '(keepout' in head or not fill or start < i:
-            continue
-        a, b = start + fill.start(), find_matching_paren(text, start + fill.start())
-        block = re.sub(r'\s*\(island_(?:removal_mode|area_min) [\d.]+\)', '', text[a:b])
-        out += [text[i:a], block[:-1].rstrip() + ' (island_removal_mode 1))']
-        i = b
-    return ''.join(out) + text[i:]
-
-
 def squares(cu, rim_mm):
     """[(the cells of one square with RIM_MM of its surroundings, those of its middle)], (i0, i1, j0, j1) each, of the whole board"""
     side, rim = max(1, int(SQUARE_MM / cu.g)), int(rim_mm / cu.g)
@@ -620,9 +601,8 @@ def fastest(pcb):
 
 def of_board(pcb, board, size, drill, text=None, places=None, progress_callback=None, filled=None):
     """(the `Ground` of the finished board PCB of the file BOARD, ''), or (None, why nothing can be tied there). TEXT: the board as it stands, where that is not the file's; PLACES: where
-    a via of SIZE and DRILL may stand on it, where the caller has that; FILLED: asks KiCad for the fill of that text with every field, as the caller can ({(net, layer): [outline]}, None: it cannot)"""
+    a via of SIZE and DRILL may stand on it, where the caller has that; FILLED: gives the fill of that text with every field, as the caller has it ({(net, layer): [outline]}, None: it cannot be filled)"""
     from kicad_parser import pour_zones
-    from kicad_exact_fill import refill_islands_ex
     from list_nets import board_grounds
     grounds, on = board_grounds(pcb), collections.defaultdict(set)
     for z in pour_zones(pcb.zones):
@@ -632,19 +612,18 @@ def of_board(pcb, board, size, drill, text=None, places=None, progress_callback=
         return None, 'no ground is poured on two layers'
     if progress_callback:
         progress_callback(0, 0, 'Ties between the grounds of the layers...')
-    fills = filled() if filled else None
-    if fills is None:
-        if text is None:
+    if filled is None:
+        from ground_finish import Fills
+        its = Fills(board, grounds)
+
+        def filled():
             with open(board, encoding='utf-8') as f:
-                text = f.read()
-        with tempfile.TemporaryDirectory(prefix='ground_ties_') as td:
-            every = os.path.join(td, os.path.basename(board))
-            with open(every, 'w', encoding='utf-8', newline='') as f:
-                f.write(with_every_field(text, grounds))
-            fills, state = refill_islands_ex(every, project_from=board)
-        if not fills:
-            return None, f'no KiCad to fill the board with: {state.why()}'
-    pcb.exact_fill_provider = lambda: fills                 # (what the check of the other nets' pours reads: the same fill, not one more by KiCad)
+                fill = its.ask(text or f.read(), every=True)
+            return fill and its.fields_of(fill)
+    fills = filled()
+    if not fills:
+        return None, 'the board cannot be filled'
+    pcb.exact_fill_provider = lambda: fills                 # (what the check of the other nets' pours reads: the same fill, not one more)
     ids = {n.name: i for i, n in pcb.nets.items() if n.name}
     return Ground(pcb, Copper(pcb, fills, grounds), places or ViaPlaces.of_board(pcb, board, size, drill), {ids[n] for n in grounds if n in ids}), ''
 
