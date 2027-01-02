@@ -989,20 +989,41 @@ def _lines(ax, ay, bx, by):
     return out
 
 
+#: {the id of a zone: (it, the box round it, its boundary, {(x1, y1, x2, y2, the least piece): `split_points`' answer})}: each route that is laid is held against all
+#: tracks of the board in the pieces they ship in, and most of those are where they were
+_SPLIT_AT: Dict[int, tuple] = {}
+
+
 def split_points(x1, y1, x2, y2, zone, min_piece: float = MIN_PIECE) -> List[float]:
     """The parameters t in (0, 1), sorted, where segment (x1,y1)-(x2,y2)
     crosses the boundary of ``zone`` (a shapely area), none closer than
     ``min_piece`` to an end or to each other."""
-    seg_len = math.hypot(x2 - x1, y2 - y1)
-    if seg_len <= 2 * min_piece or zone is None or zone.is_empty:
+    if zone is None:
         return []
-    from shapely.geometry import LineString
-    line = LineString([(x1, y1), (x2, y2)])
-    bx0, by0, bx1, by1 = zone.bounds
+    had = _SPLIT_AT.get(id(zone))
+    if had is None or had[0] is not zone:
+        if len(_SPLIT_AT) > 64:                 # (one process, board after board)
+            _SPLIT_AT.clear()
+        had = _SPLIT_AT[id(zone)] = zone, zone.bounds if not zone.is_empty else None, zone.boundary, {}
+    _zone, box, boundary, kept = had
+    key = x1, y1, x2, y2, min_piece
+    if key not in kept:
+        if len(kept) > 200_000:
+            kept.clear()
+        kept[key] = _split_points(x1, y1, x2, y2, box, boundary, min_piece)
+    return list(kept[key])
+
+
+def _split_points(x1, y1, x2, y2, box, boundary, min_piece) -> List[float]:
+    seg_len = math.hypot(x2 - x1, y2 - y1)
+    if seg_len <= 2 * min_piece or box is None:
+        return []
+    bx0, by0, bx1, by1 = box
     if (max(x1, x2) < bx0 or min(x1, x2) > bx1 or max(y1, y2) < by0
             or min(y1, y2) > by1):
         return []
-    hit = line.intersection(zone.boundary)
+    from shapely.geometry import LineString
+    hit = LineString([(x1, y1), (x2, y2)]).intersection(boundary)
     if hit.is_empty:
         return []
     pts = []
@@ -1053,11 +1074,12 @@ def split_segments_at_zones(segments, zones_by_layer, skip=None,
         zone = zones_by_layer.get(getattr(s, 'layer', None))
         if zone is None or getattr(s, 'graphic', False) or (skip is not None and skip(s)):
             continue
-        if margin_of is not None:
-            m = margin_of(s)
-            if m > 0:
-                zone = zone.buffer(m)
-        ts = split_points(s.start_x, s.start_y, s.end_x, s.end_y, zone, min_piece)
+        m = margin_of(s) if margin_of is not None else 0.0
+        if m > 0:                               # (a zone of its own, asked about this once)
+            zone = zone.buffer(m)
+            ts = _split_points(s.start_x, s.start_y, s.end_x, s.end_y, zone.bounds if not zone.is_empty else None, zone.boundary, min_piece)
+        else:
+            ts = split_points(s.start_x, s.start_y, s.end_x, s.end_y, zone, min_piece)
         if ts:
             out.append((s, split_segment(s, ts)))
     return out
