@@ -6630,7 +6630,7 @@ class EdgeCopperContext:
     __slots__ = ('pcb_data', 'path', 'required', 'bounds', 'rings', 'outer',
                  'cutouts', 'rectangular', 'polygon', 'inset', 'bounds_measured',
                  'rules_unmeasured', 'clearance', 'argument_mm', 'knobs',
-                 'source', '_check_pad_board_edge', 'edge_rules')
+                 'source', '_check_pad_board_edge', 'edge_rules', '_edge_boxes')
 
     def __init__(self, pcb_data, required: float, pcb_file=None):
         from check_drc import board_edge_geometry, check_pad_board_edge
@@ -6720,6 +6720,7 @@ class EdgeCopperContext:
         self.edge_rules = edge_rules if edge_rules is not None and edge_rules.active else None
         self.clearance = self.argument_mm = self.knobs = self.source = None
         self._check_pad_board_edge = check_pad_board_edge
+        self._edge_boxes = None
 
     @classmethod
     def for_board(cls, pcb_data, pcb_file, clearance, edge_margin=None):
@@ -6772,6 +6773,31 @@ class EdgeCopperContext:
             return self.required, self.required, ''
         return self.edge_rules.for_pad(pad, self.required)
 
+    def _inside(self, pad, required: float) -> bool:
+        """Whether `pad`'s box alone says that its copper is on the board and
+        no nearer than `required` to an edge, where the sampled check would
+        find nothing."""
+        import numpy as np
+        from check_drc import _point_on_board
+        boxes = self._edge_boxes
+        if boxes is None:
+            boxes = self._edge_boxes = np.array([
+                (min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1]))
+                for r in self.rings or () for p, q in zip(r, list(r[1:]) + [r[0]])]).reshape(-1, 4)
+        if not len(boxes):
+            return False
+        pts = [p for poly in getattr(pad, 'polygons', None) or () for p in poly]
+        if pts:
+            b = (min(p[0] for p in pts), min(p[1] for p in pts),
+                 max(p[0] for p in pts), max(p[1] for p in pts))
+        else:
+            r = math.hypot(pad.size_x, pad.size_y) / 2.0
+            b = (pad.global_x - r, pad.global_y - r, pad.global_x + r, pad.global_y + r)
+        m = required + 1e-6
+        return not np.any((boxes[:, 0] <= b[2] + m) & (boxes[:, 2] >= b[0] - m)
+                          & (boxes[:, 1] <= b[3] + m) & (boxes[:, 3] >= b[1] - m)
+                          ) and _point_on_board(b[0], b[1], self.outer, self.cutouts)
+
     def _readings(self, pads, originals=None):
         """`originals`, when `pads` are posed stand-ins, are the board's
         own pads in the same order, which the requirement is read from."""
@@ -6815,7 +6841,8 @@ class EdgeCopperContext:
                     continue
                 reasons.append('pad core unsupported or outside the outline')
             if not self.rectangular:
-                hit, amount, edge = self._check_pad_board_edge(
+                hit, amount, edge = (False, 0.0, '') if self._inside(
+                    pad, required) else self._check_pad_board_edge(
                     pad, self.rings, self.outer, self.cutouts, required, bounds, 0.0)
                 reasons.append('outline uses sampled perimeter check')
                 if undecided:
