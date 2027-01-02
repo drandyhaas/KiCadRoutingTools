@@ -6,7 +6,7 @@
 //! the pour's least width has room there and half a cell to spare, so that what the flood joins is joined. To see that a part holds nothing, every cell counts that
 //! such a disk may come to at all: what this flood does not reach, the part does not. What neither settles is read as before.
 //!
-//! `Standing` is the copper itself: the tracks, vias and pads of a layer by place, each a rectangle with round corners (a track has no height but its round
+//! `PourCopper` is the copper itself: the tracks, vias and pads of a layer by place, each a rectangle with round corners (a track has no height but its round
 //! corners), to which tracks come and from which they go while a pass moves them.
 
 use numpy::PyReadonlyArray2;
@@ -72,14 +72,14 @@ struct Row {
 
 /// The copper of a layer by place
 #[pyclass]
-pub struct Standing {
+pub struct PourCopper {
     rows: Vec<Row>,
     at: FxHashMap<(i32, i32), Vec<u32>>,
     /// the most a row's box grows by its net's clearance
     most: f64,
 }
 
-impl Standing {
+impl PourCopper {
     fn put(&mut self, its: Round, box_: bool, net: i64, clearance: f64) -> usize {
         let (k, (w, h)) = (self.rows.len(), its.half());
         for i in place(its.x - w)..=place(its.x + w) {
@@ -126,10 +126,10 @@ fn place(v: f64) -> i32 {
 }
 
 #[pymethods]
-impl Standing {
+impl PourCopper {
     #[new]
     fn new() -> Self {
-        Standing { rows: vec![], at: FxHashMap::default(), most: 0.0 }
+        PourCopper { rows: vec![], at: FxHashMap::default(), most: 0.0 }
     }
 
     /// A track, a via or a pad, as `Round` has it (`box_`: no more than the box round it, not 0): its row
@@ -533,7 +533,7 @@ impl PourGround {
     /// of the parts `bare` that, with all it reaches, touches none of the net's copper (`all_own`, each a little broader than it is), at the widest reading: on the
     /// ground of copper that is `gone` too. `touch`: how near to copper the fill touches it.
     #[allow(clippy::too_many_arguments)]
-    fn joined(&mut self, half: f64, standing: &Standing, net: i64, clearance: f64, but: Vec<usize>, more: PyReadonlyArray2<f64>, parts: Vec<Vec<PyReadonlyArray2<f64>>>,
+    fn joined(&mut self, half: f64, standing: &PourCopper, net: i64, clearance: f64, but: Vec<usize>, more: PyReadonlyArray2<f64>, parts: Vec<Vec<PyReadonlyArray2<f64>>>,
               own: PyReadonlyArray2<f64>, of: Vec<u32>, groups: usize, tied: Vec<(u32, u32)>, mut asks: Vec<Vec<u32>>, bare: Vec<u32>, all_own: PyReadonlyArray2<f64>,
               gone: PyReadonlyArray2<f64>, touch: f64) -> bool {
         let mut all = Joined((0..(parts.len() + groups) as u32).collect());
@@ -636,7 +636,7 @@ impl PourGround {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<Standing>()?;
+    m.add_class::<PourCopper>()?;
     m.add_class::<PourGround>()?;
     Ok(())
 }

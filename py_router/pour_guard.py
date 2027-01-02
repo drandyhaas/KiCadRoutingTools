@@ -1070,7 +1070,7 @@ class PourSplitCheck:
         from net_queries import expand_pad_layers
         from routing_utils import _kernels
         layers = list(self.pcb.board_info.copper_layers or ())
-        self._index = {L: (_kernels().Standing(), [], {}) for L in layers}
+        self._index = {L: (_kernels().PourCopper(), [], {}) for L in layers}
         for s in self.pcb.segments:
             self._stands(s, s.layer)
         for v in self.pcb.vias:
