@@ -1,6 +1,14 @@
+b2a86d7d544b3f2af1da9ec0787419f6ecbc32cb 2027-01-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through b2a86d7d5, for the release 0.26.1: b1b5fe115..HEAD is this file alone. The release adds the version (the crate, 0.27.0 on main for an hour, is 0.26.1 in it, for build_router.py takes no binaries of a release whose crate is ahead of its tag)
+  and a sentence of the documentation. No flag, no parameter, no line of code: what the entry below says of KiCad 10.0.6 and of the suite holds.
+GATES for the release. KiCad 10.0.0 on macOS: 125 of 129 pass; test_714_mirror_pcbnew_parity fails on that KiCad's own flip, as always, and the two that ask git pass in the checkout; test_autoroute_tab_gui failed in two runs of four, for that
+  KiCad fills one and the same file in two ways (43 and 5 times of 48, 29 mm2 of the ground apart; 10.0.9 in one way, 48 of 48). KiCad 10.0.9: 125 of 129 pass; test_bus_tab_gui fails there (#1906), the two that ask git pass in the
+  checkout, and test_qfn_lattice_method_gui, which measures a part of it by the clock, failed once on a loaded machine and passed three times of three after. Linux, KiCad 10.0.6: 127, and the two that ask git. The audit of the obstacle
+  map, the documentation (0 findings) and the four movies pass.
+
 b1b5fe115e508dbe8d91f821b4862482ae90b9c5 2027-01-02 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Follow-up through b1b5fe115: 6747fb849..HEAD is the round of the compiled router and of our own fill and checks: the plan of all nets, the search of pairs, the placer's run, the near questions of the route step and the search of the bus step's ends are in the crate
-  (0.27.0); every step, check and tool fills a board's pours by our own fill (pour_fill.py, asked through kicad_exact_fill) and judges it by our own checks (board_check.py, which check_drc.py reads), and asks no KiCad; a pad whose middle lies off the board or on
+  (0.26.1); every step, check and tool fills a board's pours by our own fill (pour_fill.py, asked through kicad_exact_fill) and judges it by our own checks (board_check.py, which check_drc.py reads), and asks no KiCad; a pad whose middle lies off the board or on
   drawn copper is routed to its free part; a net called "unconnected-.." that holds pads of two parts is an open net; a pair at any price is none; the field of a ball array without a fan-out is no shut zone; a curve of the outline is read as finely as an arc.
 (A) Flags: none new on a routing command, none gone. board_check.py is a new tool (BOARD, --given, --json-out). py_tools/kicad_unconnected.py, which asks KiCad for what is open, has lost --json (board_check.py --json-out says the same). ONE DEFAULT CHANGED: a placement tries 4,000 moves a part, not
   500, and takes less time for it (place_simple.MOVES_PER_PART; both fronts run place_simple.py).
