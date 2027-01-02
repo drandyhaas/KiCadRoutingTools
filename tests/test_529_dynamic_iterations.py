@@ -163,6 +163,7 @@ def main():
 
     class _Cfg:
         max_iterations = 0
+        hard_cap = False
 
     # default config: ON, NO clamp — (base, expected effective, extension?)
     for b, want_base, want_ext in ((5000, 5000, False), (10000, 10000, False),

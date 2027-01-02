@@ -3171,7 +3171,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
     # Use 8x iterations for diff pairs due to larger pose-based search space
     # Pass via spacing in grid units so router can check P/N via positions
     via_spacing_grid = _via_probe_cells(via_spacing, config)
-    max_iters = max_iterations_override if max_iterations_override is not None else steps or LOOK_STEPS
+    max_iters = max_iterations_override if max_iterations_override is not None else steps or min(LOOK_STEPS, config.max_iterations)
 
     # Try angle combinations - only during probe phase (max_iterations_override set)
     # During full search, use preferred_angles if provided, otherwise best angle
@@ -4401,6 +4401,12 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
     via_mm = config.via_cost * REFERENCE_GRID_STEP
     _as_it_is, _dear = [], None             # (what two single lines cost; the least dear way of those over their due: what it costs, its message, its result)
 
+    def as_hybrid(segs, vias, iters, steps_long):
+        """the result of such a route. #766: it is a coupled MIDDLE plus point-to-point (single-ended) terminal legs -- the terminals are NOT
+        coupled. Without `hybrid_escape` the pair reported the outcome 'coupled', which is defined as "both members routed coupled", and nothing downstream
+        could tell it apart from a pair that really is coupled end to end. The terminals are exactly where P/N geometry breaks, so it is said"""
+        return {'new_segments': segs, 'new_vias': vias, 'iterations': iters, 'path_length': steps_long, 'hybrid_escape': True}
+
     def _whole_line(net_id, partner_segs, partner_vias, own_vias, room, beside_mm):
         """one line of the pair from end to end, beside its partner's copper (obstacle + attractor) -> (its tracks, its vias), None without a way
         (`_both_lines_again`)"""
@@ -4879,18 +4885,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         _mid_desc = (layer_names[a_layer] if a_layer == b_layer
                      else f"{layer_names[a_layer]}->{layer_names[b_layer]}")
         _pol_note = "" if best['p_sign'] == p_sign else " [polarity flipped: cleaner/shorter legs]"
-        _result = {'new_segments': best['all_segs'], 'new_vias': best['all_vias'],
-                   'iterations': best['iters'], 'path_length': len(simplified),
-                   # #766: this route is a coupled MIDDLE plus point-to-point
-                   # (single-ended) terminal legs -- the terminals are NOT
-                   # coupled. Without this marker the pair reported
-                   # outcome 'coupled', which is defined as "both members
-                   # routed coupled", and nothing downstream could tell it
-                   # apart from a pair that really is coupled end to end. The
-                   # terminals are exactly where P/N geometry breaks, so it is
-                   # the half worth disclosing. Pure disclosure: no routing
-                   # code branches on it.
-                   'hybrid_escape': True}
+        _result = as_hybrid(best['all_segs'], best['all_vias'], best['iters'], len(simplified))
         _msg = (f"  DIRECT HYBRID: coupled middle on {_mid_desc} + "
                 f"{len(leg_segs)} leg seg(s) ({best['iters']} iters){_pol_note}")
         over = _leg_asks(_result, diff_pair, *ends, config) if len(ends) == 2 else None
@@ -4949,7 +4944,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
         both, _none = _both_lines_again(pcb_data, (p_net_id, n_net_id), config, None, None, _whole_line, None)
         if both is not None and both[3] <= _two_lines() and not _pair_via_landing_conflicts(both[1], pcb_data, p_net_id, n_net_id, config):
             print(f"  TWO LINES SIDE BY SIDE ({_hyb_label}): {both[3]:.1f} mm, two by themselves {_two_lines():.1f}")
-            return {'new_segments': both[0], 'new_vias': both[1], 'iterations': 0, 'path_length': len(both[0]), 'hybrid_escape': True}
+            return as_hybrid(both[0], both[1], 0, len(both[0]))
     return None
 
 
@@ -5451,7 +5446,7 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
                               add_pads_via_keepout, remove_pads_via_keepout,
                               get_same_net_through_hole_positions)
     partner_pads = partner_pads or []
-    config = _replace(config, path_only=True, **(dict(max_iterations=steps, hard_cap=True) if steps else {}))
+    config = _replace(config, path_only=True, **(dict(max_iterations=min(steps, config.max_iterations), hard_cap=True) if steps else {}))
     _lane = (0, 0, None)
     _pts = [(int(p[0]), int(p[1]), int(p[2])) for p in attract_path] if attract_path else []
     if _pts:
