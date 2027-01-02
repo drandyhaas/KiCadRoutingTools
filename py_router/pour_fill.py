@@ -30,6 +30,7 @@ import margin_layer
 import plane_fill_model as model
 from check_drc import board_design_rules, board_edge_geometry, graphic_own_pad_nets
 from connectivity import pad_unflashed_layers
+from design_rules import parse_dru
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
 from kicad_exact_fill import _without_fills
@@ -141,10 +142,12 @@ def _asked(pcb_data, laid, pads, hole_rule, edge_rule):
         if not isinstance(nc, model._Asked):
             continue
         if at is None:
+            rules = _as_filled(nc.rules)
             # the pads that come as near as any rule asks
             at = np.array([(p.global_x, p.global_y, math.hypot(p.size_x, p.size_y) / 2 + (p.drill or 0)) for p in pads]).reshape(-1, 3)
-            far = max([float((r.constraints.get(k) or {}).get('min') or 0) for r in nc.rules.rules for k in ('clearance', 'hole_clearance')] + [edge_rule])
-            placed = _placed(pcb_data, nc.rules, laid, far)
+            far = max([float((r.constraints.get(k) or {}).get('min') or 0) for r in rules.rules for k in ('clearance', 'hole_clearance')] + [edge_rule])
+            placed = _placed(pcb_data, rules, laid, far)
+        nc = _Read(nc, rules, nc.at)
         if placed:
             nc, more = placed(i, z, nc)
             rows += [(i, *row) for row in more]
@@ -168,6 +171,24 @@ def _asked(pcb_data, laid, pads, hole_rule, edge_rule):
     return rows
 
 
+class _Read(model._Asked):
+    """The clearance rules as KiCad's filler takes them: one without a value leaves the classes' clearance, and not the pour's own."""
+    def _asked(self, item, what='clearance'):
+        c = self.rules.resolve(what, self.at, item, next(iter(self.at.layers), None))
+        return float(c.min) if c.min is not None and (c.min_rule is not None or what == 'clearance' and c.source.startswith('rule "')) else None
+
+
+def _as_filled(rules):
+    """... and one whose severity is "ignore" holds like any other."""
+    if not any(r.severity == 'ignore' for r in rules.rules):
+        return rules
+    rules = copy.copy(rules)
+    with open(rules.dru_path, encoding='utf-8') as fh:
+        rules.rules = parse_dru(re.sub(r'\(\s*severity\s+"?ignore"?\s*\)', '(severity warning)', fh.read()))[0]
+    rules._cache = {}
+    return rules
+
+
 def _placed(pcb_data, rules, laid, far):
     """Where a clearance rule goes by a part's courtyard or a rule area, each thing is asked by itself: f(a pour's number, the pour, its
     clearances) -> (the same, which read the pads so too; the rows of the tracks, vias and pours near it). A pour whose outline comes
@@ -182,7 +203,7 @@ def _placed(pcb_data, rules, laid, far):
         over = frozenset((ref, lib, side) for ref, lib, side, g, _ in yards.parts if g.intersects(ring) and g.intersection(ring).area > 0) if yards else None
         return replace(rules.item_for_net(z.net_id, type='zone', layer=z.layer), courtyards=over, area_layers=frozenset(), area_enclosed=frozenset())
 
-    class Read(model._Asked):
+    class Read(_Read):
         def of_pad(self, pad):
             return None if pad.local_clearance else self._asked(rules.pad_item(pad, yards))
 

@@ -42,7 +42,7 @@ pub(crate) struct Pad {
     pub(crate) hole: (Pt, Pt, f64),
     pub(crate) hole_gap: f64,
     pub(crate) layers: u64,
-    /// how a pour joins it: -1 as the pour says, 0 not at all, 1 by spokes, 2 solid, 3 by spokes where it is plated through
+    /// how a pour joins it: -1 as the pour says, 0 not at all, 1 by spokes, 2 solid, 3 by spokes where it is plated through (a pour too; TEARDROP)
     pub(crate) join: i32,
     /// its own relief and spokes; NaN: as the pour says
     pub(crate) gap: f64,
@@ -56,6 +56,8 @@ pub(crate) struct Pad {
     /// the layers on which other nets find its ring: those it has in any case, and (`flash`) those where it is used; its own net's
     /// pours see it on all its layers
     pub(crate) ring: u64,
+    /// the layers on which its own net's pours keep off it as the others do (`flash`)
+    pub(crate) apart: u64,
 }
 /// A piece of copper: a capsule, a rectangle (middle, half sides, direction, corner radius), or a ring of the board's list.
 #[derive(Clone)]
@@ -77,6 +79,7 @@ pub(crate) struct Zone {
     /// what rules of the board's own set in place of the clearances: by what (TRACK ..) and which net or pad
     pub(crate) asked: FxHashMap<(u32, i32), f64>,
 }
+pub(crate) const TEARDROP: i32 = 4;
 pub(crate) const TRACK: u32 = 0;
 pub(crate) const VIA: u32 = 1;
 pub(crate) const VIA_HOLE: u32 = 2;
@@ -385,9 +388,12 @@ impl Board {
         if p.own > 0.0 { p.own.max(self.least) } else { z.asked.get(&(PAD, i as i32)).copied().unwrap_or_else(|| self.gap(z, NONE, p.net)) }
     }
 
+    /// Whether the pad is the pour's own, to be joined or not as the two say.
+    fn mine(&self, z: &Zone, p: &Pad) -> bool { p.net == z.net && p.net > 0 && p.apart >> z.layer & 1 == 0 }
+
     /// How the pour joins a pad of its net: 0 not at all, 1 by spokes, 2 solid (a teardrop, whatever the pad says).
     fn joined(&self, z: &Zone, p: &Pad) -> i32 {
-        match if p.join >= 0 && z.join != 4 { p.join } else { z.join } { 4 => 2, 3 => if p.plated { 1 } else { 2 }, m => m }
+        match if p.join >= 0 && z.join != TEARDROP { p.join } else { z.join } { TEARDROP => 2, 3 => if p.plated { 1 } else { 2 }, m => m }
     }
 
     /// The form as segments and a radius round them.
@@ -456,7 +462,7 @@ impl Board {
         let mut g = Ground::new(bx, r, self.e, (big / 200.0).clamp(4e5, 2e6), seed);
         let (reliefs, drills, twice) = self.lay(z, &ground, above, &bx, r, &mut g);
         g.close(KEEP | RELIEF);
-        self.bridge(z, &reliefs, drawn, &mut g);
+        let spokes = self.bridge(z, &reliefs, drawn, &mut g);
         g.close(KEEP | PIECE);
         let f = g.fill(KEEP | PIECE, z.mw, twice)?;
         let size = |f: &[Ring]| f.iter().map(|r| area(r)).sum::<f64>();
@@ -468,8 +474,16 @@ impl Board {
         let positive = overlay(&f.iter().map(|q| whole(q)).collect::<Vec<_>>(), &[], OverlayRule::Subject, FillRule::Positive);
         let flat = |s: &[Vec<Ring>]| s.iter().flatten().map(|q| whole(q)).collect::<Vec<Contour>>();
         let mut s = overlay(&flat(&positive), &turned(&z.rings), OverlayRule::Intersect, FillRule::NonZero);
-        let over: Vec<Contour> = friends.iter().filter(|&&j| self.zones[j].rank > z.rank).flat_map(|&j| turned(&self.zones[j].rings)).collect();
-        if !over.is_empty() { s = overlay(&flat(&s), &over, OverlayRule::Difference, FillRule::NonZero); }
+        // (a teardrop over it takes nothing away)
+        let over: Vec<Contour> = friends.iter().filter(|&&j| self.zones[j].rank > z.rank && self.zones[j].join != TEARDROP).flat_map(|&j| turned(&self.zones[j].rings)).collect();
+        if !over.is_empty() {
+            // (but for the spokes that end in this share, which reach into the other's)
+            let holds = |j: usize, p: Pt| { let q = &self.zones[j].rings; inside(&q[0], p) && !q[1..].iter().any(|h| inside(h, p)) };
+            let mine: Vec<Contour> = spokes.iter().filter(|q| { let e = ((q[2].0 + q[3].0) / 2.0, (q[2].1 + q[3].1) / 2.0); holds(i, e) && !friends.iter().any(|&j| self.zones[j].rank > z.rank && self.zones[j].join != TEARDROP && holds(j, e)) })
+                .map(|q| whole(&ccw(q))).collect();
+            let over = flat(&overlay(&over, &mine, OverlayRule::Difference, FillRule::NonZero));
+            s = overlay(&flat(&s), &over, OverlayRule::Difference, FillRule::NonZero);
+        }
         // (without the slivers that two edges a nanometre apart leave)
         Ok(Fill::new(s.into_iter().filter(|p| area(&p[0]) > SLIVER).flatten().filter(|r| area(r).abs() > SLIVER).map(|mut r| { r.reverse(); tidy(r) }).filter(|r| r.len() > 2).collect()))
     }
@@ -492,14 +506,14 @@ impl Board {
         for &(a, b) in &self.edges { f(&Form::Cap(a, b, 0.0), z.edge, 8.0); }
         for (pi, p) in self.pads.iter().enumerate() {
             let (a, b, h) = p.hole;
-            if h <= 0.0 || own(p.net) { continue; }
+            if h <= 0.0 || self.mine(z, p) { continue; }
             let mut w = z.asked.get(&(PAD_HOLE, pi as i32)).copied().unwrap_or(p.hole_gap);
             if p.ring & on == 0 && p.plated { w = w.max(self.pad_gap(z, pi, p)); }
             f(&Form::Cap(a, b, h), w, 8.0);
         }
         for (pi, ls, form) in &self.forms {
             let p = &self.pads[*pi as usize];
-            if ls & on != 0 && !own(p.net) && p.ring & on != 0 { f(form, self.pad_gap(z, *pi as usize, p), 16.0); }
+            if ls & on != 0 && !self.mine(z, p) && p.ring & on != 0 { f(form, self.pad_gap(z, *pi as usize, p), 16.0); }
         }
     }
 
@@ -569,7 +583,6 @@ impl Board {
             .filter_map(|(j, o)| above[j].as_ref().filter(|f| !f.rings.is_empty()).map(|f| (j, o, f))).collect();
         let twice = higher.iter().any(|(_, o, _)| touch(&z.rings[0], &o.rings[0], z.mw + BESIDE));
         let near = |b: &Box4, m: f64| meet(b, bx, m + r);
-        let own = |net: i32| net == z.net && net > 0;
         let free = |kind: u32, i: usize| !self.free.is_empty() && self.free.contains(&(kind, i as u32, z.net));
         g.region(&ground.iter().map(|q| { let mut q = q.clone(); q.reverse(); q }).collect::<Vec<_>>(), Off::Nothing, true, all, true, 1);
         if !self.outlines.is_empty() {
@@ -589,12 +602,20 @@ impl Board {
         });
         // (a pad of the pour's own net has a relief only where it comes onto the pour's outline)
         let mut reaches = vec![false; self.pads.len()];
-        for (pi, ls, f) in &self.forms { if own(self.pads[*pi as usize].net) && ls & on != 0 && self.over(f, &z.rings) { reaches[*pi as usize] = true; } }
+        for (pi, ls, f) in &self.forms { if self.mine(z, &self.pads[*pi as usize]) && ls & on != 0 && self.over(f, &z.rings) { reaches[*pi as usize] = true; } }
+        // (of two pads of the same copper in one place the first drawn is the one that counts)
+        let mut first: FxHashSet<[u64; 8]> = FxHashSet::default();
+        let mut twin = vec![false; self.pads.len()];
+        for (pi, ls, f) in &self.forms {
+            if ls & on == 0 || !self.mine(z, &self.pads[*pi as usize]) { continue; }
+            let key = match f { Form::Cap(a, b, r) => [a.0, a.1, b.0, b.1, *r, 0.0, 0.0, 0.0], Form::Box(c, h, u, rho) => [c.0, c.1, h.0, h.1, u.0, u.1, *rho, 1.0], Form::Poly(_) => continue };
+            if !first.insert(key.map(f64::to_bits)) { twin[*pi as usize] = true; }
+        }
         // (the hole of a pad on spokes is cut out of them once the thin parts are gone: of the fill, or between two openings)
         let mut drills: Vec<Ring> = vec![];
         for (pi, p) in self.pads.iter().enumerate() {
             let (a, b, h) = p.hole;
-            if h <= 0.0 || !own(p.net) || p.layers & on == 0 || !reaches[pi] || self.joined(z, p) != 1 || !near(&box_of(a, b, h), 0.0) { continue; }
+            if h <= 0.0 || !self.mine(z, p) || twin[pi] || p.layers & on == 0 || !reaches[pi] || self.joined(z, p) != 1 || !near(&box_of(a, b, h), 0.0) { continue; }
             let mut k = vec![];
             capsule(a, b, h, self.e, 8.0, &mut k);
             if twice { g.convex(&k, PIECE | UPPER, Round::Seg(a, b)); } else { drills.push(k); }
@@ -603,7 +624,7 @@ impl Board {
         let mut reliefs: Vec<(u32, Ring, bool)> = vec![];
         for (pi, ls, f) in &self.forms {
             let p = &self.pads[*pi as usize];
-            if ls & on == 0 || !own(p.net) { continue; }
+            if ls & on == 0 || !self.mine(z, p) || twin[*pi as usize] { continue; }
             // (one that is not joined is kept off; a spoke of another pad parts that as it parts a relief)
             let (w, spokes) = match self.joined(z, p) {
                 2 => continue,
@@ -642,8 +663,8 @@ impl Board {
     }
 
     /// The reliefs as they are cut: each less the spokes over it. A spoke is drawn where its end, half the least width past the
-    /// relief, lies in the fill, or in a spoke of another pad.
-    fn bridge(&self, z: &Zone, reliefs: &[(u32, Ring, bool)], drawn: &mut Option<Vec<bool>>, g: &mut Ground) {
+    /// relief, lies in the fill, or in a spoke of another pad; those drawn are given back.
+    fn bridge(&self, z: &Zone, reliefs: &[(u32, Ring, bool)], drawn: &mut Option<Vec<bool>>, g: &mut Ground) -> Vec<Ring> {
         let mut all: Vec<Spoke> = vec![];
         for (pi, ..) in reliefs.iter().filter(|r| r.2) {
             let p = &self.pads[*pi as usize];
@@ -698,6 +719,7 @@ impl Board {
                 }
             }
         }
+        there.into_iter().map(|t| t.1).collect()
     }
 
     // ---- all pours ---------------------------------------------------------------------------------------------------
@@ -728,17 +750,14 @@ impl Board {
         for (i, z) in self.zones.iter().enumerate() {
             let Some(f) = fills[i].as_ref().filter(|f| f.n > 0 && poured.contains(&z.net)) else { continue };
             let b = bounds(f.rings.iter().flatten());
-            let boxes: Vec<Box4> = f.pieces().iter().map(|p| bounds(p[0].iter())).collect();
             // the pieces and the copper they lie on
             for it in &its {
                 if it.net != z.net || it.layers >> z.layer & 1 == 0 || !meet(&it.bx, &b, 0.0) { continue; }
-                // (a pad without its ring here is held by what comes to its hole, and not by what lies in it)
-                let bare = it.pad && self.pads[it.id as usize].ring >> z.layer & 1 == 0;
-                let drill = if bare { let h = self.pads[it.id as usize].hole; box_of(h.0, h.1, h.2 + 1000.0) } else { [0.0; 4] };
-                let within = |p: u32| { let q = &boxes[p as usize]; bare && q[0] >= drill[0] && q[1] >= drill[1] && q[2] <= drill[2] && q[3] <= drill[3] };
+                // (a pad without its ring here holds nothing here)
+                if it.pad && self.pads[it.id as usize].ring >> z.layer & 1 == 0 { continue; }
                 let mid = match &it.form { Form::Cap(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), Form::Box(c, ..) => *c, Form::Poly(q) => self.rings[*q][0] };
-                if let Some(p) = f.at(mid).filter(|&p| !within(p)) { l.join(first[i] + p, it.id); }
-                f.near(&it.bx, |a, c, p| if !within(p) && self.meets(&Form::Cap(a, c, 0.0), &it.form) { l.join(first[i] + p, it.id); });
+                if let Some(p) = f.at(mid) { l.join(first[i] + p, it.id); }
+                f.near(&it.bx, |a, c, p| if self.meets(&Form::Cap(a, c, 0.0), &it.form) { l.join(first[i] + p, it.id); });
             }
             // the pieces of two pours of one net that touch
             for (j, o) in self.zones.iter().enumerate().skip(i + 1) {
@@ -767,7 +786,8 @@ impl Board {
     }
 
     /// Gives a pad without its unused rings back those that are used: on every layer of a thing of its net that touches it, by its hole
-    /// or by a ring it has in any case; and where the uppermost of the pours over its middle is its net's.
+    /// or by a ring it has in any case; and where the uppermost of the pours over its middle is its net's. On the layers without that
+    /// pour its net's other pours do not join it, ring or none.
     fn flash(&mut self) {
         let has: Vec<u64> = self.pads.iter().map(|p| p.ring).collect();
         for i in 0..self.pads.len() {
@@ -778,7 +798,7 @@ impl Board {
             let its: Vec<(u64, &Form)> = self.forms.iter().filter(|f| f.0 as usize == i).map(|f| (f.1 & has[i], &f.2)).collect();
             let bx = its.iter().map(|f| self.form_box(f.1)).fold(self.form_box(&hole), |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
             let on = |f: &Form, ls: u64| meet(&self.form_box(f), &bx, 0.0) && (self.meets(f, &hole) || its.iter().any(|(l, g)| l & ls != 0 && self.meets(f, g)));
-            let mut ring = 0u64;
+            let (mut ring, mut apart) = (0u64, 0u64);
             for t in &self.tracks { if t.net == net && bare >> t.layer & 1 == 1 && on(&Form::Cap(t.a, t.b, t.h), 1 << t.layer) { ring |= 1 << t.layer; } }
             for v in &self.vias { if v.net == net && v.layers & bare != 0 && on(&Form::Cap(v.at, v.at, v.r), v.layers) { ring |= v.layers; } }
             for (j, ls, f) in &self.forms {
@@ -788,9 +808,10 @@ impl Board {
             let mid = ((p.hole.0 .0 + p.hole.1 .0) / 2.0, (p.hole.0 .1 + p.hole.1 .1) / 2.0);
             for l in (0..64).filter(|l| bare >> l & 1 == 1) {
                 let over = self.zones.iter().filter(|z| z.layer == l && !z.rings.is_empty() && inside(&z.rings[0], mid) && !z.rings[1..].iter().any(|q| inside(q, mid))).max_by_key(|z| z.rank);
-                if over.is_some_and(|z| z.net == net) { ring |= 1 << l; }
+                if over.is_some_and(|z| z.net == net) { ring |= 1 << l; } else { apart |= 1 << l; }
             }
             self.pads[i].ring |= ring & bare;
+            self.pads[i].apart = apart;
         }
     }
 
@@ -941,7 +962,7 @@ pub fn fill_pours<'py>(
     for r in vias.as_array().rows() { b.vias.push(Via { at: (r[0], r[1]), r: r[2], hole: r[3], net: r[4] as i32, layers: r[5] as u64 }); }
     for r in pads.as_array().rows() {
         b.pads.push(Pad {
-            net: r[0] as i32, own: r[1], hole: ((r[2], r[3]), (r[4], r[5]), r[6]), hole_gap: r[7], layers: r[8] as u64, ring: r[9] as u64, join: r[10] as i32,
+            net: r[0] as i32, own: r[1], hole: ((r[2], r[3]), (r[4], r[5]), r[6]), hole_gap: r[7], layers: r[8] as u64, ring: r[9] as u64, apart: 0, join: r[10] as i32,
             gap: r[11], width: r[12], angle: r[13], turn: r[14], round: r[15] != 0.0, size: (r[16], r[17]), at: (r[18], r[19]), plated: r[20] != 0.0,
         });
     }
