@@ -182,7 +182,7 @@ def main():
         dlg.Destroy()
         board, dlg = dialog()
         cuts = [route(dlg, at) + (live(board), copper(dlg.pcb_data))
-                for at in (lambda _text, bar: bar >= 0.1, lambda _text, bar: bar >= 0.5, lambda text, bar: 'missing links' in text or bar >= 0.87)]
+                for at in (lambda _text, bar: bar >= 0.1, lambda _text, bar: bar >= 0.5, lambda text, _bar: 'missing links' in text or text.startswith('Finishing'))]
         route(dlg)
         again = live(board)
 

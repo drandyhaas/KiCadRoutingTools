@@ -40,7 +40,6 @@ mod joins;
 mod pour_ways;
 mod plan_ground;
 mod raster;
-mod tie_sites;
 mod standing;
 mod lane_ways;
 mod ends_tables;
@@ -48,14 +47,15 @@ mod pair_place;
 mod pair_walk;
 mod ends_choice;
 mod way_book;
-mod way_out;
 mod place_grid;
 mod place_tree;
 mod place_model;
 mod place_anneal;
+mod drc;
 mod pour_ground;
 mod pour_fill;
-mod drc;
+mod tie_sites;
+mod way_out;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -216,17 +216,17 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pour_ways::register(m)?;
     plan_ground::register(m)?;
     raster::register(m)?;
-    tie_sites::register(m)?;
     m.add_class::<standing::Standing>()?;
     lane_ways::add(m)?;
     ends_tables::add(m)?;
     pair_walk::add(m)?;
     ends_choice::add(m)?;
     way_book::add(m)?;
-    way_out::add(m)?;
     m.add_class::<place_anneal::Placement>()?;
+    m.add_class::<drc::BoardCheck>()?;
     m.add_class::<pour_fill::Fills>()?;
     m.add_function(wrap_pyfunction!(pour_fill::fill_pours, m)?)?;
-    m.add_class::<drc::BoardCheck>()?;
+    tie_sites::register(m)?;
+    way_out::add(m)?;
     Ok(())
 }
