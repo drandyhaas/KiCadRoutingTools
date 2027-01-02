@@ -45,6 +45,7 @@ mod ends_tables;
 mod pair_walk;
 mod ends_choice;
 mod way_book;
+mod way_out;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -224,5 +225,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pair_walk::add(m)?;
     ends_choice::add(m)?;
     way_book::add(m)?;
+    way_out::add(m)?;
     Ok(())
 }

@@ -6846,12 +6846,14 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
     on_site = _site_via(sites) if sites else None
     keep_view = keep if on_site is None else (lambda o: keep(o) or (on_site(o) and not gone(o)))
     asked, order = collections.defaultdict(list), {}        # (the far questions: a net and part's balls, one raster)
+    whole = _CageCrop(pcb, keep)
+    # (A WAY IS LOOKED FOR FIRST, point by point (way_out): nearly every ball has one, and the rasters are asked of the others alone)
+    found = _ways_found(whole, keys, rung, keep_view if on_site is not None else None, poured_, far, grid)
     for r in keys:
         foot = pcb.footprints.get(r)
         if foot is None:
             continue
-        crop = near[r] if near and r in near else _cropped(pcb, foot)
-        by_num = {p.pad_number: p for p in foot.pads}
+        crop, by_num = None, {p.pad_number: p for p in foot.pads}
         # (the crop's copper read ONCE for every ball of the part: each ball's walls are the crop's walls and its own
         # net's copper -- _walls' filter, applied by the cage test per ball)
         arr = {}
@@ -6860,10 +6862,16 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
                 order[f'{r}.{n}'] = len(order)
                 # (a poured net's ball is dropped to its pour: the site walls are a signal's)
                 kv_ = on_site is not None and by_num[n].net_id not in poured_
-                if kv_ not in arr:
-                    arr[kv_] = _CageCrop(crop, keep_view if kv_ else keep)
-                if _caged(crop, by_num[n], *rung, arrays=arr[kv_]):
-                    out.append(f'{r}.{n}')
+                has = found.get(id(by_num[n]), 0)
+                if not has & 2:
+                    if crop is None:
+                        crop = near[r] if near and r in near else _cropped(pcb, foot)
+                    if kv_ not in arr:
+                        arr[kv_] = _CageCrop(crop, keep_view if kv_ else keep)
+                    if _caged(crop, by_num[n], *rung, arrays=arr[kv_]):
+                        out.append(f'{r}.{n}')
+                        continue
+                if has & 1:
                     continue
                 # ...and one free in its view whose net has a pad on another part, asked again in a view that reaches
                 # that pad, the whole board's walls: a memory bus's trunk ran a millimetre past the end of a VREF ball's
@@ -6875,7 +6883,6 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
                     continue
                 asked[(q.net_id, r)].append((q, far_))
     if asked:
-        whole = _CageCrop(pcb, keep)
         for balls in bus_events.ticking(list(asked.values())):
             qs = [q for q, _to in balls]
             got = _far_caged(whole, qs, rung, balls[0][1], grid=grid)
@@ -6889,6 +6896,52 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
             out += [f'{q.component_ref}.{q.pad_number}' for q, c_ in zip(qs, caged) if c_]
         out.sort(key=order.__getitem__)
     return out
+
+
+def _ways_found(a, keys, rung, keep_view, poured, far, grid):
+    """{id of a pad of `keys` ({ref: [pad number]}): 2 where the cage test of its own view would find it a way, 1 where the far test would (_far_caged, `grid` as there), 3 both} -- those for which a way is
+    found point by point (way_out.Room) on the whole board's copper `a` (_CageCrop). `keep_view`: what is a wall in a ball's own view beside `a`'s (_caged_on's `sites`), of no net of `poured`, whose pads
+    have no far question; `far` whether any has"""
+    import shapely
+    import numpy as np
+    import way_out
+    from sense_branch import protected_branches
+    pcb, its = a.pcb, collections.defaultdict(list)
+    held = {b.net_id for b in protected_branches(pcb)}          # (a branch that senses is no copper of its net to the map)
+    for r, ns in keys.items():
+        by_num = {p.pad_number: p for p in pcb.footprints[r].pads} if r in pcb.footprints else {}
+        for n in ns:
+            if n in by_num and by_num[n].net_id not in held:
+                its[by_num[n].net_id, r].append(by_num[n])
+    off = {(nid, r): [o for o in (pcb.nets[nid].pads if far and nid not in poured and nid in pcb.nets else ()) if o.component_ref != r] for nid, r in its}
+    rings = lambda shapes: [[(float(x), float(y)) for x, y in ring.coords[:-1]] for s in shapes for p in shapely.get_parts(s) if p.geom_type == 'Polygon' for ring in (p.exterior, *p.interiors)]    # noqa: E731
+    if grid and any(off.values()):
+        g, art, (on, cuts, lines) = _grid_of(a)
+        room = way_out.Room(a, rung, CAGE_STEP, CAGE_VIEW, _grid_config(a, rung, g), art, (rings([on] if on is not None else []), rings(cuts), [[(float(x), float(y)) for x, y in c.coords[:-1]] for c in lines]))
+    else:
+        g, room = 0.0, way_out.Room(a, rung, CAGE_STEP, CAGE_VIEW)
+    wide = a.via_keep if keep_view is None else np.array([bool(keep_view(v)) for v in pcb.vias], dtype=bool)
+    out = {}
+    for (nid, r), balls in its.items():
+        balls = [p for p in balls if id(p) in room.row]
+        walls, to = a.via_keep if nid in poured else wide, off[nid, r]
+        got = dict.fromkeys(map(id, balls), 0)
+        if balls and to:
+            view = _far_view(pcb, balls[0], to)
+            step = max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
+            got.update(zip(map(id, balls), room.reach(balls, to, view, step, _screen_margin(g, step), walls)))
+        left = [p for p in balls if not got[id(p)] & 2]
+        for p, x in zip(left, room.leave(left, walls) if left else ()):
+            got[id(p)] |= 2 * x
+        out.update(got)
+    return out
+
+
+def _far_view(pcb, pad, to):
+    """the box the far test reads for `pad`: its part and its net's pads `to` off it, CAGE_VIEW round them"""
+    its = [pad, *to, *pcb.footprints[pad.component_ref].pads]
+    xs, ys = [p.global_x for p in its], [p.global_y for p in its]
+    return min(xs) - CAGE_VIEW, min(ys) - CAGE_VIEW, max(xs) + CAGE_VIEW, max(ys) + CAGE_VIEW
 
 
 def _cage_reach(pcb, bus):
@@ -6934,10 +6987,7 @@ def _far_caged(a, balls, rung, to, reach=None, grid=True):
     from routing_defaults import FINE_TAP_GRID_STEP as g
     track, via, clearance = rung
     pad = balls[0]
-    part_ = a.pcb.footprints[pad.component_ref].pads
-    xs_ = [pad.global_x] + [o.global_x for o in to] + [p_.global_x for p_ in part_]
-    ys_ = [pad.global_y] + [o.global_y for o in to] + [p_.global_y for p_ in part_]
-    view = (min(xs_) - CAGE_VIEW, min(ys_) - CAGE_VIEW, max(xs_) + CAGE_VIEW, max(ys_) + CAGE_VIEW)
+    view = _far_view(a.pcb, pad, to)
     if reach is not None:
         view = (min(view[0], reach[0]), min(view[1], reach[1]), max(view[2], reach[2]), max(view[3], reach[3]))
     step = max(CAGE_STEP, max(view[2] - view[0], view[3] - view[1]) / CAGE_FAR_CELLS)
@@ -7657,7 +7707,7 @@ class _CageCrop:
         self.via_net = np.array([v.net_id for v in vs], dtype=np.int64)
         self.via_keep = np.array([bool(keep(v)) for v in vs], dtype=bool)
         from check_drc import pad_corner_radius
-        holes, pads, masks, nets, polys = [], [], [], [], []
+        holes, pads, masks, nets, polys, self.pad_of = [], [], [], [], [], []             # (`pad_of`: [row of `pads`] the pad)
         self.asks = max((getattr(p, 'local_clearance', None) or 0.0 for fp in pcb.footprints.values() for p in fp.pads), default=0.0)
         for fp in pcb.footprints.values():
             for p in fp.pads:
@@ -7688,6 +7738,7 @@ class _CageCrop:
                         polys.append((len(pads) - 1, [(float(q[0]), float(q[1])) for q in poly]))
                 masks.append(m)
                 nets.append(p.net_id)
+                self.pad_of.append(p)
         self.holes = np.array(holes, dtype=np.float64).reshape(-1, 5)
         self.pads = np.array(pads, dtype=np.float64).reshape(-1, 9)
         self.pad_mask = np.array(masks, dtype=np.int64)
