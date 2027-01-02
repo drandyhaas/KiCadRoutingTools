@@ -1,21 +1,16 @@
 """KiCad-python discovery + the exact-fill "unavailable" contract (#647).
 
-Two defects this pins, both of which made every routing step after
-route_planes.py silently route against a WRONG model of the pours:
-
 1. `find_kicad_python()` looked for Windows' interpreter at the unversioned
    `C:\\Program Files\\KiCad\\bin\\python.exe`. No KiCad >= 6 installs there
    (it is `...\\KiCad\\10.0\\bin\\python.exe`), so the finder returned None for
-   every Windows user and EVERY exact-fill consumer -- plane fragility, the
-   oracle, check_connected, route_planes' stitch validation -- degraded to its
-   raster approximation. It also trusted that a path EXISTS rather than that it
+   every Windows user. It also trusted that a path EXISTS rather than that it
    can import pcbnew, so a KiCad-less macOS box "found" /usr/bin/python3.
 
-2. `refill_islands()` returns None by contract when it is unavailable;
+2. `refill_islands()` returns None by contract when the pours cannot be filled;
    plane_fragility called `.items()` on it regardless. The AttributeError was
    caught and printed as "exact refill unavailable ('NoneType' object has no
    attribute 'items')" -- a swallowed exception that read like a per-board
-   quirk while it was really a whole-platform capability gap.
+   quirk.
 
 No pcbnew required: the platform layouts are simulated.
 """
@@ -163,63 +158,25 @@ def test_fragility_survives_unavailable_refill(capsys_print=None):
                           via_drill=0.3, grid_step=0.1,
                           layers=['F.Cu', 'In1.Cu'])
 
-    import kicad_oracle
-    memo, cli = list(kef._KICAD_PYTHON_MEMO), kicad_oracle.find_kicad_cli
+    def no(*_a, **_k):
+        raise RuntimeError('pour 0: the edge is open')
+    real = kef.filled
     try:
-        kef._KICAD_PYTHON_MEMO.clear()
-        kef._KICAD_PYTHON_MEMO.append(None)   # simulate: nothing found
-        kicad_oracle.find_kicad_cli = lambda warn=True: None
+        kef.filled = no
         kef._REFILL_MEMO.clear()
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             cells = pf.compute_plane_fragility_cells(pcb, cfg)
         out = buf.getvalue()
     finally:
-        kef._KICAD_PYTHON_MEMO.clear()
-        kef._KICAD_PYTHON_MEMO.extend(memo)
-        kicad_oracle.find_kicad_cli = cli
+        kef.filled = real
         kef._REFILL_MEMO.clear()
+        kef._REFILL_FAILED.clear()
 
     assert 'NoneType' not in out, f"swallowed AttributeError is back: {out}"
-    assert 'no python with pcbnew found' in out, out
-    assert 'KICAD_PYTHON' in out, "message must name the operator's remedy"
+    assert 'the pours could not be filled' in out and 'the edge is open' in out, out
     # Still degrades usefully rather than dying: outlines produce a field.
     assert isinstance(cells, np.ndarray) and len(cells) > 0
-
-
-def test_a_step_takes_the_python_its_run_has_found():
-    """The run looks once and hands the path on; a step starts no process to see it again, but where KICAD_PYTHON names another one."""
-    import autoroute
-    memo, env, run, asked = list(kef._KICAD_PYTHON_MEMO), dict(os.environ), subprocess.run, []
-
-    def child(argv, **_k):
-        asked.append(argv[0])
-        return subprocess.CompletedProcess(argv, 0, '', '')
-    here = os.path.abspath(__file__)            # (any file that is there)
-    try:
-        subprocess.run = child
-        for handed, named, taken in ((here, None, True), (here, here, True), (here, sys.executable, False), (here + '.gone', None, False)):
-            kef._KICAD_PYTHON_MEMO.clear()
-            del asked[:]
-            os.environ[kef.PYTHON_FOUND] = handed
-            os.environ.pop('KICAD_PYTHON', None)
-            if named:
-                os.environ['KICAD_PYTHON'] = named
-            got = kef.find_kicad_python()
-            if taken:
-                assert (got, asked) == (here, []), (handed, named, got, asked)
-            else:
-                assert got != handed and (asked or got is None), (handed, named, got, asked)
-        kef._KICAD_PYTHON_MEMO[:] = [here]
-        assert autoroute._child_env()[kef.PYTHON_FOUND] == here
-        kef._KICAD_PYTHON_MEMO[:] = [None]
-        os.environ.pop(kef.PYTHON_FOUND)
-        assert kef.PYTHON_FOUND not in autoroute._child_env()
-    finally:
-        subprocess.run = run
-        os.environ.clear()
-        os.environ.update(env)
-        kef._KICAD_PYTHON_MEMO[:] = memo
 
 
 def main():
@@ -227,7 +184,6 @@ def main():
     test_candidates_cover_the_real_windows_install()
     test_gui_host_binary_is_never_a_candidate()
     test_finder_verifies_pcbnew_rather_than_file_existence()
-    test_a_step_takes_the_python_its_run_has_found()
     test_fragility_survives_unavailable_refill()
     print("PASS: KiCad-python discovery + exact-fill unavailable contract")
 

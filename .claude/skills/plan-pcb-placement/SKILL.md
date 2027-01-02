@@ -1532,11 +1532,11 @@ Routing Completes): run them once, here, not again inside the routing.
    ```bash
    python3 -X utf8 py_tools/fill_for_delivery.py <board> -o wk/<run>/delivered.kicad_pcb
    ```
-   It fills with KiCad's own zone filler, copies the siblings and keeps the
-   net classes. `delivered.kicad_pcb` is the board you hand back and the
+   It fills the pours as KiCad fills them, copies the siblings and changes
+   nothing else. `delivered.kicad_pcb` is the board you hand back and the
    verifier grades; route nothing further from it, since a fill stored
-   before more copper is laid is stale. On exit 1 (no KiCad python, or a
-   net class went missing), hand back the unfilled board and say in
+   before more copper is laid is stale. On exit 1 (the pours could not be
+   filled), hand back the unfilled board and say in
    REPORT.md that it must be refilled before it is plotted.
 
 ## 4. Traps measured in real runs

@@ -372,9 +372,9 @@ _POSIX_ONLY = ('resource', 'fcntl', 'termios', 'pwd', 'grp', 'posix',
 def test_no_module_scope_posix_only_import():
     """A POSIX-only module imported at top level is a Windows-wide outage.
 
-    #882: `tests/stress/fill_timing_census.py` imported `resource` at module
-    scope, so `tests/test_831_fill_preflight_census.py` -- a collected test
-    that only calls the pure `analyse()` and never touches CPU accounting --
+    #882: a tool under `tests/stress` imported `resource` at module
+    scope, so a collected test
+    that only called a pure function of it and never touched CPU accounting
     died at IMPORT on every Windows machine. The suite carried a standing
     failure there, which is the expensive part: a permanent red teaches the
     reader to skim the failure list.
@@ -410,7 +410,7 @@ def test_no_module_scope_posix_only_import():
                     # a file it cannot clear, and swallowing that is how the
                     # gate would go quiet on exactly the file someone just
                     # broke -- caught when a deliberate mutation of
-                    # fill_timing_census.py produced a SyntaxError and this
+                    # one produced a SyntaxError and this
                     # check printed PASS over one file FEWER. `_code_only`
                     # above already states the rule: a gate that goes quiet on
                     # a file it cannot parse is worse than one that is
@@ -632,9 +632,8 @@ def test_no_test_file_needs_pytest():
 #: THE EXTENSIONS ARE THE SCOPE, and saying "every committed baseline" would
 #: overstate it. The first cut said `.json` and three committed `.jsonl`
 #: measurements were invisible; the honest reading of that is not "now it is
-#: complete" but "the scope is a list, and a list has an edge". A live one:
-#: `tests/stress/RUNBOOK.md` hand-transcribes `831_fill_timing_census.json`'s
-#: numbers into a markdown table, which is a recorded measurement under
+#: complete" but "the scope is a list, and a list has an edge". A table of
+#: numbers in `tests/stress/RUNBOOK.md` is a recorded measurement under
 #: `tests/` that this never sees. Widening to `.md` would mean parsing prose
 #: for tables, so it stays out -- named here rather than left to be discovered
 #: the way 713 was.
@@ -661,8 +660,6 @@ def test_no_test_file_needs_pytest():
 _BASELINE_GATES = {
     'tests/713_abstention_census.json':
         'tests/test_713_abstention_drift.py',
-    'tests/831_fill_timing_census.json':
-        'tests/test_831_fill_preflight_census.py',
     'tests/878_far_face_currency.json':
         'tests/test_878_far_face_currency.py',
     'tests/data/714_identity_sha256.json':
@@ -714,7 +711,7 @@ _UNGATED_BASELINE_COUNT = 3     # 7 before run_all_durations.json; 8 until
 #: 23 before #1127's pre-registration, 24 before run_all_durations.json, 25
 #: before #1105's second pre-registration; 26 until the placement retirement
 #: (ecd673eb, 5dccf2fa, e1e4777e) deleted 18 with the flows they measured.
-_DECLARED_BASELINE_COUNT = 8
+_DECLARED_BASELINE_COUNT = 7
 
 #: Committed JSON/JSONL under `tests/` that is an INPUT, not a recorded
 #: measurement. Full-path regexes, each with its reason.

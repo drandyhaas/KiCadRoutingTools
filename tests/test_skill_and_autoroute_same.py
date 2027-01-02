@@ -48,10 +48,7 @@ last = [r[max(i for i, t in enumerate(r) if t.startswith('route') and t not in (
 expect(last[0] == last[1] and len(last[0]) >= 7, f'2. ...runs the steps the autorouter ends a board with: {last}')
 
 env = dict(AP.Chain('/nowhere', 'in.kicad_pcb').child_env())
-# (with where KiCad's python was found: no setting, a step run by hand looks for it itself and finds the same)
-from kicad_exact_fill import PYTHON_FOUND, find_kicad_python  # noqa: E402
-expect(env.pop(PYTHON_FOUND, None) == find_kicad_python(), "3. a step of the chain is told where KiCad's python is")
-expect(env.pop('KICAD_CHAIN_STEP', None) == '1' and env.items() <= os.environ.items(), '3. ...and runs in the environment as it is, marked as a step')
+expect(env.pop('KICAD_CHAIN_STEP', None) == '1' and env.items() <= os.environ.items(), '3. a step of the chain runs in the environment as it is, marked as a step')
 told = ' '.join(SKILL[SKILL.index('does the improvement gate, but for one thing: the flag says'):][:600].split())
 expect('`autoroute.py` says the same to its own route steps by a mark in their environment' in told, '3. ...and the skill says so beside --defer-audits')
 

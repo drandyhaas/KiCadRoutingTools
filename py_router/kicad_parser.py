@@ -11574,7 +11574,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             _warn_live_fill_fallback(_st.why())
             _acct = {'source': 'live_board_in_process',
                      'refill_status': _st.reason, 'why': _st.why(),
-                     'machine_dependent': _st.is_timeout}
+                     'machine_dependent': False}
         except Exception as _e:
             _warn_live_fill_fallback(f"{type(_e).__name__}: {_e}")
             _acct = {'source': 'live_board_in_process',

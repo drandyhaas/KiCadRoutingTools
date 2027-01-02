@@ -75,40 +75,22 @@ def board(td, name, more, layers=('F.Cu', 'B.Cu')):
 
 
 def fill(path):
-    """{(net, layer): [polygon without a hole]}: what KiCad fills on the board of the file PATH, every field of it: the zone less the other copper at its clearance"""
-    import shapely
-    from geometry_utils import via_on_layer
-    from shapely.geometry import LineString, Point, Polygon, box
-    pcb, out = parse(path), {}
-    zones = sorted(pcb.zones, key=lambda z: -(z.priority or 0))
-    for n, z in enumerate(zones):
-        off = [box(p.global_x - p.size_x / 2, p.global_y - p.size_y / 2, p.global_x + p.size_x / 2, p.global_y + p.size_y / 2) for f in pcb.footprints.values()
-               for p in f.pads if p.net_id != z.net_id and (z.layer in p.layers or '*.Cu' in p.layers)]
-        off += [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2) for s in pcb.segments if s.layer == z.layer and s.net_id != z.net_id]
-        off += [Point(v.x, v.y).buffer(v.size / 2) for v in pcb.vias if v.net_id != z.net_id and via_on_layer(v, z.layer)]
-        off += [Polygon(o.polygon) for o in zones[:n] if o.layer == z.layer and o.net_id != z.net_id]
-        left = Polygon(z.polygon).difference(shapely.union_all(off).buffer(CLEAR + 0.01) if off else Point())
-        for g in getattr(left, 'geoms', [left]):
-            # (KiCad's own rings have no holes: here the piece is cut at each)
-            cuts = [LineString([(Polygon(r).centroid.x, -1), (Polygon(r).centroid.x, 41)]) for r in g.interiors]
-            pieces = [g]
-            for c in cuts:
-                pieces = [q for p in pieces for q in shapely.ops.split(p, c).geoms]
-            out.setdefault((z.net_name, z.layer), []).extend([list(q.exterior.coords)[:-1] for q in pieces if q.area > 0.05])
-    return out
+    """{(net, layer): [outline]}: the fill of the board of the file PATH, with every field of its ground"""
+    from ground_finish import Fills
+    its = Fills(path, {'GND'})
+    with open(path, encoding='utf-8') as f:
+        return its.fields_of(its.ask(f.read(), every=True))
 
 
 def tied(path, pitch=20.0, filled=None):
-    """(the vias laid, what is said) for the board of the file PATH, on the fill of `fill`, or FILLED"""
-    import kicad_exact_fill
-    import shapely.ops                                                   # noqa: F401
-    real, fills = kicad_exact_fill.refill_islands_ex, filled or fill(path)
-    kicad_exact_fill.refill_islands_ex = lambda *a, **k: (fills, SimpleNamespace(ok=True, why=lambda: ''))
+    """(the vias laid, what is said) for the board of the file PATH, on its fill, or FILLED"""
+    real = ground_ties.of_board
+    ground_ties.of_board = lambda *a, **k: real(*a, **{**k, **({'filled': lambda: filled} if filled else {})})
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             return ground_ties.ties(parse(path), path, 0.6, 0.3, pitch)
     finally:
-        kicad_exact_fill.refill_islands_ex = real
+        ground_ties.of_board = real
 
 
 def at(said, kind=None):

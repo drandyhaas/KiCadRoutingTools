@@ -7916,17 +7916,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     # ---- ORACLE SUMMARY CHECK (KICAD_ORACLE_SUMMARY) ------------------------
     # The links our check finds missing on the AS-WRITTEN board, its pours
-    # filled by KiCad, once per run. Strictly ADDITIVE: it can only add
+    # filled, once per run. Strictly ADDITIVE: it can only add
     # failure disclosure and never reclassifies a failure as success. Entries land in failed_multipoint BEFORE the
     # reconcile gate reads it, so oracle-open nets are retried automatically.
     # OPT-IN: KICAD_ORACLE_SUMMARY=1 ENABLES this; it is OFF by default and
     # this comment used to claim the opposite. It was reverted from default-on
     # under #675 for a good reason -- it appends to failed_multipoint, which
     # the reconcile gate reads, so it CHANGES COPPER, which made routing
-    # depend on whether kicad-cli happens to be installed (lora_v3: 7 DRC
-    # without KiCad, 0 with) and silently broke A/B comparability. Disclosure
-    # may be environment-dependent; copper may not. Do not flip this default
-    # without answering that. The GUI path (return_results) skips regardless
+    # depend on whether kicad-cli happened to be installed (lora_v3: 7 DRC
+    # without KiCad, 0 with). That reason is gone, the fill and the check are
+    # our own; as a default it has not been measured since. The GUI path (return_results) skips regardless
     # (in-memory board, file fidelity unavailable) with disclosure.
     oracle_open: Dict[str, int] = {}
     # #659: the GENUINE opens among the flagged links -- both endpoints on
@@ -7942,175 +7941,165 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     elif not env_knobs.ORACLE_SUMMARY:
         oracle_check = 'disabled'
     else:
+        from board_check import links as _links_of
+        import tempfile as _otf
+        _staged = None
         try:
-            from board_check import links as _links_of
-            from kicad_oracle import find_kicad_cli
-            _ocli = find_kicad_cli()
-        except Exception:
-            _ocli = None
-        if not _ocli:
-            oracle_check = 'unavailable'
-            print("  (oracle summary check: kicad-cli not found -- "
-                  "in-process grading only)")
-        else:
-            import tempfile as _otf
-            _staged = None
-            try:
-                _tf = _otf.NamedTemporaryFile(suffix='.kicad_pcb',
-                                              delete=False)
-                _tf.close()
-                _staged = _tf.name
-                _ow = write_routed_output(
-                    input_file=input_file, output_file=_staged,
-                    results=results,
-                    all_segment_modifications=all_segment_modifications,
-                    all_swap_vias=all_swap_vias,
-                    all_swap_segments=all_swap_segments,
-                    target_swap_info=[],
-                    single_ended_target_swap_info=single_ended_target_swap_info,
-                    pad_swaps=pad_swaps, pcb_data=pcb_data,
-                    debug_lines=[], exclusion_zone_lines=[],
-                    boundary_debug_labels=[], skip_routing=skip_routing,
-                    add_teardrops=False,
-                    segments_to_remove=dead_end_input_segments,
-                    vias_to_remove=stale_input_vias)
-                # #650: the staged board's sibling project is the INPUT's
-                # (seed_project_for_output), whose declared floors are LOOSER
-                # than the ones this run routed to -- the zone filler then
-                # pulls the pours back further than the shipped board's will
-                # and this check over-reports opens. Its entries land in
-                # failed_multipoint before the reconcile gate reads them, so
-                # a phantom open costs a real retry. Grade at what ships --
-                # which, with the writeback off, IS the input's project
-                # (#1285).
-                if env_knobs.INRUN_FLOOR_SYNC and fix_drc_settings:
-                    try:
-                        from fix_kicad_drc_settings import apply_routed_floors
-                        apply_routed_floors(_staged,
-                                            clearance=config.clearance,
-                                            edge_clearance=_edge_for_project(config),
-                                            clamp_nondefault_netclasses=False,
-                                            record=False)
-                    except Exception as _e650:
-                        print(f"  (in-run DRC floor sync skipped: {_e650})")
-                _links = _links_of(_staged) if _ow else None
-                if _links is None:
-                    oracle_check = 'failed'
-                else:
-                    oracle_check = 'ok'
-                    _scope_names = {pcb_data.nets[_n].name
-                                    for _n in (set(routed_results)
-                                               | sweep_scope_ids)
-                                    if _n in pcb_data.nets}
-                    _zone_names = {pcb_data.nets[_z].name
-                                   for _z in _zones_by_net
-                                   if _z in pcb_data.nets}
-                    _flagged = {m['net_name'] for m in failed_multipoint}
-                    _by_net: Dict[str, list] = {}
-                    for _net, _a, _b in _links:
-                        if (_net in _scope_names
-                                and _net not in _zone_names):
-                            _by_net.setdefault(_net, []).append((_a, _b))
-                    # #659: KiCad saying "open" does NOT say which repair is
-                    # called for, and the three answers are different
-                    # operations. Classify each link by what its endpoints
-                    # actually sit on:
-                    #   live <-> live -> a GENUINE open; weld it (and hand the
-                    #       reconciliation the EXACT endpoints, or its own
-                    #       model skips the net as already connected).
-                    #   pad-less end -> rip/reroute DEBRIS; it conducts
-                    #       nothing, so welding adds dead metal. The late
-                    #       orphan sweep deletes it at the end of the run.
-                    #   graphic end -> net-tagged copper ART (#337) that
-                    #       reaches no pad: KiCad conducts through it, and it
-                    #       is immutable. The route step's own pass routes to
-                    #       it (art_terminals, #659); this recheck's weld does
-                    #       not.
-                    # Measured over the recorded corpus the zone-less signal
-                    # links split 9 pad-less / 36 graphic / 6 live, so
-                    # enrolling all of them sends the router after 45 links it
-                    # cannot help -- which is exactly what cost spartan6 448s
-                    # and bred three fresh debris nets.
-                    from check_connected import classify_unconnected_link
-                    _routable_layers659 = set(config.layers or [])
-                    for _net, _pairs in sorted(_by_net.items()):
-                        oracle_open[_net] = len(_pairs)
-                        if _net in _flagged:
-                            continue
-                        _onid = next((i for i, n in pcb_data.nets.items()
-                                      if n.name == _net), None)
-                        _genuine659, _debris659, _art659 = [], 0, 0
-                        for (_a, _b) in _pairs:
-                            try:
-                                _ca, _cb = classify_unconnected_link(
-                                    pcb_data, _onid, _a, _b,
-                                    _a[3] if len(_a) > 3 else None,
-                                    _b[3] if len(_b) > 3 else None)
-                            except Exception:
-                                _ca = _cb = 'unknown'
-                            if 'graphic' in (_ca, _cb):
-                                _art659 += 1
-                            elif 'padless' in (_ca, _cb):
-                                _debris659 += 1
-                            elif _ca == 'live' and _cb == 'live':
-                                _genuine659.append((_a, _b))
-                        if not _genuine659:
-                            _why659 = []
-                            if _debris659:
-                                _why659.append(
-                                    f"{_debris659} to pad-less debris (the "
-                                    f"late orphan sweep removes it, but "
-                                    f"keeps locked or sense-held copper)")
-                            if _art659:
-                                _why659.append(
-                                    f"{_art659} to net-tagged copper GRAPHICS "
-                                    f"no pad reaches (an island the route "
-                                    f"step's art terminal did not join, #659)")
-                            print(f"  ORACLE CHECK: {_net}: KiCad reports "
-                                  f"{len(_pairs)} open link(s), none weldable"
-                                  + (" -- " + "; ".join(_why659)
-                                     if _why659 else "")
-                                  + " -- not queued for the reconciliation "
-                                    "(#659)")
-                            continue
-                        print(f"{RED}ORACLE CHECK: {_net}: KiCad reports "
-                              f"{len(_genuine659)} GENUINE open link(s) the "
-                              f"in-process grading passed -- reporting as "
-                              f"failed and queuing for the final "
-                              f"reconciliation{RESET}")
-                        failed_multipoint.append({
-                            'net_name': _net,
-                            'net_id': _onid if _onid is not None else -1,
-                            'oracle_only': True,
-                            'failed_pads': [
-                                {'x': _a[0], 'y': _a[1],
-                                 'component_ref': '?', 'pad_number': '?'}
-                                for (_a, _b) in _genuine659],
-                        })
-                        # Forward only links the weld router can actually
-                        # take: route_oracle_links returns on the FIRST
-                        # failure and discards the copper of every link
-                        # already routed for that net, so one endpoint on a
-                        # layer outside this run's stack would abort the rest.
-                        for (_a, _b) in _genuine659:
-                            if (len(_a) > 2 and len(_b) > 2
-                                    and _a[2] in _routable_layers659
-                                    and _b[2] in _routable_layers659):
-                                _oracle_open_links.append((_net, _a, _b))
-            except Exception as _oe:
+            _tf = _otf.NamedTemporaryFile(suffix='.kicad_pcb',
+                                          delete=False)
+            _tf.close()
+            _staged = _tf.name
+            _ow = write_routed_output(
+                input_file=input_file, output_file=_staged,
+                results=results,
+                all_segment_modifications=all_segment_modifications,
+                all_swap_vias=all_swap_vias,
+                all_swap_segments=all_swap_segments,
+                target_swap_info=[],
+                single_ended_target_swap_info=single_ended_target_swap_info,
+                pad_swaps=pad_swaps, pcb_data=pcb_data,
+                debug_lines=[], exclusion_zone_lines=[],
+                boundary_debug_labels=[], skip_routing=skip_routing,
+                add_teardrops=False,
+                segments_to_remove=dead_end_input_segments,
+                vias_to_remove=stale_input_vias)
+            # #650: the staged board's sibling project is the INPUT's
+            # (seed_project_for_output), whose declared floors are LOOSER
+            # than the ones this run routed to -- the zone filler then
+            # pulls the pours back further than the shipped board's will
+            # and this check over-reports opens. Its entries land in
+            # failed_multipoint before the reconcile gate reads them, so
+            # a phantom open costs a real retry. Grade at what ships --
+            # which, with the writeback off, IS the input's project
+            # (#1285).
+            if env_knobs.INRUN_FLOOR_SYNC and fix_drc_settings:
+                try:
+                    from fix_kicad_drc_settings import apply_routed_floors
+                    apply_routed_floors(_staged,
+                                        clearance=config.clearance,
+                                        edge_clearance=_edge_for_project(config),
+                                        clamp_nondefault_netclasses=False,
+                                        record=False)
+                except Exception as _e650:
+                    print(f"  (in-run DRC floor sync skipped: {_e650})")
+            _links = _links_of(_staged) if _ow else None
+            if _links is None:
                 oracle_check = 'failed'
-                print(f"  (oracle summary check failed: {_oe})")
-            finally:
-                # ...and every sibling write_routed_output seeded beside it
-                # (copy_board's shared SIBLING_EXTS, #1286).
-                from copy_board import SIBLING_EXTS as _sib_o
-                for _p in ((_staged,) if _staged else ()):
-                    for _s in (_p,) + tuple(os.path.splitext(_p)[0] + _e
-                                            for _e in _sib_o):
+            else:
+                oracle_check = 'ok'
+                _scope_names = {pcb_data.nets[_n].name
+                                for _n in (set(routed_results)
+                                           | sweep_scope_ids)
+                                if _n in pcb_data.nets}
+                _zone_names = {pcb_data.nets[_z].name
+                               for _z in _zones_by_net
+                               if _z in pcb_data.nets}
+                _flagged = {m['net_name'] for m in failed_multipoint}
+                _by_net: Dict[str, list] = {}
+                for _net, _a, _b in _links:
+                    if (_net in _scope_names
+                            and _net not in _zone_names):
+                        _by_net.setdefault(_net, []).append((_a, _b))
+                # #659: KiCad saying "open" does NOT say which repair is
+                # called for, and the three answers are different
+                # operations. Classify each link by what its endpoints
+                # actually sit on:
+                #   live <-> live -> a GENUINE open; weld it (and hand the
+                #       reconciliation the EXACT endpoints, or its own
+                #       model skips the net as already connected).
+                #   pad-less end -> rip/reroute DEBRIS; it conducts
+                #       nothing, so welding adds dead metal. The late
+                #       orphan sweep deletes it at the end of the run.
+                #   graphic end -> net-tagged copper ART (#337) that
+                #       reaches no pad: KiCad conducts through it, and it
+                #       is immutable. The route step's own pass routes to
+                #       it (art_terminals, #659); this recheck's weld does
+                #       not.
+                # Measured over the recorded corpus the zone-less signal
+                # links split 9 pad-less / 36 graphic / 6 live, so
+                # enrolling all of them sends the router after 45 links it
+                # cannot help -- which is exactly what cost spartan6 448s
+                # and bred three fresh debris nets.
+                from check_connected import classify_unconnected_link
+                _routable_layers659 = set(config.layers or [])
+                for _net, _pairs in sorted(_by_net.items()):
+                    oracle_open[_net] = len(_pairs)
+                    if _net in _flagged:
+                        continue
+                    _onid = next((i for i, n in pcb_data.nets.items()
+                                  if n.name == _net), None)
+                    _genuine659, _debris659, _art659 = [], 0, 0
+                    for (_a, _b) in _pairs:
                         try:
-                            os.unlink(_s)
-                        except OSError:
-                            pass
+                            _ca, _cb = classify_unconnected_link(
+                                pcb_data, _onid, _a, _b,
+                                _a[3] if len(_a) > 3 else None,
+                                _b[3] if len(_b) > 3 else None)
+                        except Exception:
+                            _ca = _cb = 'unknown'
+                        if 'graphic' in (_ca, _cb):
+                            _art659 += 1
+                        elif 'padless' in (_ca, _cb):
+                            _debris659 += 1
+                        elif _ca == 'live' and _cb == 'live':
+                            _genuine659.append((_a, _b))
+                    if not _genuine659:
+                        _why659 = []
+                        if _debris659:
+                            _why659.append(
+                                f"{_debris659} to pad-less debris (the "
+                                f"late orphan sweep removes it, but "
+                                f"keeps locked or sense-held copper)")
+                        if _art659:
+                            _why659.append(
+                                f"{_art659} to net-tagged copper GRAPHICS "
+                                f"no pad reaches (an island the route "
+                                f"step's art terminal did not join, #659)")
+                        print(f"  ORACLE CHECK: {_net}: KiCad reports "
+                              f"{len(_pairs)} open link(s), none weldable"
+                              + (" -- " + "; ".join(_why659)
+                                 if _why659 else "")
+                              + " -- not queued for the reconciliation "
+                                "(#659)")
+                        continue
+                    print(f"{RED}ORACLE CHECK: {_net}: KiCad reports "
+                          f"{len(_genuine659)} GENUINE open link(s) the "
+                          f"in-process grading passed -- reporting as "
+                          f"failed and queuing for the final "
+                          f"reconciliation{RESET}")
+                    failed_multipoint.append({
+                        'net_name': _net,
+                        'net_id': _onid if _onid is not None else -1,
+                        'oracle_only': True,
+                        'failed_pads': [
+                            {'x': _a[0], 'y': _a[1],
+                             'component_ref': '?', 'pad_number': '?'}
+                            for (_a, _b) in _genuine659],
+                    })
+                    # Forward only links the weld router can actually
+                    # take: route_oracle_links returns on the FIRST
+                    # failure and discards the copper of every link
+                    # already routed for that net, so one endpoint on a
+                    # layer outside this run's stack would abort the rest.
+                    for (_a, _b) in _genuine659:
+                        if (len(_a) > 2 and len(_b) > 2
+                                and _a[2] in _routable_layers659
+                                and _b[2] in _routable_layers659):
+                            _oracle_open_links.append((_net, _a, _b))
+        except Exception as _oe:
+            oracle_check = 'failed'
+            print(f"  (oracle summary check failed: {_oe})")
+        finally:
+            # ...and every sibling write_routed_output seeded beside it
+            # (copy_board's shared SIBLING_EXTS, #1286).
+            from copy_board import SIBLING_EXTS as _sib_o
+            for _p in ((_staged,) if _staged else ()):
+                for _s in (_p,) + tuple(os.path.splitext(_p)[0] + _e
+                                        for _e in _sib_o):
+                    try:
+                        os.unlink(_s)
+                    except OSError:
+                        pass
 
     # Derive final counts set-based from this run's scope rather than the loop
     # counters (issue #87): a net with unconnected pads is not fully routed, and
@@ -8342,10 +8331,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     except Exception as _dre:                                   # noqa: BLE001
         summary['design_rules'] = {'error': str(_dre)}
     # #831: WHICH copper the plane-fragility field was rasterized from, and
-    # why. The one value a grader must not miss is `machine_dependent`: the
-    # field fell back to the drawn zone outlines because the exact fill
-    # TIMED OUT on this machine, so a faster machine routes this same board
-    # against different geometry. Absent only when register_plane_fragility
+    # why. The one value a grader must not miss is `machine_dependent` (the
+    # GUI's alone): a faster machine routes this same board against different
+    # geometry. Absent only when register_plane_fragility
     # never ran (a config that predates it).
     _pfg = getattr(config, '_plane_fragility_geometry', None)
     if _pfg is not None:
@@ -13779,13 +13767,7 @@ For differential pair routing, use route_diff.py:
             from kicad_exact_fill import write_filled_board
             _fst = write_filled_board(args.output_file, args.output_file,
                                       verbose=True,
-                                      project_from=args.input_file,
-                                      baseline_file=args.input_file)
-            if _fst.ok and _fst.via_protection:
-                _vp = _fst.via_protection
-                print(f"  --write-fill: the re-save moved the file format "
-                      f"{_vp['format_in']} -> {_vp['format_out']} (the installed KiCad's);"
-                      f" the vias under solder are declared Type VII")
+                                      project_from=args.input_file)
             if _fst.ok:
                 with open(args.output_file, encoding='utf-8',
                           errors='replace') as _fh:

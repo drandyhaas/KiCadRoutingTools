@@ -181,7 +181,7 @@ acts on a rejection that rests on a pour net it re-grades those nets on
 KiCad's exact fill of both boards (the CLI's input and output files; the GUI's
 live board and a staged save of the change-set). One retry read as
 trading GND for /P0.17 on the raster; KiCad had GND split on the step's input
-already, so it was a plain gain and ships. Without a KiCad python the raster
+already, so it was a plain gain and ships. Where a board cannot be filled the raster
 grade stands. The JSON report names the pour nets among `lost` / `gained` as
 `lost_zone` / `gained_zone`.
 

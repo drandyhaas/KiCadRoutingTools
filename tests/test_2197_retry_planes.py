@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from test_1799_ac_chain_graded import ROOT
 from test_1582_coplanar_own_pad import build, NETS
-from kicad_exact_fill import find_kicad_python
 from kicad_parser import parse_kicad_pcb
 from pair_retry import compare_planes
 
@@ -59,16 +58,13 @@ def test_gap():
         build(str(b), [(100.2, 100.2, 118, 129.8), (122, 100.2, 139.8, 129.8)])
         with patch('kicad_exact_fill.write_filled_board') as refill:
             refill.return_value.ok = False
-            refill.return_value.reason = 'offline'
+            refill.return_value.why.return_value = 'offline'
             try:
                 compare(a, b, set())
             except ValueError as exc:
                 assert 'offline' in str(exc)
             else:
-                raise AssertionError('missing KiCad evidence must not pass')
-        if not find_kicad_python():
-            print('SKIP fresh fill (KiCad Python unavailable)')
-            return
+                raise AssertionError('missing evidence must not pass')
         problems = compare(a, b, set())
         assert {p['net'] for p in problems} == {n for n, _, _ in NETS}, problems
         for p in problems:

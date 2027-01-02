@@ -160,18 +160,9 @@ _WARNED_NO_CLI = []
 
 
 def _warn_no_kicad_cli() -> None:
-    """Say loudly, ONCE per process, that KiCad is missing.
-
-    KiCad is expected to be present now -- even the cloud image ships it --
-    so its absence is an ENVIRONMENT DEFECT, not a supported mode. It is
-    worth shouting about because of how it fails: every oracle leg returns
-    available=False and becomes a NO-OP rather than degrading, so a run looks
-    successful while the finalize audit, the #589 re-audit and the oracle-summary
-    check all silently did nothing. A change that acts only through those legs
-    then A/Bs as a PERFECT NULL -- the worst result shape, because it reads as
-    a measurement (#650). Grades are affected too: check_drc's drc_real falls
-    back to raw DRC without kicad-cli.
-    """
+    """Say loudly, ONCE per process, that no kicad-cli is here: whoever asks
+    KiCad's own check, to compare with ours, or its 3D export has no answer,
+    and no answer reads like a clean one. No routing step asks."""
     if _WARNED_NO_CLI:
         return
     _WARNED_NO_CLI.append(True)
@@ -179,15 +170,10 @@ def _warn_no_kicad_cli() -> None:
         from terminal_colors import RED, RESET
     except Exception:
         RED = RESET = ''
-    print(f"{RED}WARNING: kicad-cli NOT FOUND. This is not a supported mode "
-          f"-- every KiCad-oracle leg becomes a NO-OP (not a degraded pass): "
-          f"the plane-finalize audit, the #589 re-audit and the oracle-summary "
-          f"check all silently do nothing, and check_drc's drc_real falls "
-          f"back to raw DRC. A result measured here can be a perfect null "
-          f"that looks like data (#650). Install KiCad, or set KICAD_CLI=/path/"
-          f"to/kicad-cli if it lives somewhere non-standard; "
-          f"KICAD_RASTER_ORACLE=1 substitutes a weaker KiCad-free link "
-          f"source (#648).{RESET}")
+    print(f"{RED}WARNING: kicad-cli NOT FOUND: what compares with KiCad's own "
+          f"check, and the 3D export of the parts, has nobody to ask. Routing "
+          f"needs none. Install KiCad, or set KICAD_CLI=/path/to/kicad-cli if "
+          f"it lives somewhere non-standard.{RESET}")
     return None
 
 
@@ -237,16 +223,16 @@ _CHECKS_AS_FILLED: set = set()
 def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool = False,
                  severity: str = 'all', save: bool = False, project_from: Optional[str] = None,
                  filled: bool = False):
-    """`kicad-cli pcb drc` of BOARD into the report OUT, its pours filled by
-    KiCad first; the finished process. Whoever asks KiCad's check about a board
+    """`kicad-cli pcb drc` of BOARD into the report OUT, its pours filled
+    first; the finished process. Whoever asks KiCad's check about a board
     with pours asks here. EVERY_TRACK: all the errors of each
     track, not the first one KiCad comes to, which differs from one run to the
     next (84 and 102 on one board). SEVERITY: 'all' or 'error'. SAVE: the file
     BOARD keeps the fill. The check fills the pours itself
     (--refill-zones) from KiCad 10 on. KiCad 9's refuses the option, and every
     question put to KiCad came back unanswered there: it is given a copy
-    that pcbnew has filled (by the rules of PROJECT_FROM, where BOARD has none
-    beside it). FILLED: KiCad has just filled the file BOARD, and it is checked
+    that is filled already (by the rules of PROJECT_FROM, where BOARD has none
+    beside it). FILLED: the file BOARD has just been filled, and it is checked
     as it is."""
     argv = [cli, 'pcb', 'drc', board, '--format', 'json',
             '-o', out, f'--severity-{severity}'] + ['--all-track-errors'] * every_track
@@ -258,14 +244,18 @@ def refilled_drc(cli: str, board: str, out: str, timeout: int, every_track: bool
                 (r.stdout or '') + (r.stderr or ''):
             return r
         _CHECKS_AS_FILLED.add(cli)
-    from kicad_exact_fill import _filled_copy
+    from copy_board import SIBLING_EXTS
+    from kicad_exact_fill import _effective_sibling, write_filled_board
     with tempfile.TemporaryDirectory(prefix='oracle_fill_') as d:
-        filled, r = _filled_copy(board, d, timeout, project_from)
-        if filled is None:
-            return subprocess.CompletedProcess(argv, 1, '', r.stderr if r else '')
         # (beside the project and the rules it was filled with)
         argv[3] = os.path.join(d, os.path.basename(board))
-        os.replace(filled, argv[3])
+        for ext in SIBLING_EXTS:
+            its = _effective_sibling(board, ext, project_from)
+            if its:
+                shutil.copyfile(its, os.path.splitext(argv[3])[0] + ext)
+        done = write_filled_board(board, argv[3], project_from=project_from)
+        if not done.ok:
+            return subprocess.CompletedProcess(argv, 1, '', done.why())
         r = run_child(argv, timeout=timeout, env=check_env())
         if save:
             shutil.copyfile(argv[3], board)
@@ -2659,7 +2649,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                 links = None
         if links is None:
             print("  KiCad-oracle recheck: no link source available "
-                  "(no KiCad that fills the pours; KICAD_RASTER_ORACLE=1 "
+                  "(the pours could not be filled; KICAD_RASTER_ORACLE=1 "
                   "enables the KiCad-free raster source), skipping")
             _links_unavailable = _no_fill = True
             break

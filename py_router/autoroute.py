@@ -2221,8 +2221,6 @@ def _child_env():
     # (pull_straight). It says to route.py what --defer-audits says to a route
     # step of a chain run by hand: a later step does what is done once at the end.
     env['KICAD_CHAIN_STEP'] = '1'
-    from kicad_exact_fill import python_for_the_steps
-    env.update(python_for_the_steps())
     return env
 
 
@@ -5329,14 +5327,12 @@ def _plane_layer_cost(text):
 
 
 def _write_fill(out, input_board):
-    """--write-fill: KiCad fills the shipped board's zones in place (#910), the
+    """--write-fill: the shipped board's zones are filled in place (#910), the
     route step's own delivery fill. Its project is the shipped one, the input's
-    the fallback and the via-protection baseline. -> True when the board was
-    filled, else the reason it ships unfilled."""
+    the fallback. -> True when the board was filled, else the reason it ships unfilled."""
     try:
         from kicad_exact_fill import write_filled_board
-        st = write_filled_board(out, out, verbose=True, project_from=input_board,
-                                baseline_file=input_board)
+        st = write_filled_board(out, out, verbose=True, project_from=input_board)
     except Exception as e:                      # the board ships either way
         print(f"AUTOROUTE: --write-fill skipped: {e}", flush=True)
         return f'skipped: {e}'

@@ -68,8 +68,8 @@ def check(name, cond, detail=''):
     print(('  PASS ' if cond else '  FAIL ') + name + (f'  {detail}' if detail else ''))
 
 
-#: The functions that hand KiCad's command line the option: the check, and the fill of a board where no python has pcbnew (KiCad 10 and later alone)
-MAY_NAME_IT = {('py_router/kicad_oracle.py', 'refilled_drc'), ('py_router/kicad_exact_fill.py', '_refill_by_cli')}
+#: The functions that hand KiCad's command line the option: the check, and the fill of a board with something our own does not read (KiCad 10 and later alone)
+MAY_NAME_IT = {('py_router/kicad_oracle.py', 'refilled_drc'), ('py_router/kicad_exact_fill.py', '_filled_by_kicad')}
 
 
 def who_names_the_option():

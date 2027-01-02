@@ -55,24 +55,12 @@ REGISTRY = {
         'hang_detector',
         'The limit its caller gives a kicad-cli DRC child (refilled_drc): its '
         'expiry is an exception, and no report.'),
-    'py_router/board_check.py': (
-        'hang_detector',
-        'EXACT_FILL_TIMEOUT on the KiCad child that fills the pours of a board '
-        'to be checked. Its expiry is an error that names it, never a check of '
-        'a board without its pours.'),
     'py_router/kicad_exact_fill.py': (
         'hang_detector',
-        'EXACT_FILL_TIMEOUT on the pcbnew ZONE_FILLER child, plus a 120 s '
-        'probe of a candidate interpreter. The expiry returns '
-        'RefillStatus(timeout), distinct from the four other causes that used '
-        'to share one bare None (#713 item 4).'),
-    'py_tools/fill_for_delivery.py': (
-        'hang_detector',
-        'EXACT_FILL_TIMEOUT forwarded to '
-        "kicad_exact_fill's ZONE_FILLER child (`--timeout` overrides it, #910). "
-        'Its expiry '
-        'returns RefillStatus(timeout), which is a REFUSAL -- the board is '
-        'not written and the run says so.'),
+        'EXACT_FILL_TIMEOUT on the kicad-cli child that fills a board with '
+        'something our own fill does not read, plus a 120 s probe of a '
+        'candidate interpreter. At its expiry our own fill is taken, and the '
+        'run says what it does not read.'),
     'py_placer/placement/heights.py': (
         'hang_detector',
         'EXPORT_TIMEOUT_S on the kicad-cli GLB export child that measures part '

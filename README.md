@@ -840,6 +840,7 @@ KiCadRoutingTools/
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
 │   ├── closing_grade.py          # The last word: what is wrong by the rules the board came with
 │   ├── board_check.py            # KiCad's design rule check, our own: a board file to KiCad's report
+│   ├── pour_fill.py              # The fill of a board's pours, our own: the polygons KiCad lays
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none, and the next three
 │   ├── tab_patches.py            # Copper round each tab that leads heat out and lies on no ground
 │   ├── rail_pours.py             # A pour of its own beside a supply's tracks that stayed narrow
@@ -1207,6 +1208,10 @@ The shared option groups — geometry, power-net widths, algorithm/strategy, pro
 - shapely **2.0 or newer** (`pip3 install "shapely>=2.0"`) - polygon operations: multi-net plane layers, the placement courtyard reader
 - Pillow (optional, `pip3 install Pillow`; 10.1+ for full-size caption fonts) - board renders and the placement preview; without it only rendering is off
 - OR-Tools **9.15 or newer** (`pip3 install "ortools>=9.15"`) - only for the experimental [bus step](docs/bus-routing.md#what-it-needs); without it everything else works
+- KiCad 9 or 10 - for the plugin, which runs in it. The command line needs none: a board's pours are filled by our own
+  fill and checked by our own check, both as KiCad does it, so a machine without a KiCad routes the same copper. Where a
+  `kicad-cli` is installed it is asked for what these do not read yet (a text on the copper, a hatched pour; the run says so),
+  whether it loads a board's `.kicad_dru`, and for the 3D bodies of the parts. And it is what to compare a finished board with
 - `python3 -m pip install -r requirements.txt` installs the Python dependencies
   into the selected CLI interpreter.
 - Rust toolchain, 1.85 or newer — only needed if you build the router from source (`python3 build_router.py --from-source`); not required when using the prebuilt binary

@@ -613,9 +613,7 @@ def fragility_on_copper_change(config, pcb_data, segments, vias) -> None:
 #: The geometry sources `compute_plane_fragility_cells_ex` can report, in
 #: fidelity order. Exactly one of them -- `zone_outlines` -- is the one the
 #: module docstring calls "near-useless" for a full-board pour, and the record
-#: says WHY it was reached, because the why decides whether the answer is a
-#: fact about the board (no pcbnew, the refill failed, the pour is empty) or
-#: about THIS MACHINE (the refill timed out).
+#: says WHY it was reached (the pours could not be filled, the pour is empty).
 GEOMETRY_SOURCES = ('live_board', 'live_board_in_process', 'kicad_refill',
                     'zone_outlines', 'none')
 
@@ -626,13 +624,9 @@ def _geometry(source: str, islands: int = 0, refill_status=None,
     the field was rasterized from, and why.
 
     `machine_dependent` is True when a FASTER machine would have produced a
-    different `source` -- the exact-fill timeout is the one such cause on the
-    CLI path, and the GUI's UI-thread save timeout is its twin. Every other
-    fallback reason is a property of the board or the install and would
-    repeat on any machine. A downstream grader reading the JSON summary can
-    then tell "this board was priced on outlines because it HAS no fill" from
-    "because pcbnew did not finish in 300 s here", which the printed notice
-    alone could not carry past the log.
+    different `source`: in the GUI, where the UI thread did not save the live
+    board in time. Every other fallback reason is a property of the board and
+    would repeat on any machine.
     """
     assert source in GEOMETRY_SOURCES, source
     return {'source': source, 'islands': int(islands),
@@ -713,28 +707,15 @@ def _pour_states(pcb_data: PCBData, config: GridRouteConfig):
             from kicad_exact_fill import refill_islands_ex
             fills, _st = refill_islands_ex(src)
             geometry = _geometry('zone_outlines', refill_status=_st.reason,
-                                 why=_st.why(),
-                                 machine_dependent=_st.is_timeout)
+                                 why=_st.why())
             if fills is None:
                 # None is refill_islands' DOCUMENTED "unavailable" return, not
-                # an error. Calling .items() on it raised an AttributeError
-                # that this except reported as a mystery "'NoneType' object
-                # has no attribute 'items'" (#647) -- which read like a quirk
-                # of one board while it was really a whole-platform capability
-                # gap (no Windows install was ever found), on every invocation.
-                #
-                # #713 item 4: the reason now comes from the refill itself
-                # rather than being re-derived here. The old form re-probed
-                # for a pcbnew interpreter and, on every other cause, printed
-                # a bare refill-failed line -- so a 300 s TIMEOUT, the
-                # one arm that depends on how fast this machine is, was
-                # reported as a fact about the board. That sends the reader to
-                # the wrong repair, and it is the whole of the item.
+                # an error; the reason comes from the fill itself (#713 item 4).
                 print(f"Plane fragility: exact fill unavailable ({_st.why()}); "
                       f"using zone outlines")
                 fills = {}
             elif not fills:
-                # The refill RAN and poured nothing. Distinct from every
+                # The fill RAN and poured nothing. Distinct from every
                 # unavailability above -- it is an answer about the board --
                 # and it was previously the one path that printed nothing at
                 # all before silently substituting outlines below.
@@ -745,7 +726,7 @@ def _pour_states(pcb_data: PCBData, config: GridRouteConfig):
                 geometry = _geometry('kicad_refill', len(polys),
                                      refill_status=_st.reason, why=_st.why())
                 print(f"Plane fragility: exact-fill geometry "
-                      f"({len(polys)} filled island(s) from KiCad refill)")
+                      f"({len(polys)} filled island(s), the pours as KiCad fills them)")
         except Exception as e:
             print(f"Plane fragility: exact refill unavailable ({e}); "
                   f"using zone outlines")
@@ -762,13 +743,6 @@ def _pour_states(pcb_data: PCBData, config: GridRouteConfig):
                 why=('no board file to refill'
                      if not (src and os.path.isfile(src))
                      else 'the exact fill produced no islands'))
-        if geometry['machine_dependent']:
-            # LOUD, and in the summary too (see register_plane_fragility):
-            # a faster machine would have priced this board on its real fill.
-            print(f"WARNING: plane fragility is priced on the drawn zone "
-                  f"OUTLINES because {geometry['why']} -- this depends on "
-                  f"machine speed, not on the board; a faster machine "
-                  f"routes against the exact fill here (#831).")
 
     if os.environ.get('KICAD_FRAGILITY_DEBUG') == '1':
         # The field is a raster of the exact fill, so a GUI/CLI cell-count

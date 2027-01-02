@@ -340,8 +340,8 @@ already joining their ends. At the end of every route step (both fronts, on
 the board it ships) `pcb_modification.prune_pour_redundant_tracks` removes the
 runs of track this step laid on a layer where their net pours, inside that
 pour, whose removal leaves the net joined exactly as before -- held to the
-joins KiCad's fill is sure to make (#1581: KiCad's own fill when installed,
-else a conservative model), never to a pour that is not really there. Input,
+joins the fill is sure to make (#1581: the filled pours, or, where they
+cannot be filled, a conservative model), never to a pour that is not really there. Input,
 locked and sense-held copper is never removed. The log says
 `Pour-redundant tracks (end of run): removed N segment(s) ...`.
 

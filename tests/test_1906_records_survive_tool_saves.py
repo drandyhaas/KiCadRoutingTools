@@ -6,7 +6,7 @@ variables before every `pcbnew.SaveBoard` (`BOARD::SynchronizeProperties`),
 so the board copy of the tool records -- `(property "kicad_routing_tools"
 ...)`, `tool_records` -- was dropped from every board the tool saved through
 pcbnew (a `run_plan.py -o` output, its per-step snapshots, the GUI's staged
-copies, a filled deliverable), and from the board in memory. Every such save
+copies), and from the board in memory. Every such save
 now goes through `tool_records.save_board`, which writes the record back to
 the file (`tool_records.write_board_namespace`) and to the live board.
 
@@ -25,14 +25,14 @@ Part 1 needs no KiCad:
      file and the live board their record back; over one that keeps them
      (10.0.6) it rewrites nothing;
   3. no code here calls `SaveBoard` directly any more: every call passes it
-     to `tool_records.save_board` (the pcbnew refill script included).
+     to `tool_records.save_board`;
+  4. the filled copy of a board (`kicad_exact_fill.write_filled_board`, the
+     deliverable) carries the source's record: it is no pcbnew save at all.
 Part 2 runs under KiCad's python (re-exec; exit 77 without one) with the
 10.0.7+ save simulated:
-  4. `run_plan` with one routing step: the saved board and its per-step
+  5. `run_plan` with one routing step: the saved board and its per-step
      snapshot carry exactly the record the live board held at each save;
-  5. `ui_thread.save_board_on_ui_thread_ex`, the GUI's marshalled save: the same;
-  6. the pcbnew refill script (`kicad_exact_fill._REFILL_SCRIPT`, which writes
-     the filled deliverable): its saved board carries the source's record.
+  6. `ui_thread.save_board_on_ui_thread_ex`, the GUI's marshalled save: the same.
 
     python3 tests/test_1906_records_survive_tool_saves.py
 """
@@ -183,11 +183,14 @@ def part1(td):
                 if isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'SaveBoard':
                     direct.append(f'{os.path.relpath(path, REPO)}:{node.lineno}')
     check(not direct, 'no direct SaveBoard call', ', '.join(direct))
+
+    print('4. the filled copy')
     import kicad_exact_fill
-    script = kicad_exact_fill._REFILL_SCRIPT
-    check('pcbnew.SaveBoard(' not in script
-          and 'tool_records.save_board(pcbnew.SaveBoard, dst, board' in script,
-          'the pcbnew refill script saves through it too')
+    src, dst = seeded_copy(os.path.join(REPO, 'kicad_files', 'sonde_u.kicad_pcb'), os.path.join(td, 'fill.kicad_pcb')), os.path.join(td, 'fill_out.kicad_pcb')
+    done = kicad_exact_fill.write_filled_board(src, dst)
+    with open(dst, encoding='utf-8') as f:
+        check(done.ok and '(filled_polygon' in f.read() and T.board_namespace(dst) == SEED,
+              "the filled board carries the source board's record", f'{done} {T.board_namespace(dst)}')
 
 
 # ---- part 2 (KiCad's python) ------------------------------------------------
@@ -232,7 +235,7 @@ def part2(td):
           'a bare SaveBoard loses it from the file and the board',
           str((T.board_namespace(plain), T.live_board_namespace(b))))
 
-    print('4. run_plan: the saved board and its snapshot')
+    print('5. run_plan: the saved board and its snapshot')
     board = seeded_copy(PROJECTLESS, os.path.join(td, 'plan.kicad_pcb'))
     pd = parse_kicad_pcb(board)
     net = sorted(n.name for nid, n in pd.nets.items()
@@ -258,7 +261,7 @@ def part2(td):
               f'{os.path.basename(path)}: the saved file carries exactly that record',
               str(T.board_namespace(path)))
 
-    print('5. ui_thread.save_board_on_ui_thread_ex')
+    print('6. ui_thread.save_board_on_ui_thread_ex')
     import ui_thread
     src = seeded_copy(PROJECTLESS, os.path.join(td, 'ui.kicad_pcb'))
     b = pcbnew.LoadBoard(src)
@@ -268,24 +271,6 @@ def part2(td):
           'the file and the live board keep the record',
           str((ok, T.board_namespace(dst), T.live_board_namespace(b))))
 
-    print('6. the pcbnew refill script (the filled deliverable)')
-    import kicad_exact_fill
-    src = seeded_copy(PROJECTLESS, os.path.join(td, 'fill.kicad_pcb'))
-    dst = os.path.join(td, 'fill_out.kicad_pcb')
-    script = os.path.join(td, 'refill_1007.py')
-    with open(script, 'w', encoding='utf-8') as f:
-        # the script as shipped, under a 10.0.7+ SaveBoard
-        f.write('import sys, pcbnew\n'
-                f'sys.path.insert(0, {os.path.join(REPO, "tests")!r})\n'
-                f'sys.path.insert(0, {os.path.join(REPO, "py_router")!r})\n'
-                'import test_1906_records_survive_tool_saves as t\n'
-                't.simulate_1007(pcbnew)\n'
-                + kicad_exact_fill._REFILL_SCRIPT)
-    r = subprocess.run([sys.executable, script, src, dst, os.path.join(REPO, 'py_router')],
-                       capture_output=True, text=True, timeout=600)
-    check('REFILL_OK' in r.stdout and T.board_namespace(dst) == SEED,
-          'the filled board carries the source board\'s record',
-          f'{T.board_namespace(dst)} rc={r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}')
     pcbnew.SaveBoard = real
 
 

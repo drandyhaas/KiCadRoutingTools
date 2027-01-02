@@ -1450,7 +1450,7 @@ python3 py_tools/check_impedance.py s5.kicad_pcb --coplanar-gap 0.2 --nets "CLK5
   the declaration (#1582). It reads the gap on KiCad's own fill (#1624): the
   fill stored in the board, else the fill model, which its JSON names as
   `gap_source`; it runs no refill, so grade a `fill_for_delivery.py` copy to
-  read KiCad's own fill.
+  read the real fill.
 - **When G is larger than the chain's routed clearance**, this meets the pour
   step's rule never to pour wider than the routed clearance (Step 1 of the
   example chain). KiCad fills a pour at
@@ -4040,12 +4040,13 @@ run, and the classification table below reads BOTH. The *ledger* and the
   | where | limit | on expiry | what you see |
   |---|---|---|---|
   | any main under a shell `timeout`, or any harness kill | the SHELL's clock, never the tool's | the process dies wherever it stood; nothing is flushed and no output board is written | shell `124`/`143`, no `JSON_SUMMARY`, no `JSON_SUMMARY_MIN` |
-  | `EXACT_FILL_TIMEOUT` (`py_router/kicad_exact_fill.py`) | 300 s | returns `(None, RefillStatus('timeout'))`; the caller falls back to its own model but is TOLD which of the six causes fired (#713) | a named line saying TIMED OUT, with the elapsed |
+  | `EXACT_FILL_TIMEOUT` (`py_router/kicad_exact_fill.py`) | 300 s | KiCad's check, asked to fill a board with something our own fill does not read, is given up, and our own fill taken | a line that names what is not read |
   | `converge.py record` argv | the OS exec limit (~32 kB) | never execs | shell `126`, **no ledger row** |
 
-  The exact fill degrades to a fallback with no effect on the exit code, and
-  names the cause (#713): the links of the oracle are counted on that fill, so
-  a leg that had none says `no_fill` (`oracle_reconnect.reason` in
+  The fill of the pours is no such instrument any more: it is our own, in the
+  step's own process. Where a board's pours cannot be filled the cause is
+  named, with no effect on the exit code (#713): the links of the oracle are
+  counted on that fill, so a leg that had none says `no_fill` (`oracle_reconnect.reason` in
   `JSON_SUMMARY`). Two consequences you must build into how you run:
 
   1. **NO MAIN TAKES A WALL-CLOCK BUDGET, AND THAT IS DELIBERATE — BOUND THE
@@ -4343,7 +4344,7 @@ original matching options. Use separate input and output paths. The
 `improvement_gate` report names the protected records, both measurements
 and the selected output. Check `plane_regressions` for added reference
 crossings or void length on selected and impedance-controlled signals.
-The guard measures existing coplanar declarations on two fresh KiCad fills.
+The guard measures existing coplanar declarations on two fresh fills.
 If either fill cannot be verified, it refuses the retry. A rejection copies the original board and siblings
 to OUTPUT. The routing tallies describe the attempted route. This file
 comparison cannot be replayed as a live GUI step.
@@ -4615,12 +4616,11 @@ hunt for.
    ```bash
    python3 -X utf8 py_tools/fill_for_delivery.py board_finished.kicad_pcb -o board_delivered.kicad_pcb
    ```
-   It fills with KiCad's own zone filler, copies the siblings, keeps the net
-   classes and prints `unconnected (no --refill-zones): N -> M`. The filled
+   It fills the pours as KiCad fills them, copies the siblings, changes nothing else
+   and prints `unconnected (no --refill-zones): N -> M`. The filled
    copy is the deliverable, not a chain step: route nothing further from it,
    since a fill stored before more copper is laid is stale. Exit 1 means the
-   fill did not run (it needs KiCad's bundled python) or a net class went
-   missing; then say in the summary that the board must be refilled (press B,
+   pours could not be filled; then say in the summary that the board must be refilled (press B,
    or `kicad-cli pcb drc --refill-zones`) before it is plotted. Keep
    `board_delivered.kicad_pcb` beside the final board when cleaning up (item 6).
    (`route.py --write-fill` fills in place at the end of a route step; use it

@@ -162,7 +162,7 @@ class Fills:
 
     def ask(self, text, near=False, every=False):
         """the fill of the board's TEXT, NEAR: `staged`; EVERY: as if every field of the grounds stayed. None where it cannot be filled"""
-        from kicad_exact_fill import _without_fills
+        from kicad_exact_fill import _without_fills, not_read, say_not_read
         from kicad_parser import without_user_lines
         from pour_fill import fields
         text, self.n = _without_fills(without_user_lines(text)), self.n + 1
@@ -170,6 +170,8 @@ class Fills:
         os.mkdir(folder)
         path, anew = staged(text, self.board, folder, near), (key, every) not in self.at
         if anew:
+            if not self.at:
+                say_not_read(not_read(path), 'for the questions about the ground they are filled as if it were not there')
             try:
                 its, same = fields(path, self.grounds, every)
             except RuntimeError as e:

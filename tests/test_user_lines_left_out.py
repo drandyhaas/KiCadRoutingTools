@@ -10,8 +10,7 @@ A library may draw each part's body line by line on User.9: 389,000 lines, 70 of
    drawn beside the parts (a guide corridor on User.1), a text on User.9 and a line of the same words inside a string.
 2. The board read with those lines is the board read without them, in every field; a board of the repo with a part's body drawn so as well.
 3. A board in KiCad's older layout, an element a line, is read as it was.
-4. The copy KiCad is asked about goes without them too (kicad_exact_fill.stage_bare): the fill it makes and the links it misses are the same.
-   A board that is handed on, filled or not, has every line it came with. (Needs KiCad; left out without it, and said.)
+4. The fill of a board and the links it misses are the same with them. A board that is handed on, filled or not, has every line it came with.
 """
 import contextlib
 import io
@@ -86,34 +85,27 @@ def main():
         check('3. the older layout is left as it is', K.without_user_lines(old) == old)
 
 
-def kicad():
+def filled():
     import kicad_exact_fill as F
     from board_check import links as links_of
-    from kicad_oracle import find_kicad_cli
-    if find_kicad_cli(warn=False) is None:
-        print('     4. left out: no KiCad here')
-        return
     src = os.path.join(ROOT, 'kicad_files', 'sonde_u.kicad_pcb')
     text = open(src, encoding='utf-8').read()
     drawn, n = re.subn(r'\n\t\t\(pad ', '\n' + ''.join(line('User.9', k / 50) for k in range(30)).rstrip('\n') + r'\n\t\t(pad ', text)
     lines = lambda t: t.count('\n\t\t(fp_line\n')                                                                        # noqa: E731
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
-        a, b, bare, whole = (os.path.join(tmp, f'{k}.kicad_pcb') for k in ('a', 'b', 'bare', 'whole'))
+        a, b, whole = (os.path.join(tmp, f'{k}.kicad_pcb') for k in ('a', 'b', 'whole'))
         for path, t in ((a, text), (b, drawn)):
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(t)
-        F.stage_bare(b, bare)
         fills, links = [F.refill_islands_ex(p, project_from=src)[0] for p in (a, b)], [links_of(p, src) for p in (a, b)]
         done = F.write_filled_board(b, whole, project_from=src)
         had, has = lines(open(b, encoding='utf-8').read()), lines(open(whole, encoding='utf-8').read())
-        short = open(bare, encoding='utf-8').read()
-    check('4. the copy KiCad is asked about has none of the lines', n > 20 and short == text)
-    check('4. ...its fill and its missing links are the same', fills[0] and fills[0] == fills[1] and links[0] == links[1] is not None, (fills[0] and len(fills[0]), links))
+    check('4. the fill and the missing links are the same with them', n > 20 and fills[0] and fills[0] == fills[1] and links[0] == links[1] is not None, (fills[0] and len(fills[0]), links))
     check('4. ...and a board that is handed on filled has them all', done.ok and had == has > 600, (done, had, has))
 
 
 if __name__ == '__main__':
     main()
-    kicad()
+    filled()
     print(f'{N[0] - len(BAD)} of {N[0]} checks hold' + (': FAIL ' + '; '.join(BAD) if BAD else ''))
     sys.exit(1 if BAD else 0)

@@ -1,26 +1,29 @@
 """Our own fill of a board's pours: what KiCad's fill of them gives, in a fraction of a second and without KiCad.
 
-`fill_board` takes a board file and gives the islands of every pour and the board written with them; `fill` takes a board
-already read. Both hand it to the compiled `grid_router.fill_pours`, which fills every pour in the order of their priority,
-each beside the fill of the higher ones, and takes out the pieces that hang on no pad. What a pour keeps clear of, and
-by how much, how its pads are joined and which pieces stay was measured on KiCad 10.0.6, question by question, on boards
-made for it.
+`fill_board` takes a board file and gives the islands of every pour and the board written with them; `fields` the same with the
+pieces of some nets' pours that go, for they hang on no pad; `fill` takes a board already read. All hand it to the compiled
+`grid_router.fill_pours`, which fills every pour in the order of their priority, each beside the fill of the higher ones, and takes
+out the pieces that hang on no pad. Whoever wants a board filled asks `kicad_exact_fill`: there stands what is done where a board
+holds something that is not read here (`unread`).
+
+What a pour keeps clear of, and by how much, how its pads are joined and which pieces stay was measured on KiCad 10.0.6,
+question by question, on boards made for it. Over 1251 boards routed by the chain one pour in four hundred comes out with other
+pieces than KiCad's, the links that are missing are the same on every board, and none has a clearance fault that KiCad's fill has not.
 
 Where the two differ:
-- a neck a little thinner than the least width, which KiCad joins or not by an order of its own: two of a hundred or so, and
-  where it cannot be told, ours is open;
-- a piece within a micrometre or so of the least width may stay in the one and go in the other;
-- two pours of one net that overlap grow together here also where a pour of another net comes between them in priority;
-- a pad without its unused rings, in another net's pour, where a pour of its own net reaches its hole.
-What is not read, and so not filled as KiCad does: hatched pours and smoothed corners, copper text, a via without its unused
-rings, a `.kicad_dru` rule on spokes or on how a pad is joined, an alignment target drawn on the board's edge.
+- a neck a little thinner than the least width, which KiCad joins or not by an order of its own: a few in a thousand of them;
+- a piece or a strip within a micrometre or so of the least width may stay in the one and go in the other, and so may a piece that
+  touches a via or a track by that much;
+- two pours of one net that overlap grow together here also where a pour of another net comes between them in priority.
 """
 import copy
 import json
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -34,7 +37,7 @@ from design_rules import parse_dru
 from fix_kicad_drc_settings import find_project
 from geometry_utils import via_on_layer
 from kicad_exact_fill import _without_fills
-from kicad_parser import (EDGE_CHORD_EPS, _collect_edge_cuts_segments, _iter_zone_spans, find_matching_paren, pad_drill_capsule, pad_is_plated_through,
+from kicad_parser import (EDGE_CHORD_EPS, _QUOTED_RE, _TEXT_HIDDEN_RE, _TEXT_LAYER_RE, _collect_edge_cuts_segments, _iter_zone_spans, extract_unmodelled_footprint_copper, find_matching_paren, pad_drill_capsule, pad_is_plated_through,
                           parse_kicad_pcb, read_board_text, release_text_caches, text_to_read, uuid_or_tstamp)
 from list_nets import net_clearance_map_by_id
 from mask_artwork import _graphics
@@ -50,18 +53,21 @@ JOIN = {None: -1, 'none': 0, 'thermal': 1, 'solid': 2, 'thru_hole_only': 3}
 CLEARANCE, MAX_ERROR = 0.2, 0.005
 
 
-def fill_board(board_file, out_file=None, project_from=None):
+def fill_board(board_file, out_file=None, project_from=None, text=True):
     """Fill the pours of a board file: (islands, text).
 
-    islands: {(a pour's uuid, its layer): [island, ..]} for every pour of it, an island an (N, 2) array of mm, one ring with its
+    islands: {(its net's name, its layer): [island, ..]} of every pour that is filled, an island an (N, 2) array of mm, one ring with its
     holes cut open to its outline, as KiCad stores it. text: the board's own text with these fills in place of those it had,
-    written to OUT_FILE where one is given (its project and rules are the caller's to copy, `copy_board`).
+    written to OUT_FILE where one is given (its project and rules are the caller's to copy, `copy_board`); None without TEXT.
     PROJECT_FROM: the board whose project and rules hold, where that is not this one."""
-    pcb = parse_kicad_pcb(board_file)
+    pcb = _read(board_file)
     fills = fill_pours(**board_arrays(pcb, project_from))
     islands = {}
     for i, z in enumerate(pcb.zones):
-        islands.setdefault((z.uuid, z.layer), []).extend(r / NM for r in fills.islands(i))
+        if its := fills.islands(i):
+            islands.setdefault((z.net_name, z.layer), []).extend(r / NM for r in its)
+    if not (text or out_file):
+        return islands, None
     text = read_board_text(board_file, quiet=True)
     bare, layers = _bare_vias(text), pcb.board_info.copper_layers
     joined = {p.uuid: [l for k, l in enumerate(layers) if on >> k & 1] for p, on in zip(_pads(pcb) + [v for v in pcb.vias if v.uuid in bare], fills.joined())}
@@ -72,19 +78,49 @@ def fill_board(board_file, out_file=None, project_from=None):
     return islands, text
 
 
+_WORD = r'(?:"(?:[^"\\]|\\.)*"|[^\s()"]+)'
+#: a text, its own layer behind what it says and where it stands
+_TEXTS = [re.compile(head + rf'\s+(?:locked\s+)?{_WORD}\s*(?:\((?:at|unlocked|locked)\b[^()]*\)\s*)*\(layer\s+"?([^"\s)]+)') for head in (r'\(gr_text', r'\(fp_text\s+\w+', rf'\(property\s+{_WORD}')]
+_KEPT_OFF = re.compile(r'(?:\S*\.Cu|F&B\.Cu|Edge\.Cuts|Margin)$')
+_OTHERS = {'gr_text_box': 'text', 'fp_text_box': 'text', 'table': 'text', 'dimension': 'a dimension', 'target': 'a target', 'barcode': 'a barcode', 'gr_curve': 'a curve', 'fp_curve': 'a curve'}
+_RULES = {'thermal_relief_gap': 'spokes', 'thermal_spoke_width': 'spokes', 'zone_connection': 'how a pad is joined', 'physical_clearance': 'a physical clearance', 'physical_hole_clearance': 'a physical clearance to holes'}
+
+
+def unread(text, rules=''):
+    """What a board holds that this fill does not read, in words, each kind once: where there is some of it KiCad lays a pour in another
+    way. TEXT: the board file's; RULES: that of its .kicad_dru."""
+    its = set()
+    for shown in _TEXTS:
+        for m in shown.finditer(text):
+            if _KEPT_OFF.match(m[1]) and not _TEXT_HIDDEN_RE.search(_QUOTED_RE.sub('""', text[m.start():find_matching_paren(text, m.start())])):
+                its.add(f'text on {m[1]}')
+    for tag, what in _OTHERS.items():
+        for m in re.finditer(rf'\({tag}[\s(]', text) if f'({tag}' in text else ():
+            on = _TEXT_LAYER_RE.search(text, m.start(), find_matching_paren(text, m.start()))
+            if on and _KEPT_OFF.match(on[1]) and not (what == 'a curve' and on[1] == 'Edge.Cuts'):
+                its.add(f'{what} on {on[1]}')
+    its.update('the copper of a part without pads' for row in extract_unmodelled_footprint_copper(text) if row['kind'] == 'logo')
+    for start, _, _ in _iter_zone_spans(text) if '(mode hatch' in text or '(smoothing ' in text else ():
+        head = text[start:find_matching_paren(text, start)].split('(polygon', 1)[0]
+        if '(keepout' not in head:
+            its.update(['a hatched pour'] if re.search(r'\(mode hatch', head) else [], ['a pour with its corners rounded or cut'] if re.search(r'\(smoothing (?:fillet|chamfer)\)', head) else [])
+    its.update(f'a rule for {_RULES[k]}' for r in (parse_dru(rules)[0] if rules else ()) for k in r.constraints if k in _RULES)
+    return sorted(its)
+
+
 def fields(board_file, nets=(), stay=False):
     """The fill of a board's pours, and of those on NETS the fields too that go, for they hang on no pad: ({a pour's uuid: (its net, [(layer,
     whether the field goes, its outline)])} in the order of the file, whether it is the same with STAY and without). Outlines as in
     `fill_board`; a pour without a uuid, or with that of one before it, goes by its place. STAY: as if none of those fields went: a pour
     that lies under one stands beside it then."""
-    pcb = parse_kicad_pcb(board_file)
+    pcb = _read(board_file)
     arrays, its, same, on = board_arrays(pcb), {}, True, set()
     arrays['zones'][:, 8] += [4 * (stay and z.net_name in nets) for z in pcb.zones]
     fills, rank = fill_pours(**arrays), arrays['zones'][:, 2]
     boxes = [(*np.min(z.polygon, 0), *np.max(z.polygon, 0)) if len(z.polygon) else (math.inf,) * 4 for z in pcb.zones]
     for i, z in enumerate(pcb.zones):
         before = pcb.zones[i - 1]
-        if not i or z.layer in on or (z.uuid, z.polygon) != (before.uuid, before.polygon):
+        if not i or z.layer in on or (z.uuid, z.net_id, z.polygon) != (before.uuid, before.net_id, before.polygon):
             own, on = z.uuid if z.uuid and z.uuid not in its else str(i), set()
             its[own] = z.net_name, []
         on.add(z.layer)
@@ -95,6 +131,24 @@ def fields(board_file, nets=(), stay=False):
             same &= not any(rank[j] < rank[i] and o.layer == z.layer and o.net_id != z.net_id and b[0] < x1 and x0 < b[2] and b[1] < y1 and y0 < b[3]
                             for j, (o, b) in enumerate(zip(pcb.zones, boxes)))
     return its, same
+
+
+def _read(board_file):
+    """The board file as it is filled anew: without the fills it has. (Read with them, a via that lies in one takes the net of that pour,
+    as KiCad gives it as it loads a board.)"""
+    text = text_to_read(board_file)
+    if '(filled_polygon' not in text:
+        return parse_kicad_pcb(board_file)
+    with tempfile.TemporaryDirectory(prefix='bare_') as folder:
+        bare = os.path.join(folder, os.path.basename(board_file))
+        with open(bare, 'w', encoding='utf-8') as f:
+            f.write(_without_fills(text))
+        for ext in ('.kicad_pro', '.kicad_dru'):
+            if os.path.isfile(os.path.splitext(board_file)[0] + ext):
+                shutil.copyfile(os.path.splitext(board_file)[0] + ext, os.path.splitext(bare)[0] + ext)
+        pcb = parse_kicad_pcb(bare)
+    pcb.source_path = os.path.abspath(board_file)
+    return pcb
 
 
 def fill(pcb_data, board_file=None):
@@ -109,6 +163,11 @@ def _with_fills(text, fills, zones):
     """The board's TEXT with the FILLS of its ZONES in their blocks. Both stand in the same order, one zone for each layer of a
     block; an old file's have no uuid, and a copied one has that of the first."""
     out, at, i = [], 0, 0
+
+    def has(head, layer):
+        its = re.search(r'\(layers?\s+([^()]*)\)', head)
+        its = its[1].replace('"', '').split() if its else []
+        return layer in its or layer.endswith('.Cu') and '*.Cu' in its or layer in ('F.Cu', 'B.Cu') and 'F&B.Cu' in its
     for start, _, _ in _iter_zone_spans(text):
         stop = find_matching_paren(text, start)
         block = text[start:stop]
@@ -116,7 +175,7 @@ def _with_fills(text, fills, zones):
         mine = []
         if '(keepout' not in head:      # (an area with rules, no pour)
             while i < len(zones) and zones[i].uuid == uuid_or_tstamp(head) and (not mine or zones[i].polygon == zones[i - 1].polygon) \
-                    and zones[i].layer not in [l for _, l in mine]:
+                    and zones[i].layer not in [l for _, l in mine] and has(head, zones[i].layer):
                 mine.append((i, zones[i].layer))
                 i += 1
         if not mine:

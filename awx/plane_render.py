@@ -67,14 +67,14 @@ def plane_fills(board, pcb):
         filled = os.path.join(td, 'filled.kicad_pcb')
         st = kef.write_filled_board(src, filled)
         if st.ok:
-            return kef.parse_filled_islands(open(filled, encoding='utf-8').read()), 'KiCad fill'
+            return kef.parse_filled_islands(open(filled, encoding='utf-8').read()), 'as KiCad fills them'
     finally:
         shutil.rmtree(td, ignore_errors=True)
     out = {}
     for z in pcb.zones or ():
         if z.net_id in pcb.nets and len(z.polygon) >= 3:
             out.setdefault((pcb.nets[z.net_id].name, z.layer), []).append(list(z.polygon))
-    return out, 'zone outlines: no KiCad python to fill them'
+    return out, 'zone outlines: they could not be filled'
 
 
 def render(board, out, quarter=1, buses=(), all_nets=False, chips='', chip_labels=False, title=''):

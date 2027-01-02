@@ -115,7 +115,7 @@ def far(a, b):
 
 def main():
     import pour_fill
-    from kicad_exact_fill import parse_filled_islands, refill_islands
+    from kicad_exact_fill import _filled_by_kicad, parse_filled_islands
     from kicad_parser import parse_kicad_pcb
     with tempfile.TemporaryDirectory() as folder:
         path = board(folder)
@@ -128,8 +128,10 @@ def main():
         islands, text = pour_fill.fill_board(path, filled)
         with open(filled, encoding='utf-8') as f:
             assert f.read() == text
-        for (n, v), rings in zip(POURS.items(), islands.values()):
-            assert len(rings) == len(ours[n]) and abs(sum(map(area, map(np.ndarray.tolist, rings))) - sum(map(size, ours[n]))) < 1e-4, n
+        for net in {v[0] for v in POURS.values()}:
+            want = [ours[n] for n, v in POURS.items() if v[0] == net]
+            rings = islands[net, 'F.Cu']
+            assert len(rings) == sum(map(len, want)) and abs(sum(map(area, map(np.ndarray.tolist, rings))) - sum(size(piece) for its in want for piece in its)) < 1e-4, net
         back = parse_filled_islands(text)
         for net in {v[0] for v in POURS.values()}:
             want = sorted(size(piece) for n, v in POURS.items() if v[0] == net for piece in ours[n])
@@ -143,10 +145,11 @@ def main():
             assert (abs(first - KICAD['knock-outs'][1]) < 0.002) == kept, f'with the rule{more}: {first:.4f} mm2'
         os.remove(path[:-9] + 'kicad_dru')
         print('PASS a clearance rule holds, and none of a file that KiCad refuses')
-        theirs = refill_islands(path)
+        theirs = _filled_by_kicad(path, path)
         if theirs is None:
             print('SKIP the edges beside those of KiCad: no KiCad here')
             return
+        theirs = parse_filled_islands(theirs)
         for net in {v[0] for v in POURS.values()}:
             a = [r for n, v in POURS.items() if v[0] == net for piece in ours[n] for r in piece]
             b = theirs[net, 'F.Cu']

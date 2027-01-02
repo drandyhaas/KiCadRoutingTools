@@ -223,9 +223,9 @@ site is accepted only when:
 2. The via obstacle map clears the site (foreign copper at
    cross-class clearance, drill hole-to-hole, board edge, per-layer
    `.kicad_dru` rules).
-3. KiCad's own fill agrees: one pcbnew refill of the board with this run's
-   zones, and a site off the net's main filled cluster is rejected rather than
-   anchoring an isolated island. Without KiCad's python (or a source file) the
+3. The fill agrees: the board with this run's zones is filled as KiCad fills
+   it, and a site off the net's main filled cluster is rejected rather than
+   anchoring an isolated island. Without a source file the
    run says so and keeps the model gate alone.
 4. The via stays out of every keep-away band the board's
    [design brief](design-brief.md#keep_away-two-net-groups-apart) declares

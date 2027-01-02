@@ -1171,13 +1171,12 @@ Options:
 ```
 
 **KiCad refill cross-check.** On a board with zones, the verdict on
-zone-covered nets is also checked against the links missing on KiCad's own
-fill (the same oracle as
+zone-covered nets is also checked against the links missing on the filled
+pours (the same oracle as
 [`kicad_unconnected.py`](#kicad-unconnected-count-kicad_unconnectedpy)): a
 net KiCad sees connected is reclassified CONNECTED (a fill-model artifact),
 and a net only KiCad sees unconnected is added as an issue, its stranded
-pads listed under `Disconnected pads` from KiCad's own fill (one pcbnew
-refill: a KiCad link names a zone island by the zone's first corner, so the
+pads listed under `Disconnected pads` from the filled pours (a KiCad link names a zone island by the zone's first corner, so the
 link alone names no pad). On a zone-backed net both grades list, the
 `Disconnected components` count is KiCad's (links + 1) when that is larger
 than the copper grade's pads-only count, which is kept as `pad_components`
@@ -1289,19 +1288,19 @@ nothing of it -- in which case none of them holds here either.
 
 ## KiCad Unconnected Count (`kicad_unconnected.py`)
 
-How many links KiCad's check finds missing on a board, its pours filled by KiCad first: the
+How many links KiCad's check finds missing on a board, its pours filled first: the
 cross-check for `check_connected.py`, whose fill model can credit
 a plane connection through a pour island KiCad's fill never actually joins.
 Report both numbers; a gap between them is a grader-parity bug or a real
 plane gap, never noise. The links are those of [our own check](#kicads-check-our-own-board_checkpy)
-on KiCad's fill.
+on the board filled as KiCad fills it.
 
 ```bash
 python3 py_tools/kicad_unconnected.py routed.kicad_pcb [--items] [--pairs-json pairs.json]
 ```
 
-It prints `KICAD_UNCONNECTED: <n>`, or `KICAD_UNCONNECTED: ERR <why>` where no
-KiCad fills the pours (no oracle, never 0). `--items` prints each link, and
+It prints `KICAD_UNCONNECTED: <n>`, or `KICAD_UNCONNECTED: ERR <why>` where the
+pours cannot be filled (no oracle, never 0). `--items` prints each link, and
 `--pairs-json` writes them (net and both ends with x/y/layer/kind) as a work
 list. Exit 0 clean, 4 links remain, 3 nobody filled the pours (no pairs file
 is written then).
@@ -3303,8 +3302,8 @@ Options:
                      file are marked filled and capped. The value is recorded
                      with the output. Give a fresh output: an input inside the
                      output's own .autoroute folder is deleted.
-  --write-fill       Write the shipped board with its zones filled by KiCad's
-                     own ZONE_FILLER (needs KiCad's python), so it reads no
+  --write-fill       Write the shipped board with its zones filled as KiCad
+                     fills them, so it reads no
                      phantom plane opens when opened or graded before a
                      refill -- route.py's --write-fill (#910), applied to the
                      board autoroute ships.
@@ -3874,8 +3873,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    converter or the connector it comes in by, gets as many as together have the
    copper of its length, eight at most. Each stands in the pad, where the router may
    stand a via of the net (none on a board that has on record that its vias stay off
-   their own pads), over what KiCad fills of its pour, and parts no other pour
-   (without a KiCad: none). Which pads get hot is read off the board's
+   their own pads), over what is filled of its pour, and parts no other pour.
+   Which pads get hot is read off the board's
    [record](circuit-record.md) where an agent looked it up. The step names each pad
    with what it had, got and should have.
 13. **The ground as it ships** (`autoroute.finish_ground`, `ground_finish.py`):
@@ -3887,20 +3886,18 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ([The Ground on the Board to Ship](route-plane.md#the-ground-on-the-board-to-ship)). No
    track and no other pour changes, and a pour the board came with stays as it is.
 14. **KiCad has the last word** (`autoroute.join_by_kicad`), unless it
-   has just found every net joined in the step before. (With no KiCad installed our own
-   check names the nets.) The grades above
+   has just found every net joined in the step before. The grades above
    read a pour off a model of its fill. On a pour of
    your own a net can be whole there and open in KiCad: the ring round a pad with
    thermal spokes cuts the pour in two, or two pours of one priority lie over one
-   another. So KiCad's own check is asked about the finished board, and the nets it
-   finds unconnected go through `route.py` once more, alone,
-   with nothing ripped; it lays the links KiCad names. Those the route passes left open
+   another. So the finished board is filled as KiCad fills it, and the nets our own check
+   then finds unconnected, as KiCad's would, go through `route.py` once more, alone,
+   with nothing ripped; it lays the links the check names. Those the route passes left open
    are asked for as well where one has a way as the board lies now that it had not when
    the nets were asked for the last time (`route_again`): the steps after that draw lines
    wide and lay patches, and a pin that was shut in may have one. The board with them ships
-   where KiCad then finds fewer and nothing else grades worse. What is left is said:
-   `kicad_links` in the summary, `{net: links}`, or null where no KiCad was there to
-   ask or its check gave no answer.
+   where the check then finds fewer and nothing else grades worse. What is left is said:
+   `kicad_links` in the summary, `{net: links}`, or null where the pours could not be filled.
    Some nets no track can join as the board is drawn: a pad of theirs lies on
    another net's, their missing pads lie beside the board, or they run between two
    boards in one file. They do not count as open and are not routed again. The run
@@ -3963,9 +3960,9 @@ joins lacking at the same of both (a net in three pieces lacks two), so a
 pass that closes nets at the cost of new violations is kept and its grade says
 so. The first pass that is not kept ends the passes at its sizes, and a tie keeps
 the earlier board. After one of the last steps (7 to 15) a net that reads open and
-did not before is asked of KiCad's own fill as well, where there is a KiCad. So is,
-at any pass, a net on a pour that `check_connected` could make no model of; with no
-KiCad to ask it counts as open, and the summary (`unjudged`, `{net: the pour, and
+did not before is asked of the filled pours as well. So is,
+at any pass, a net on a pour that `check_connected` could make no model of; where that
+cannot be filled either it counts as open, and the summary (`unjudged`, `{net: the pour, and
 why}`) and a line at the end say that nobody judged it.
 
 Two variables of the environment change the passes after a rung's first;
@@ -4570,8 +4567,8 @@ as no ground. The gap is read on KiCad's own fill, at exact distance (#1624):
 the `(filled_polygon ...)` KiCad stored in the board when it carries one,
 else the fill model, to within half its cell and at the project's net-class
 clearances, which KiCad fills at whatever the pour's own zone clearance says.
-No refill is run: fill the board (`fill_for_delivery.py`) to grade on KiCad's
-own fill. The JSON's `gap_source` (`stored`, `model`) and a note name which
+No refill is run: fill the board (`fill_for_delivery.py`) to grade on the
+real fill. The JSON's `gap_source` (`stored`, `model`) and a note name which
 one; a stored fill lying over the trace reads gap 0 and
 says to refill. The reference-plane check reads the fill model either way.
 A net carrying a recorded declaration also reports its declared ohms against
@@ -5314,11 +5311,10 @@ that are not real. Measured on `lvds_converter_dualclk_gnd` with its fills
 stripped: **54 unconnected without the flag, 42 with the fill written** — 12
 phantom opens that were never a routing defect.
 
-This is the opt-in delivery step (issue #910). It runs KiCad's own
-`ZONE_FILLER` through the bundled interpreter and saves with
-`aSkipSettings=True`, so the sibling `.kicad_pro` — and every non-Default net
-class in it — survives; the tool re-reads the classes afterwards and
-**refuses**, deleting its own output, if any went missing.
+This is the opt-in delivery step (issue #910). The pours are filled as KiCad
+fills them, by our own fill (`pour_fill.py`), from the project and the rules
+beside the board, and the fills are all that changes in its text: the file
+keeps its format and its net classes, and needs no KiCad.
 
 ### Usage
 
@@ -5329,46 +5325,25 @@ python3 py_tools/fill_for_delivery.py routed.kicad_pcb -o delivered.kicad_pcb
 | Flag | Meaning |
 |------|---------|
 | `-o, --output` | Destination board (required, and not the input itself). Its siblings (`.kicad_pro`, `.kicad_prl`, `.kicad_dru`, design brief) are copied first, via `copy_board`. |
-| `--timeout N` | Seconds to allow the KiCad fill (default: the exact-fill budget). |
-| `--baseline BOARD` | The board *before* the routing that made the input. Used only when the re-save changes the file format (below): vias it already had under solder keep what it gave them. |
 | `--exit-zero` | Report problems but exit 0. |
 
 `route.py --write-fill` does the same thing in place, at the very end of a
 run, after the DRC-floor writeback — so the fill is graded against the
 project's real net classes.
 
-**File format.** KiCad saves what it runs, so a board older than KiCad 10 comes
-back as KiCad 10's format (printed as `file format: 20241229 -> 20260206`; KiCad
-9 cannot open the copy). That format can declare per-via protection, and the
-re-save writes an explicit `(capping no) (filling no)` on every via. The tool
-removes those tokens again and declares IPC-4761 Type VII on the vias in a pad
-or paste opening — the declaration the route step makes on a KiCad 10 file — so
-`check_drc` reports the same zero via-in-paste violations it did on the input.
-A filled copy with more unprotected vias-in-paste than its input is refused.
-
 ### Output
 
 ```
 Filled: delivered.kicad_pcb
   filled_polygon blocks: 1
-  net classes preserved: 2
   unconnected (no --refill-zones): 54 -> 42
 ```
 
 The before/after line is the record that the fill **revealed** connectivity
-rather than changing it.
-
-### Requirements and exit codes
-
-Needs KiCad's bundled python (`KICAD_PYTHON` overrides the search) or, where
-that has no pcbnew (KiCad 11), the `kicad-cli` of KiCad 10 or later
-(`KICAD_CLI`); the copy is then in that KiCad's file format. Without either
-the step reports `no_kicad_python` and writes no fill — the copied board
-is simply unfilled, and `kicad-cli pcb drc --refill-zones` (or **B** in
-KiCad) still grades it correctly. When a net class went missing it removes
-the output and its siblings instead. Exit 0 when filled with classes intact,
-1 when the fill did not run or a class went missing (`--exit-zero`: 0 either
-way).
+rather than changing it. Exit 0 when filled, 1 when the pours could not be
+filled: the copied board is simply unfilled then, and `kicad-cli pcb drc
+--refill-zones` (or **B** in KiCad) still grades it correctly (`--exit-zero`:
+always 0).
 
 ## Reach Metrics (`repo_metrics.py`)
 

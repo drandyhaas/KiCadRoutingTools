@@ -112,7 +112,7 @@ def _drc(board):
 
 def _impedance(board, pcb, names, gaps):
     """Measure the same per-net crossings as board_score. Compare side gaps
-    on fresh KiCad fills only, never a stored input vs an unfilled trial."""
+    on fresh fills only, never a stored input vs an unfilled trial."""
     from net_queries import literal_net_pattern
     tools = Path(__file__).resolve().parents[1] / 'py_tools'
     if tools.is_dir() and str(tools) not in sys.path:
@@ -126,7 +126,7 @@ def _impedance(board, pcb, names, gaps):
             copy_siblings(str(board), str(filled))
             status = write_filled_board(str(board), str(filled), project_from=str(board))
             if not status.ok:
-                raise ValueError(f'coplanar guard needs a KiCad refill: {status.reason}')
+                raise ValueError(f'coplanar guard needs the pours filled: {status.why()}')
             pcb = parse_kicad_pcb(str(filled))
         report = analyze_impedance(
             pcb, net_patterns=[literal_net_pattern(n) for n in sorted(names)],

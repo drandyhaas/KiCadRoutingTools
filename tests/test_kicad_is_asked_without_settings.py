@@ -36,7 +36,8 @@ sys.path[:0] = [%r]
 import dru_load, kicad_exact_fill, kicad_oracle
 cli, board = sys.argv[1:]
 kicad_oracle.refilled_drc(cli, board, board + '.json', 60)
-kicad_exact_fill._refill_by_cli(cli, board, 60)
+kicad_oracle.find_kicad_cli = lambda warn=True: cli
+kicad_exact_fill._filled_by_kicad(board, board)
 dru_load._find_cli = lambda: cli
 dru_load.cache_dir = lambda: board + '_cache'
 dru_load.kicad_loads_dru('(version 1)\\n(rule "a" (constraint clearance (min 0.2mm)))\\n', board)

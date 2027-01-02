@@ -124,31 +124,10 @@ def board_check(board, project_from=None, refill=True, fills=None):
 
 
 def filled(board, project_from=None):
-    """The file BOARD, as bytes, with its pours filled anew by the project and the rules beside it, or by those beside PROJECT_FROM. THE ONE PLACE where a
-    check has a whole board filled: by KiCad (kicad_exact_fill), and by our own fill (pour_fill) where there is none. A RuntimeError
-    says why there is none. What has no uuid in BOARD has none here: KiCad makes up another each time it saves"""
-    import shutil
-    import subprocess
-    import tempfile
-    from kicad_exact_fill import EXACT_FILL_TIMEOUT, _filled_copy, _no_kicad
-    if _no_kicad():
-        from pour_fill import fill_board
-        return fill_board(board, project_from=project_from)[1].encode('utf-8')
-    with tempfile.TemporaryDirectory(prefix='filled_') as folder:
-        # (alone in a folder, or its own project would go before the other's)
-        os.mkdir(os.path.join(folder, 'alone'))
-        alone = shutil.copy(board, os.path.join(folder, 'alone', 'b.kicad_pcb'))
-        try:
-            to, r = _filled_copy(alone, folder, EXACT_FILL_TIMEOUT, project_from or board, bare=True)
-            why = ((r.stderr if r else '') or '').strip()[-200:]
-        except subprocess.TimeoutExpired:
-            to, why = None, f'not within {EXACT_FILL_TIMEOUT} s'
-        if to is None:
-            raise RuntimeError(f'KiCad does not fill the pours: {why}')
-        with open(board, 'rb') as f:
-            own = set(re.findall(rb'\((?:uuid|tstamp) "?([0-9a-fA-F-]{36})', f.read()))
-        with open(to, 'rb') as f:
-            return re.sub(rb'\s*\(uuid "([^"]*)"\)', lambda m: m.group(0) if m.group(1) in own else b'', f.read())
+    """The file BOARD, as bytes, with its pours filled anew by the project and the rules beside it, or by those beside PROJECT_FROM
+    (kicad_exact_fill.filled, the one place where a board is filled). A RuntimeError says why there is none"""
+    from kicad_exact_fill import filled as fill
+    return fill(board, project_from, text=True)[1].encode('utf-8')
 
 
 def links(board, project_from=None, refill=True, fills=None, why=None):

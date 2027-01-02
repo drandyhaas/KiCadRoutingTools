@@ -367,31 +367,28 @@ otherwise invisible in flag tables:
 
 ##### Plane fragility: which copper it priced (#831)
 
-The field is rasterized from the EXACT KiCad fill when pcbnew finishes within
-`EXACT_FILL_TIMEOUT` (300 s), else from the drawn zone OUTLINES -- which, for a
-full-board pour, price only a board-edge band. The choice used to be a console
-line only. `batch_route` now emits it in `JSON_SUMMARY.plane_fragility`:
+The field is rasterized from the board's filled pours, as KiCad fills them
+(`kicad_exact_fill`), and only where they cannot be filled from the drawn zone
+OUTLINES -- which, for a full-board pour, price only a board-edge band.
+`batch_route` says which in `JSON_SUMMARY.plane_fragility`:
 
 ```json
 "plane_fragility": {"source": "zone_outlines", "islands": 0,
-                    "refill_status": "timeout",
-                    "why": "the KiCad refill TIMED OUT after 300s (limit 300s)",
-                    "machine_dependent": true}
+                    "refill_status": "ok",
+                    "why": "the pours were filled (the fill ran and produced no islands)",
+                    "machine_dependent": false}
 ```
 
-`source` is one of `live_board` (the GUI's staged refill of the live board),
+`source` is one of `live_board` (the GUI's fill of a copy of the live board),
 `live_board_in_process` (the GUI's in-process fallback: live copper, clearances
-as of board load), `kicad_refill`, `zone_outlines`, `none` (no zones, or the
-field is off). `refill_status` is the `RefillStatus` reason the fill returned.
-**`machine_dependent: true` is the value a grader must not miss**: the fallback
-was taken because the refill timed out on THIS machine (or, in the GUI, the UI
-thread did not pump the save), so a faster machine routes the same board
-against different geometry. Every other fallback reason -- no pcbnew, the refill
-failed, the pour is empty -- is a fact about the board or the install and would
-repeat anywhere. The console prints a `WARNING` naming machine speed in the
-same case. There is deliberately no size pre-flight predicate: the corpus
-measurement behind that decision is in `tests/stress/RUNBOOK.md` ("Exact-fill
-timing census (#831)").
+as of board load), `kicad_refill` (the filled pours), `zone_outlines`, `none`
+(no zones, or the field is off). `refill_status` is the `RefillStatus` reason
+the fill returned.
+**`machine_dependent: true` is the value a grader must not miss**: in the GUI
+the UI thread did not save the live board in time, so a faster machine routes
+the same board against different geometry. Every other reason -- the pours
+could not be filled, a pour is empty -- is a fact about the board and would
+repeat anywhere.
 
 ##### Pour guard (#1260): an out-of-scope pour the run could only cut
 

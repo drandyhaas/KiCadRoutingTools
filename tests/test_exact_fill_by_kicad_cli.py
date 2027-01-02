@@ -1,30 +1,21 @@
 #!/usr/bin/env python3
-"""KiCad's own fill of the pours without a Python that has pcbnew (kicad_exact_fill).
+"""What our own fill does not read is filled by KiCad's check (kicad_exact_fill.filled, pour_fill.unread).
 
-KiCad 11 bundles no Python with pcbnew, and the exact fill came from there: on a
-machine with KiCad 11 alone every step read the pours off our model of them, and
-a pour KiCad has in two pieces was seen open and could not be joined. kicad-cli
-refills the pours and saves the board (`pcb drc --refill-zones --save-board`,
-KiCad 10 and later), so the pieces come from it where there is no pcbnew.
+A board is filled by our own fill. One that holds something this does not read, a text on the copper say, is filled by
+`kicad-cli pcb drc --refill-zones --save-board` (KiCad 10 and later) where there is one, and the run says so.
 
-  1. which of the two is asked, on a scripted KiCad: pcbnew where there is one;
-     else kicad-cli, on a copy without the stored fills, with the board's rules
-     and only the check for open links on; its answer and its failure are kept;
-     with neither, a reason that says so; and with KiCad 10 and 11 side by side
-     kicad-cli for a board the pcbnew cannot load, the format remembered
-  2. with kicad-cli: a via of another net under a fill stored before it was
-     drilled: the pour is pulled back from it
-  3. with pcbnew too: the same polygons from both, on that board and on one of
-     the repo's with four pieces
-  4. the filled board to deliver (write_filled_board) from kicad-cli: the same
-     fill, the same vias with the same protection and the record the routing
-     steps left on the board, as from pcbnew
+  1. each kind of thing that is not read is found in a board's text, and named; a hidden text is none, nor one on the silkscreen;
+  2. on a scripted KiCad: a board without such a thing is not shown to it; one with a text on the copper is, as a copy without the
+     stored fills, with the board's rules and only the check for open links on; the fills alone are taken from what it saves, and the
+     answer is kept; where it fails, or there is none, our own fill is taken, and that is said;
+  3. with kicad-cli: the pour keeps off the text
 
     python3 tests/test_exact_fill_by_kicad_cli.py
 """
+import contextlib
+import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,13 +26,13 @@ sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'py_tools'),
 
 import kicad_exact_fill as kef                                   # noqa: E402
 import kicad_oracle                                              # noqa: E402
-import tool_records                                              # noqa: E402
-from kicad_parser import parse_kicad_pcb                         # noqa: E402
+from pour_fill import unread                                     # noqa: E402
 from test_plane_tap_transaction import FULL, write_board         # noqa: E402
 
 FAILS = []
 G = ('G', 'B.Cu')
 STORED = ('\t\t(filled_polygon (layer "B.Cu") (pts ' + ' '.join(f'(xy {x} {y})' for x, y in FULL) + '))\n')
+TEXT = '\t(gr_text "AB" (at 8 15) (layer "B.Cu") (uuid "00000000-0000-0000-0000-00000000000a") (effects (font (size 1.5 1.5) (thickness 0.3))))\n'
 
 
 def check(what, ok, detail=''):
@@ -50,25 +41,49 @@ def check(what, ok, detail=''):
         FAILS.append(what)
 
 
-def board(tmp):
-    """a pour of G on the back with a fill stored over a via of S that does not reach its pad yet"""
-    path = os.path.join(tmp, 'b.kicad_pcb')
+def board(tmp, name='b', more=''):
+    """a pour of G on the back with a fill stored over a via of S that was drilled later; MORE: what is on the board besides"""
+    path = os.path.join(tmp, name + '.kicad_pcb')
     write_board(path, [('J1', 3, 3, 'G', 'th', 1.6, 1.6), ('J2', 16, 16, 'G', 'th', 1.6, 1.6), ('V', 10, 6, 'S', 'F.Cu', .5, .5)],
                 [('G', 'B.Cu', FULL)], [])
     with open(path) as f:
         head, tail = f.read().split('\t\t(polygon ', 1)
     line, rest = tail.split('\n', 1)
-    via = '\t(via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2) (uuid "00000000-0000-0000-0000-000000000001"))\n)\n'
+    via = '\t(via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2) (uuid "00000000-0000-0000-0000-000000000001"))\n'
     with open(path, 'w') as f:
-        f.write(head + '\t\t(polygon ' + line + '\n' + STORED + rest.rstrip()[:-1] + via)
-    with open(os.path.join(tmp, 'b.kicad_pro'), 'w') as f:
+        f.write(head + '\t\t(polygon ' + line + '\n' + STORED + rest.rstrip()[:-1] + via + more + ')\n')
+    with open(os.path.join(tmp, name + '.kicad_pro'), 'w') as f:
         json.dump({'board': {'design_settings': {'rules': {'min_clearance': 0.17}, 'rule_severities': {'clearance': 'error'}}},
                    'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.22}]}}, f)
     return path
 
 
+def quiet(call, *a, **k):
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        got = call(*a, **k)
+    return got, said.getvalue()
+
+
+def kinds():
+    zone = '(zone (net 1) (net_name "G") (layer "F.Cu") (uuid "u") (connect_pads (clearance 0.2)) (min_thickness 0.1) (fill yes %s(thermal_gap 0.3)) (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))))'
+    text = '(gr_text "a (layer) b" (at 1 2 90) %s(layer "%s") (uuid "t") %s(effects (font (size 1 1))))'
+    for what, its, rules, want in (
+            ('a plain pour', zone % '', '', []), ('a hatched one', zone % '(mode hatch) ', '', ['a hatched pour']),
+            ('one with round corners', zone % '(smoothing fillet) (radius 1) ', '', ['a pour with its corners rounded or cut']),
+            ('a text on the copper', text % ('', 'F.Cu', ''), '', ['text on F.Cu']), ('a text on the edge', text % ('', 'Edge.Cuts', ''), '', ['text on Edge.Cuts']),
+            ('a hidden text', text % ('', 'F.Cu', '(hide yes) '), '', []), ('a text on the silkscreen', text % ('', 'F.SilkS', ''), '', []),
+            ("a part's name on the copper", '(footprint "x" (layer "F.Cu") (property "Reference" "U1" (at 0 0 0) (unlocked yes) (layer "B.Cu") (uuid "p") (effects (font (size 1 1)))) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))', '', ['text on B.Cu']),
+            ('a dimension on Margin', '(dimension (type aligned) (layer "Margin") (uuid "d") (pts (xy 0 0) (xy 1 0)))', '', ['a dimension on Margin']),
+            ('a curve on the copper', '(gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "c"))', '', ['a curve on F.Cu']),
+            ('a curve of the edge', '(gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts") (uuid "c"))', '', []),
+            ('a rule for spokes', zone % '', '(version 1)\n(rule "r" (constraint thermal_spoke_width (opt 0.5mm)))', ['a rule for spokes']),
+            ('a clearance rule', zone % '', '(version 1)\n(rule "r" (constraint clearance (min 0.5mm)))', [])):
+        got = unread(f'(kicad_pcb (version 20241229)\n\t{its}\n)\n', rules)
+        check(f'1. {what}: {", ".join(want) or "nothing"}', got == want, got)
+
+
 def scripted(tmp):
-    path, asked = board(tmp), []
+    asked, ok = [], [True]
     poured = STORED.replace('(xy 0.5 0.5)', '(xy 1.5 1.5)')
 
     def child(argv, **_k):
@@ -77,22 +92,21 @@ def scripted(tmp):
             text = f.read()
         with open(os.path.splitext(staged)[0] + '.kicad_pro', encoding='utf-8') as f:
             asked.append((argv, text, json.load(f)))
-        if ok[0]:
+        if ok[0]:                       # (saved in a file format of its own, the pour's uuid another)
             with open(staged, 'w', encoding='utf-8') as f:
-                f.write(text.replace('\t\t(polygon ', poured + '\t\t(polygon '))
+                f.write(text.replace('\t\t(polygon ', poured + '\t\t(polygon ').replace('(version ', '(version 9999').replace('(generator', '(generator_of_another'))
         return subprocess.CompletedProcess(argv, 0 if ok[0] else 3, '', '' if ok[0] else 'Failed to load board')
-    was = kef.find_kicad_python, kicad_oracle.find_kicad_cli, kef.run_child
-    ok = [True]
+    was = kicad_oracle.find_kicad_cli, kef.run_child
     try:
-        kef.find_kicad_python, kef.run_child = (lambda: None), child
-        kicad_oracle.find_kicad_cli = lambda warn=True: None
-        isl, st = kef.refill_islands_ex(path)
-        check('1. neither pcbnew nor kicad-cli: no fill, and why', isl is None and st.reason == 'no_kicad_python' and 'no kicad-cli' in st.why(), st)
-        kicad_oracle.find_kicad_cli = lambda warn=True: 'KICAD-CLI'
-        isl, st = kef.refill_islands_ex(path)
+        kef.run_child, kicad_oracle.find_kicad_cli = child, lambda warn=True: 'KICAD-CLI'
+        (isl, st), said = quiet(kef.refill_islands_ex, board(tmp))
+        check('2. a board with nothing of the kind: KiCad is not asked, and the pour keeps off the via', st.ok and len(isl[G]) == 1 and not asked and not said
+              and not kef.point_in_poly(10.1, 10.1, isl[G][0]), (st, asked, said))
+        path = board(tmp, 't', TEXT)
+        (isl, st), said = quiet(kef.refill_islands_ex, path)
         argv, text, proj = asked[0] if asked else ([], '', {})
-        check('   no pcbnew: kicad-cli refills and saves a copy of the board',
-              st.ok and argv[:3] == ['KICAD-CLI', 'pcb', 'drc'] and {'--refill-zones', '--save-board'} <= set(argv) and argv[-1] != path, (st, argv))
+        check('   with a text on the copper: kicad-cli refills and saves a copy of the board, and that is said',
+              st.ok and argv[:3] == ['KICAD-CLI', 'pcb', 'drc'] and {'--refill-zones', '--save-board'} <= set(argv) and argv[-1] != path and 'text on B.Cu' in said and "KiCad's check" in said, (st, argv, said))
         with open(path) as f:
             given = f.read()
         check('   the copy has the board without its stored fill', text == given.replace(STORED.strip('\t\n'), '') != given, text[-900:])
@@ -101,98 +115,39 @@ def scripted(tmp):
               ds.get('rules') == {'min_clearance': 0.17} and proj['net_settings']['classes'][0]['clearance'] == 0.22
               and ds['rule_severities']['clearance'] == 'ignore' and ds['rule_severities']['unconnected_items'] == 'error', ds)
         check('   the pieces are those of the saved copy', isl == {G: [[(1.5, 1.5), *FULL[1:]]]}, isl)
-        again, st = kef.refill_islands_ex(path)
-        check('   asked again: the same without a run', again == isl and st.ok and len(asked) == 1, (st, len(asked)))
-        with open(path, 'a') as f:
-            f.write('\n')
-        ok[0] = False
-        got = [kef.refill_islands_ex(path) for _ in range(2)]
-        check('   a kicad-cli that cannot: no fill, its words, and it is not asked twice',
-              [i for i, _s in got] == [None, None] and got[0][1].reason == 'refill_failed' and 'Failed to load' in got[0][1].why()
-              and got[1][1].reason == 'memoised_failure' and len(asked) == 2, got)
-        kef.find_kicad_python = lambda: 'PYTHON'
-        with open(path, 'a') as f:
-            f.write('\n')
-        del asked[:]
-        kef.run_child = lambda argv, **_k: asked.append((argv,)) or subprocess.CompletedProcess(argv, 4, '', 'died while it filled')
-        got = kef.refill_islands_ex(path)[1]
-        check('   where a python has pcbnew it alone is asked', [a[0][0] for a in asked] == ['PYTHON'] and 'died' in got.why(), (asked, got))
-        del asked[:]
-        ok[0] = True
-        kef.run_child = lambda argv, **_k: child(argv) if argv[0] == 'KICAD-CLI' else (
-            asked.append((argv,)) or subprocess.CompletedProcess(argv, 3, 'REFILL_FAIL LoadBoard returned None', ''))
-        for _ in range(2):
+        (again, st), said = quiet(kef.refill_islands_ex, path)
+        check('   asked again: the same without a run', again == isl and st.ok and len(asked) == 1 and not said, (st, len(asked), said))
+        out = os.path.join(tmp, 'out.kicad_pcb')
+        st, _said = quiet(kef.write_filled_board, path, out)
+        with open(out) as f:
+            text = f.read()
+        same = lambda t: ''.join(kef._without_fills(t).split())                                                                            # noqa: E731
+        check('   written to a file: the fill is its own, all else the board as it was', st.ok and kef.parse_filled_islands(text) == isl and same(text) == same(given), (st, text[-700:]))
+        for what, cli, fine in (('a kicad-cli that cannot', 'KICAD-CLI', False), ('no kicad-cli', None, True)):
+            kef._SAID.clear()
+            kicad_oracle.find_kicad_cli, ok[0] = (lambda warn=True, cli=cli: cli), fine
             with open(path, 'a') as f:
                 f.write('\n')
-            isl, st = kef.refill_islands_ex(path)
-        check('   a board it cannot load: kicad-cli fills it, and is asked at once for the next one in that format',
-              st.ok and isl == {G: [[(1.5, 1.5), *FULL[1:]]]} and [a[0][0] for a in asked] == ['PYTHON', 'KICAD-CLI', 'KICAD-CLI'],
-              (st, [a[0][0] for a in asked]))
+            (isl, st), said = quiet(kef.refill_islands_ex, path)
+            check(f'   {what}: our own fill, and it is said', st.ok and len(isl[G]) == 1 and not kef.point_in_poly(10.1, 10.1, isl[G][0]) and 'as if it were not there' in said, (st, said))
     finally:
-        kef.find_kicad_python, kicad_oracle.find_kicad_cli, kef.run_child = was
-        kef._LATER_FORMATS.clear()
+        kicad_oracle.find_kicad_cli, kef.run_child = was
 
 
 def with_kicad(tmp):
-    cli, python = kicad_oracle.find_kicad_cli(warn=False), kef.find_kicad_python()
+    cli = kicad_oracle.find_kicad_cli(warn=False)
     version = kicad_oracle.kicad_cli_version(cli) if cli else None
     if not version or int(version.split('.')[0]) < 10:
-        print(f'2, 3. not run: no kicad-cli of KiCad 10 or later here ({version})')
+        print(f'3. not run: no kicad-cli of KiCad 10 or later here ({version})')
         return
-    was = kef.find_kicad_python
-    shape = lambda isl: {k: sorted(tuple(sorted({(round(x, 3), round(y, 3)) for x, y in p})) for p in v) for k, v in (isl or {}).items()}   # noqa: E731
-    sonde = os.path.join(tmp, 'sonde.kicad_pcb')
-    shutil.copyfile(os.path.join(ROOT, 'kicad_files', 'sonde_u.kicad_pcb'), sonde)
-    for n, path, pieces in ((2, board(tmp), 1), (3, sonde, 4)):
-        try:
-            kef.find_kicad_python = lambda: None
-            ours, st = kef.refill_islands_ex(path)
-        finally:
-            kef.find_kicad_python = was
-        got = sum(map(len, (ours or {}).values()))
-        check(f'{n}. kicad-cli {version}: {pieces} piece(s)', st.ok and got == pieces, (st, got))
-        if n == 2:
-            check('   none of it over the via drilled after the fill was stored',
-                  not any(kef.point_in_poly(10.1, 10.1, p) for p in (ours or {}).get(G, [])), ours)
-        if python:
-            kef._REFILL_MEMO.clear()
-            theirs, st = kef.refill_islands_ex(path)
-            if int(version.split('.')[0]) == 10:
-                check('   the polygons pcbnew gives', st.ok and shape(ours) == shape(theirs), (st, shape(ours), shape(theirs)))
-
-    record = {'protected_nets': ['S'], 'records_rev': 1}
-    path = board(tmp)
-    # (and a via of S in its pad on the front: under solder, so the delivery declares it filled and capped)
-    with open(path) as f:
-        text = f.read().rstrip()[:-1]
-    with open(path, 'w') as f:
-        f.write(text + '\t(via (at 10 6) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net 2) (uuid "00000000-0000-0000-0000-000000000002"))\n)\n')
-    tool_records.write_board_namespace(path, record)
-
-    def delivered(name):
-        out = os.path.join(tmp, name)
-        st = kef.write_filled_board(path, out)
-        pcb = parse_kicad_pcb(out) if st.ok else None
-        with open(out if st.ok else os.devnull, encoding='utf-8') as f:
-            islands = kef.parse_filled_islands(f.read())
-        return st, islands, pcb and sorted((v.x, v.y, v.size, pcb.nets[v.net_id].name, sorted((v.tenting_attrs or {}).items())) for v in pcb.vias), \
-            st.ok and tool_records.board_namespace(out)
-    try:
-        kef.find_kicad_python = lambda: None
-        st, fill, vias, kept = delivered('cli.kicad_pcb')
-    finally:
-        kef.find_kicad_python = was
-    check(f'4. the board to deliver from kicad-cli {version}: filled, with its two vias', st.ok and fill.get(G) and len(vias) == 2, (st, vias))
-    check('   the one in the pad declared filled and capped, the other left to the board',
-          bool(vias) and [sorted(k for k, _v in v[4]) for v in vias] == [['capping', 'filling'], []], vias)
-    check('   and the record on it', kept == record, kept)
-    if python and int(version.split('.')[0]) == 10:
-        st, fill2, vias2, kept2 = delivered('pcbnew.kicad_pcb')
-        check('   as from pcbnew', st.ok and (shape(fill), vias, kept) == (shape(fill2), vias2, kept2), (st, vias2, kept2))
+    (isl, st), _said = quiet(kef.refill_islands_ex, board(tmp, 'k', TEXT))
+    check(f'3. kicad-cli {version}: the pour keeps off the text and off the via', st.ok and len(isl.get(G, ())) == 1
+          and not any(kef.point_in_poly(x, y, isl[G][0]) for x, y in ((8, 15), (10.1, 10.1))) and kef.point_in_poly(8, 12, isl[G][0]), (st, isl))
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
+        kinds()
         scripted(tmp)
         with_kicad(tmp)
     print('PASS' if not FAILS else f'FAIL: {FAILS}')

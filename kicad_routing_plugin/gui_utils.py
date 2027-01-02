@@ -2051,10 +2051,8 @@ def run_kicad_oracle_on_live_board(board, net_names, *, clearance,
     try:
         import pcbnew
         from kicad_parser import mm_to_iu
-        from kicad_oracle import oracle_reconnect, find_kicad_cli
+        from kicad_oracle import oracle_reconnect
         import routing_defaults as defaults
-        if find_kicad_cli() is None:
-            return None
         nets = [n for n in (net_names or []) if n]
         if not nets:
             return None

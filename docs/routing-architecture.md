@@ -242,7 +242,7 @@ says so ends, by `RoutingCancelled` -- a `BaseException`, so that no pass's
   77 %, by one loop.
 - `for net in ticking(nets)`, `tick()`: a pass deep inside, which is handed no
   callback, counts beside what the engine said last, and can be cancelled.
-- `doing('KiCad fills the pours')`: what such a function is at.
+- `doing('filling the pours')`: what such a function is at.
 - `run_child(argv)`: a program the run waits for ends with a cancelled run.
 
 All of it is nothing at all in a run no front-end started. One call into the
