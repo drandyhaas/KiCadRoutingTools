@@ -54,6 +54,7 @@ mod place_model;
 mod place_anneal;
 mod pour_ground;
 mod pour_fill;
+mod drc;
 
 pub use obstacle_map::GridObstacleMap;
 pub use router::GridRouter;
@@ -225,5 +226,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<place_anneal::Placement>()?;
     m.add_class::<pour_fill::Fills>()?;
     m.add_function(wrap_pyfunction!(pour_fill::fill_pours, m)?)?;
+    m.add_class::<drc::BoardCheck>()?;
     Ok(())
 }

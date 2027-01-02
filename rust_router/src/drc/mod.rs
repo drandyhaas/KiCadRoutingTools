@@ -1,0 +1,283 @@
+//! Our own design rule checks: what `kicad-cli pcb drc` says of a board, from its file alone.
+
+mod board;
+mod checks;
+mod expr;
+mod geom;
+mod index;
+mod links;
+mod rules;
+mod sexpr;
+
+use board::*;
+use checks::*;
+use links::*;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+use rules::*;
+use std::time::Instant;
+
+/// A board read from its file, and what is asked of it
+#[pyclass(unsendable)]
+pub struct BoardCheck {
+    b: Board,
+    read_s: f64,
+}
+
+fn number(d: &Bound<'_, PyDict>, k: &str) -> PyResult<Option<f64>> {
+    match d.get_item(k)? {
+        Some(v) if !v.is_none() => Ok(v.extract::<f64>().ok().map(|v| (v * 1e6).round())),
+        _ => Ok(None),
+    }
+}
+
+#[pymethods]
+impl BoardCheck {
+    /// TEXT: the bytes of a .kicad_pcb
+    #[new]
+    fn new(py: Python<'_>, text: Vec<u8>) -> PyResult<Self> {
+        let t = Instant::now();
+        let b = py.detach(|| Board::read(text)).map_err(pyo3::exceptions::PyValueError::new_err)?;
+        Ok(BoardCheck { b, read_s: t.elapsed().as_secs_f64() })
+    }
+
+    /// the nets' names, the first one that of no net
+    fn nets(&self) -> Vec<String> {
+        self.b.nets.clone()
+    }
+
+    fn counts(&self) -> Vec<(String, usize)> {
+        let b = &self.b;
+        vec![
+            ("items".into(), b.items.len()),
+            ("tracks".into(), b.tracks.len()),
+            ("vias".into(), b.vias.len()),
+            ("pads".into(), b.pads.len()),
+            ("zones".into(), b.zones.len()),
+            ("fills".into(), b.fills.len()),
+            ("fill_points".into(), b.fills.iter().map(|f| f.ring.len()).sum()),
+            ("unread_copper".into(), b.unread.len()),
+        ]
+    }
+
+    /// What is wrong with the board under these rules. MINS: Board Setup's least values (mm); CLASSES: the net classes as
+    /// [{name, of, clearance, ..}], CLASS_OF: each net's place among them, by `nets()`; DRU: the text of the board's own rules;
+    /// SEVERITIES: {kind: severity}, what it does not name an error.
+    fn check<'py>(&mut self, py: Python<'py>, mins: &Bound<'py, PyDict>, classes: &Bound<'py, PyList>, class_of: Vec<u16>, dru: &str, severities: std::collections::HashMap<String, String>)
+                  -> PyResult<Bound<'py, PyDict>> {
+        let mut r = Rules::default();
+        let m = |k: &str| -> PyResult<f64> { Ok(number(mins, k)?.unwrap_or(0.0)) };
+        r.mins = Mins {
+            clearance: m("min_clearance")?,
+            track: m("min_track_width")?,
+            via: m("min_via_diameter")?,
+            hole: m("min_through_hole_diameter")?,
+            ring: m("min_via_annular_width")?,
+            hole_to_hole: m("min_hole_to_hole")?,
+            hole_clearance: m("min_hole_clearance")?,
+            edge: m("min_copper_edge_clearance")?,
+            neck: m("min_connection")?,
+            micro_via: m("min_microvia_diameter")?,
+            micro_hole: m("min_microvia_drill")?,
+            spokes: m("min_resolved_spokes")? * 1e-6,
+            silk: m("min_silk_clearance")?,
+            mask_to_copper: m("solder_mask_to_copper_clearance")?,
+        };
+        for c in classes.iter() {
+            let d = c.cast::<PyDict>()?;
+            let name: String = d.get_item("name")?.map_or(Ok(String::new()), |v| v.extract())?;
+            let of: Vec<String> = d.get_item("of")?.map_or(Ok(vec![name.clone()]), |v| v.extract())?;
+            r.classes.push(Class {
+                name,
+                of,
+                clearance: number(d, "clearance")?,
+                track: number(d, "track_width")?,
+                via: number(d, "via_diameter")?,
+                hole: number(d, "via_drill")?,
+                micro_via: number(d, "microvia_diameter")?,
+                micro_hole: number(d, "microvia_drill")?,
+                pair_gap: number(d, "diff_pair_gap")?,
+                pair_width: number(d, "diff_pair_width")?,
+            });
+        }
+        if r.classes.is_empty() {
+            r.classes.push(Class { name: "Default".into(), of: vec!["Default".into()], ..Default::default() });
+        }
+        r.class_of = class_of;
+        r.severities = severities.into_iter().collect();
+        r.read_rules(&self.b, dru);
+        r.settle(&self.b);
+        let t0 = Instant::now();
+        let mut times: Vec<(&'static str, f64)> = vec![("read", self.read_s)];
+        let b = &mut self.b;
+        let (found, open, taken, mut times, r) = py.detach(move || {
+            let mut taken_all: Vec<(u32, u32, u32)> = Vec::new();
+            for round in 0.. {
+                let t = Instant::now();
+                let mut c = Checks::new(b, &r);
+                let index = t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                c.pairs();
+                let pairs = t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                c.pours();
+                c.pours_met();
+                let pours = t.elapsed().as_secs_f64();
+                // (two things whose nets are fixed are joined by nothing, however they lie)
+                let items = b.items.len() as u32;
+                c.across.retain(|&(i, j)| may_change(b, &b.items[i as usize]) || j < items && may_change(b, &b.items[j as usize]));
+                let new = if round == 0 { taken(b, &c.met, &c.across) } else { Vec::new() };
+                if !new.is_empty() {
+                    drop(c);
+                    for (k, net) in new {
+                        taken_all.push((k, b.items[k as usize].net, net));
+                        b.items[k as usize].net = net;
+                    }
+                    continue;
+                }
+                let t = Instant::now();
+                c.edges();
+                let edges = t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                c.sizes();
+                c.forbidden();
+                let sizes = t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                c.bridges();
+                let mask = t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                let met = std::mem::take(&mut c.met);
+                // (an end that lies on another net's copper is no loose end)
+                let any: Vec<(u32, u32)> = met.iter().chain(&c.across).copied().collect();
+                c.loose(&Joined::of(b, &any));
+                let mut j = Joined::of(b, &met);
+                let open = c.open(&mut j);
+                let links = t.elapsed().as_secs_f64();
+                times.extend([("index", index), ("pairs", pairs), ("pours", pours), ("edges", edges), ("sizes", sizes), ("mask", mask), ("links", links)]);
+                let out = std::mem::take(&mut c.out);
+                drop(c);
+                return (out, open, taken_all, times, r);
+            }
+            unreachable!()
+        });
+        times.push(("check", t0.elapsed().as_secs_f64()));
+        let b = &self.b;
+        let d = PyDict::new(py);
+        let list = |v: &[Found]| -> PyResult<Bound<'py, PyList>> {
+            let out = PyList::empty(py);
+            for f in v {
+                let severity = f.severity.clone().unwrap_or_else(|| r.severity(f.kind).to_string());
+                if severity == "ignore" {
+                    continue;
+                }
+                let e = PyDict::new(py);
+                e.set_item("type", f.kind)?;
+                e.set_item("severity", severity)?;
+                e.set_item("description", &f.words)?;
+                let items = PyList::empty(py);
+                for w in &f.who {
+                    let i = PyDict::new(py);
+                    let (id, words, pos) = named(b, w);
+                    i.set_item("uuid", id)?;
+                    i.set_item("description", words)?;
+                    let q = PyDict::new(py);
+                    q.set_item("x", pos.x as f64 * 1e-6)?;
+                    q.set_item("y", pos.y as f64 * 1e-6)?;
+                    i.set_item("pos", q)?;
+                    items.append(i)?;
+                }
+                e.set_item("items", items)?;
+                e.set_item("at", (f.at.x as f64 * 1e-6, f.at.y as f64 * 1e-6))?;
+                e.set_item("layer", b.copper.get(f.layer as usize))?;
+                out.append(e)?;
+            }
+            Ok(out)
+        };
+        d.set_item("violations", list(&found)?)?;
+        d.set_item("unconnected_items", list(&open)?)?;
+        d.set_item("taken", taken.iter().map(|&(k, was, is)| (b.uuid(b.items[k as usize].id).to_string(), b.nets[was as usize].clone(), b.nets[is as usize].clone())).collect::<Vec<_>>())?;
+        d.set_item("unread_rules", r.unread.clone())?;
+        d.set_item("seconds", times)?;
+        Ok(d)
+    }
+}
+
+fn span(b: &Board, cu: Layers) -> String {
+    let (f, l) = (cu.trailing_zeros() as usize, 63 - cu.leading_zeros() as usize);
+    format!("{} - {}", b.copper[f], b.copper[l])
+}
+
+/// a thing as KiCad's report names it: its uuid, its words, where it stands
+fn named(b: &Board, w: &Who) -> (String, String, geom::P) {
+    let net = |n: u32| if n == 0 { "<no net>".to_string() } else { b.nets[n as usize].clone() };
+    match *w {
+        Who::Item(k) => {
+            let i = &b.items[k as usize];
+            let id = b.uuid(i.id).to_string();
+            let on = || b.copper[if i.cu != 0 { i.cu.trailing_zeros() as usize } else { 0 }].clone();
+            let words = match i.kind {
+                Kind::Track | Kind::Arc => {
+                    let t = &b.tracks[i.of as usize];
+                    let len: f64 = b.shape_on(i, 0).iter().map(|s| s.a.to(s.b)).sum();
+                    format!("Track {}[{}] on {}, length {:.4} mm", if i.kind == Kind::Arc { "(arc) " } else { "" }, net(i.net), b.copper[t.layer as usize], len * 1e-6)
+                }
+                Kind::Via => {
+                    let v = &b.vias[i.of as usize];
+                    let what = match v.ty {
+                        ViaType::Through => "Via",
+                        ViaType::Blind => "Blind via",
+                        ViaType::Buried => "Buried via",
+                        ViaType::Micro => "Micro via",
+                    };
+                    format!("{what} [{}] on {}", net(i.net), span(b, i.cu))
+                }
+                Kind::Pad => {
+                    let p = &b.pads[i.of as usize];
+                    let of = &b.fps[i.fp as usize].reference;
+                    let (what, name) = (if p.ty == PadType::Npth { "NPTH pad" } else if i.hole.is_some() { "PTH pad" } else { "Pad" },
+                                        if p.number.is_empty() { String::new() } else { format!(" {}", p.number) });
+                    if p.ty == PadType::Npth {
+                        format!("{what}{name} of {of}")
+                    } else if i.hole.is_some() {
+                        format!("{what}{name} [{}] of {of}", net(i.net))
+                    } else {
+                        format!("{what}{name} [{}] of {of} on {}", net(i.net), on())
+                    }
+                }
+                Kind::Drawn => {
+                    let what = match b.drawn[i.of as usize].what {
+                        "line" => "Segment",
+                        "arc" => "Arc",
+                        "circle" => "Circle",
+                        "rect" => "Rectangle",
+                        "poly" => "Polygon",
+                        _ => "Bezier Curve",
+                    };
+                    let of = if i.fp == NONE { String::new() } else { format!(" of {}", b.fps[i.fp as usize].reference) };
+                    format!("{what} [{}]{of} on {}", net(i.net), on())
+                }
+            };
+            (id, words, i.pos)
+        }
+        Who::Zone(k, l) => {
+            let z = &b.zones[k as usize];
+            let name = if z.name.is_empty() { String::new() } else { format!(" '{}'", z.name) };
+            let pos = z.rings.first().map_or(geom::P::default(), |r| r[0]);
+            (b.uuid(z.id).to_string(), format!("Zone{name} [{}] on {}, priority {}", net(z.net), b.copper[l as usize], z.priority), pos)
+        }
+        Who::Line(k) => {
+            let l = &b.lines[k as usize];
+            let what = match l.what {
+                "line" => "Segment",
+                "arc" => "Arc",
+                "circle" => "Circle",
+                "rect" => "Rectangle",
+                "poly" => "Polygon",
+                _ => "Bezier Curve",
+            };
+            let on = if l.on >> EDGE & 1 == 1 { "Edge.Cuts" } else if l.on >> MARGIN & 1 == 1 { "Margin" } else if l.on >> F_MASK & 1 == 1 { "F.Mask" } else { "B.Mask" };
+            let of = if l.fp == NONE { String::new() } else { format!(" of {}", b.fps[l.fp as usize].reference) };
+            (b.uuid(l.id).to_string(), format!("{what}{of} on {on}"), l.pos)
+        }
+    }
+}
