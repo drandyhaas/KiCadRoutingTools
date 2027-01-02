@@ -71,6 +71,11 @@ pub struct TabIn {
     /// no other part's body may lie over
     pub roof: Vec<R4>,
     pub solid: Option<R4>,
+    /// where it lets no other part's pads in past its courtyard, and its own
+    /// pads for those of the others: boxes, each with its faces and its net (0:
+    /// none), which may meet one of the same
+    pub barred: Vec<(R4, u8, i64)>,
+    pub lands: Vec<(R4, u8, i64)>,
     /// all its copper and holes, where a rule area's band can ask after them
     pub copper_box: Option<R4>,
 }
@@ -431,6 +436,8 @@ pub struct Tab {
     frame: Option<R4>,
     roof: Vec<R4>,
     solid: Option<R4>,
+    barred: Vec<(R4, u8, i64)>,
+    lands: Vec<(R4, u8, i64)>,
     copper_box: Option<R4>,
 }
 
@@ -695,8 +702,9 @@ impl Board {
                     wide = hull(&wide, &grow(c, s.clearance));
                 }
                 roofed |= !t.roof.is_empty();
-                wide = t.roof.iter().chain(&t.solid).fold(wide, |h, q| hull(&h, q));
-                past |= t.solid.is_some_and(|q| hull(&t.rect, &q) != t.rect);
+                let copper = t.barred.iter().chain(&t.lands).map(|q| &q.0);
+                wide = t.roof.iter().chain(&t.solid).chain(copper).fold(wide, |h, q| hull(&h, q));
+                past |= !t.barred.is_empty() || t.solid.iter().chain(t.lands.iter().map(|q| &q.0)).any(|q| hull(&t.rect, q) != t.rect);
                 let all = t.holes.iter().chain(t.pins.iter().map(|q| &q.0)).chain(t.court.iter().map(|q| &q.0));
                 let frame = all.fold(NOWHERE, |h, q| hull(&h, q));
                 tabs.push(Tab {
@@ -719,6 +727,8 @@ impl Board {
                     frame: if frame[0] < INF { Some(frame) } else { None },
                     roof: t.roof,
                     solid: t.solid,
+                    barred: t.barred,
+                    lands: t.lands,
                     copper_box: t.copper_box,
                 });
             }
@@ -1507,6 +1517,17 @@ impl Live {
         b.tab(p, u.a).roof.iter().map(|c| lap(&k, &at(c, u.x, u.y))).sum()
     }
 
+    /// What of part `q`'s pads lies where part `p` lets no other part's in.
+    fn barred(&self, b: &Board, p: usize, q: usize) -> f64 {
+        let (u, v) = (self.pose[p], self.pose[q]);
+        let pads = &b.tab(q, v.a).lands;
+        let over = |&(c, on, net): &(R4, u8, i64)| {
+            let c = at(&c, u.x - v.x, u.y - v.y);
+            pads.iter().filter(|k| k.1 & on != 0 && (net == 0 || k.2 != net)).map(|k| lap(&c, &k.0)).sum::<f64>()
+        };
+        b.tab(p, u.a).barred.iter().map(over).sum()
+    }
+
     /// The overlap two parts are charged, mm2, `said` by the heights of them
     /// (seats, heights, leads, shaped courtyards: `compiled.Compiled`).
     fn pair(&self, b: &Board, p: usize, q: usize, said: Option<(bool, f64)>) -> f64 {
@@ -1514,7 +1535,7 @@ impl Live {
         if s.plain && t.plain {
             return if s.faces & t.faces != 0 { lap(&self.grown[p], &self.grown[q]) } else { 0.0 };
         }
-        let mut v = self.under(b, p, q) + self.under(b, q, p);
+        let mut v = self.under(b, p, q) + self.under(b, q, p) + self.barred(b, p, q) + self.barred(b, q, p);
         if let Some((cleared, over)) = said {
             v += over;
             if cleared {

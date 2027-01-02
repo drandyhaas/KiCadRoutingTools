@@ -30,6 +30,8 @@ EDGES = {'N': 0, 'S': 1, 'W': 2, 'E': 3}
 #: a net on more parts than this reaches everywhere by design, and draws no part
 #: to it (`Compiled.core.wants`)
 DRAWN_FANOUT = 20
+#: mm more than the board's clearance before a pad counts as asking for more
+CLOSE = 1e-6
 
 
 def _turn_key(rot) -> float:
@@ -118,7 +120,9 @@ class Compiled:
         self.twins = {r: [o for o in by[kind(r)] if o != r] for r in self.mov}
         self._turns()
         self.roofs = self._roofs()
-        alike = [r for r in self.mov if r not in self.roofs and turns_alike(st.parts[r], fps.get(r))]
+        self.barring = frozenset(r for r in self.names if self._barred(r))
+        drawn = self.roofs | (self.barring & set(st.legality_ctx.graphics if st.legality_ctx else ()))
+        alike = [r for r in self.mov if r not in drawn and turns_alike(st.parts[r], fps.get(r))]
         spec = self._spec()
         seated = [{'part': self.id[r], 'axis': s.axis,
                    'lines': [(self.turn[_turn_key(q)], ln.coord, [tuple(f) for f in ln.free])
@@ -401,6 +405,63 @@ class Compiled:
                 out.add(r)
         return frozenset(out)
 
+    # -- where a part lets no other copper in ------------------------------------------
+    def _drawn(self, r, more=0.0):
+        """Part `r`'s drawn copper (an antenna, a tab) where it stands, grown
+        by `more`: [(shape, face, its one net or 0)]; not a net tie's, which is
+        made to be touched and is the seat's to judge."""
+        from shapely.geometry import LineString, Point, Polygon
+        from check_drc import copper_width
+        p, out = self.state.parts[r], []
+        pieces = self.state.legality_ctx.graphics.get(r)
+        for q in pieces.at(p.x, p.y, p.rot) if pieces is not None else ():
+            if q.tie:
+                continue
+            shapes = [LineString([(k.start_x, k.start_y), (k.end_x, k.end_y)]).buffer(
+                copper_width(k) / 2.0 + more, cap_style=3, join_style=2) for k in q.strokes]
+            if q.filled is not None:
+                c = q.filled.circle
+                shapes.append((Polygon(q.filled.ring) if c is None else Point(c[:2]).buffer(c[2])).buffer(
+                    more, join_style=2))
+            out += [(k, {'F.Cu': 'F', 'B.Cu': 'B'}.get(q.layer),
+                     next(iter(q.nets)) if len(q.nets) == 1 else 0) for k in shapes]
+        return out
+
+    def _barred(self, r):
+        """Where part `r` lets no other part's copper in although its courtyard
+        keeps nothing off there, where it stands: round its drawn copper, and
+        round the pads that ask for more than the board's clearance (a
+        fiducial's keep-clear, a high-voltage net), by what the seat asks of
+        them (`LegalityContext.pair_shortfall`). [(box, faces, the net let in
+        or 0)]; what is on a drawing's own net may come near it, never onto
+        it."""
+        ctx, p = self.state.legality_ctx, self.state.parts[r]
+        if ctx is None:
+            return []
+        from shapely.geometry import box
+        from shapely.ops import unary_union
+        gap, pads = ctx.clearance, ctx.parts.get(r)
+        asks = self._drawn(r, gap) + [(q, side, 0) for q, side, net in self._drawn(r) if net]
+        if pads is not None and ctx._floors is not None:
+            for (x0, y0, x1, y1, net, side), floor in zip(pads.pad_rects(p.x, p.y, p.rot), pads.pad_floors):
+                need = ctx._floors.pair(floor, ctx._graphic_floor('B.Cu' if side == 'B' else 'F.Cu'))
+                if need > gap + CLOSE:
+                    asks.append((box(x0, y0, x1, y1).buffer(need), side, net))
+        if not asks:
+            return []
+        court = unary_union([box(*q).buffer(gap, join_style=2) for q in far_boxes(p.rect())])
+        by = {}
+        for shape, side, net in asks:
+            by.setdefault((3 if side is None else _faces(side), net), []).extend(shape_boxes(shape.difference(court)))
+        return [(q, faces, net) for (faces, net), boxes in sorted(by.items()) for q in union_boxes(boxes)]
+
+    def _lands(self, r):
+        """Its own copper, as `_barred` asks after the others'."""
+        p, pads = self.state.parts[r], self.state.legality_ctx.parts.get(r)
+        out = [(tuple(q[:4]), q[5], q[4]) for q in (pads.pad_rects(p.x, p.y, p.rot) if pads is not None else ())]
+        out += [(q, side, net) for shape, side, net in self._drawn(r) for q in shape_boxes(shape)]
+        return [(q, 3 if side is None else _faces(side), net) for q, side, net in out]
+
     def _parts(self, frames):
         """Each part: what it is to the overlap, its pads, and its shapes at
         each of its turns.
@@ -417,7 +478,7 @@ class Compiled:
         courtyard (a connector's pins beyond the courtyard drawn round its
         body). And a drawn body can reach where its courtyard keeps nothing
         off (`_roofs`): it takes that room from what no body may lie over
-        (`_under`)."""
+        (`_under`). So can what its copper asks, from the others' (`_barred`)."""
         st, m = self.state, self.model
         P, h = st.parts, st.clearance / 2.0
         bodies = [r for r in self.names if r not in st.container_refs]
@@ -452,6 +513,8 @@ class Compiled:
                     'cover': tuple(st.cover_reach(r)) if body and r in st.covers else None,
                     'roof': union_boxes(shape_boxes(self._past(r))) if r in self.roofs else [],
                     'solid': self._under(r) if self.roofs else None,
+                    'barred': self._barred(r) if r in self.barring else [],
+                    'lands': self._lands(r) if self.barring else [],
                     'copper_box': copper[r].extent(0.0, 0.0, p.rot) if r in copper else None}
             layers = [q[4] for q in m._pad_shapes(r)]
             out.append({

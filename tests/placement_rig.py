@@ -31,7 +31,7 @@ def part(rect, pads=(), **over):
         tab = {'turn': k, 'rect': box, 'boxes': [], 'grade': box, 'far': [], 'padbox': None,
                'pads': at, 'copper': sq, 'rows': sq, 'uses': sq, 'fronts': [(0.0, 0.0, 0.0)] * 4,
                'facing': [0] * len(pads), 'holes': [], 'pins': [], 'court': [], 'cover': None,
-               'roof': [], 'solid': None, 'copper_box': None}
+               'roof': [], 'solid': None, 'barred': [], 'lands': [], 'copper_box': None}
         tab.update({name: read(k) for name, read in extra.items()})
         tabs.append(tab)
     return {'side': 0, 'sides': 1, 'faces': 1, 'locked': False, 'movable': True, 'seated': False,
