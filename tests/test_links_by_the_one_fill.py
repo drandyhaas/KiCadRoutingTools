@@ -7,7 +7,7 @@ is filled once for all that is asked of it, and our own check counts the links
 on that fill.
 
   1. on a scripted KiCad: the links and then the pieces of the same board: one
-     fill; a board changed since: another; what one process of a run has filled,
+     fill; a board changed since: another; one without pours: none; what one process of a run has filled,
      another that asks it of the same bytes has from the folder they share: not
      of another project or other rules, nor a fill that failed; and without a
      fill there are no links, but the reason
@@ -18,6 +18,7 @@ on that fill.
     python3 tests/test_links_by_the_one_fill.py
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,11 @@ def scripted(tmp):
         with open(path, 'a') as f:
             f.write('\n')
         check('   the board changed since: filled anew', links(path) == got and asked == ['fill'] * 2, asked)
+        with open(path) as f:
+            text = f.read()
+        with open(bare := os.path.join(tmp, 'bare.kicad_pcb'), 'w') as f:
+            f.write(re.sub(r'\(zone\b', '(ignored', text))
+        check('   a board without pours: no fill at all', [l[0] for l in links(bare)] == ['G'] and asked == ['fill'] * 2, (links(bare), asked))
         with shared_parses(os.path.join(tmp, 'parses')):
             path = board(tmp, 'shared')
             first = links(path)

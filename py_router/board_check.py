@@ -109,7 +109,7 @@ def board_check(board, project_from=None, refill=True, fills=None):
         on = BoardCheck(f.read())
     if fills is not None:
         on.fill(fills)
-    elif refill and dict(on.counts())['zones']:
+    elif refill and dict(on.counts())['pours']:
         on = BoardCheck(filled(board, at))
     least, classes, class_of, severities = rules_of(project, on.nets())
     got = on.check(least, classes, class_of, rules, severities)
@@ -154,15 +154,15 @@ def links(board, project_from=None, refill=True, fills=None, why=None):
     shortest that make each of its nets one, as KiCad's check has them. Its pours are filled anew (by the rules of PROJECT_FROM, where BOARD has
     none beside it), once for all that is asked of this board (kicad_exact_fill); without REFILL they are as the file has them, or as FILLS
     says (`board_check`). None where nobody fills them: WHY, a list, gets the reason then"""
-    if refill and fills is None:
+    with open(board, 'rb') as f:
+        on = BoardCheck(f.read())
+    if refill and fills is None and dict(on.counts())['pours']:
         from kicad_exact_fill import refill_islands_ex
         islands, status = refill_islands_ex(board, project_from=project_from, packed=True)
         if islands is None:
             (why if why is not None else []).append(status.why())
             return None
         fills = [(net, layer, ring) for (net, layer), rings in islands.items() for ring in rings]
-    with open(board, 'rb') as f:
-        on = BoardCheck(f.read())
     if fills is not None:
         on.fill(fills)
     return on.links()

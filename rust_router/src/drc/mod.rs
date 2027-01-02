@@ -59,6 +59,7 @@ impl BoardCheck {
             ("vias".into(), b.vias.len()),
             ("pads".into(), b.pads.len()),
             ("zones".into(), b.zones.len()),
+            ("pours".into(), b.zones.iter().filter(|z| z.keepout.is_none()).count()),
             ("fills".into(), b.fills.len()),
             ("fill_points".into(), b.fills.iter().map(|f| f.ring.len()).sum()),
             ("unread_copper".into(), b.unread.len()),
