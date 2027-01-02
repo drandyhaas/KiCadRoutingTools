@@ -3187,13 +3187,13 @@ def _repair_planes_all(
                    else _gate_oracle_links[0])
             if _gl is not False and _gl is not None:
                 _net_links = [lk for lk in _gl if lk[0] == _nname]
-                print(f"  [{_nname}] gate oracle: KiCad reports "
+                print(f"  [{_nname}] gate oracle: our check finds "
                       f"{len(_net_links)} unconnected link(s) for this "
                       f"net ({len(_gl)} total)")
                 if not _net_links:
                     print(f"  [{_nname}] guaranteed-join gate: checker "
                           f"finds {_r3.get('num_components')} "
-                          f"component(s), but KiCad reports the net "
+                          f"component(s), but our check finds the net "
                           f"complete (fill-model quantization) -- "
                           f"skipping repair")
                     continue

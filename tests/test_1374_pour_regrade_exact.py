@@ -83,7 +83,7 @@ def main():
     log = route(os.path.join(tmp, 'pinch.kicad_pcb'), os.path.join(tmp, 'pinch_out.kicad_pcb'),
                 '--clearance', '0.45', '--escalation', 'off')
     check('pinch: the gate oracle called the net complete',
-          'KiCad reports 0 unconnected link(s)' in log)
+          'our check finds 0 unconnected link(s)' in log)
     failed, names = final_failed(log)
     check('pinch: the final re-grade ships failed 0 (was: failed 1, GND)',
           failed == 0, f'failed={failed} {names}')
@@ -92,7 +92,7 @@ def main():
 
     log = route(os.path.join(tmp, 'split.kicad_pcb'), os.path.join(tmp, 'split_out.kicad_pcb'))
     check('split: the oracle still reports the pour split',
-          re.search(r'gate oracle: KiCad reports [1-9]\d* unconnected link', log) is not None)
+          re.search(r'gate oracle: our check finds [1-9]\d* unconnected link', log) is not None)
     check('split: the repair does not claim "confirmed connected by the oracle"',
           'confirmed connected by the oracle' not in log)
     check('split: the repair names the net KiCad still calls split',

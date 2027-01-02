@@ -2,8 +2,8 @@
 """The window while an engine works: it always says something new, its bar only rises, and Cancel ends the run at once.
 
 One small board, its ground poured, through the REAL headless dialog's Route tab (the plan of all nets, the routes, the
-cleanup, what the pour reaches, by KiCad's own fill): run whole;
-then, opened anew, cancelled at three places -- in the plan, among the routes, at KiCad's fill, by what the window shows, for a later run is
+cleanup, what the pour reaches): run whole;
+then, opened anew, cancelled at three places -- in the plan, among the routes, at the last steps, by what the window shows, for a later run is
 quicker than the first by all that was read for that -- and run whole again; the Log tab under a worker that prints and computes;
 and a worker in one long compiled call after another. What is graded is what a user sees: the status text and the bar as they stand whenever the main loop could
 paint them (a 50 ms timer, which fires only while the window lives).
@@ -182,7 +182,7 @@ def main():
         dlg.Destroy()
         board, dlg = dialog()
         cuts = [route(dlg, at) + (live(board), copper(dlg.pcb_data))
-                for at in (lambda _text, bar: bar >= 0.1, lambda _text, bar: bar >= 0.5, lambda text, _bar: 'zone refill' in text)]
+                for at in (lambda _text, bar: bar >= 0.1, lambda _text, bar: bar >= 0.5, lambda text, bar: 'missing links' in text or bar >= 0.87)]
         route(dlg)
         again = live(board)
 

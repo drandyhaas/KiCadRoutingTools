@@ -220,7 +220,7 @@ obstacle_map._INTERIOR_RUNS_ROWS, obstacle_map._INTERIOR_RUNS_MAX_ROWS = 0, 1
 try:
     stamp(tight, 0.1)
     stamp(tight, 0.1, width=0.45)
-    held = len(obstacle_map._INTERIOR_RUNS), obstacle_map._INTERIOR_RUNS_ROWS == sum(map(len, obstacle_map._INTERIOR_RUNS.values()))
+    held = len(obstacle_map._INTERIOR_RUNS), obstacle_map._INTERIOR_RUNS_ROWS == sum(len(r) + obstacle_map.KEPT_BESIDE for r in obstacle_map._INTERIOR_RUNS.values())
 finally:
     obstacle_map._INTERIOR_RUNS_MAX_ROWS = most
 ok('7: with room for none but the last, the same cells', held == (1, True) and kept.content_digest() == tight.content_digest(), held)

@@ -8055,14 +8055,14 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                 f"{_art659} to net-tagged copper GRAPHICS "
                                 f"no pad reaches (an island the route "
                                 f"step's art terminal did not join, #659)")
-                        print(f"  ORACLE CHECK: {_net}: KiCad reports "
+                        print(f"  ORACLE CHECK: {_net}: our check finds "
                               f"{len(_pairs)} open link(s), none weldable"
                               + (" -- " + "; ".join(_why659)
                                  if _why659 else "")
                               + " -- not queued for the reconciliation "
                                 "(#659)")
                         continue
-                    print(f"{RED}ORACLE CHECK: {_net}: KiCad reports "
+                    print(f"{RED}ORACLE CHECK: {_net}: our check finds "
                           f"{len(_genuine659)} GENUINE open link(s) the "
                           f"in-process grading passed -- reporting as "
                           f"failed and queuing for the final "

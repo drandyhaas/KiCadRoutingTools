@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import env_knobs
 import numpy as np
 from collections import OrderedDict
+import hashlib
 import math
 
 from kicad_parser import PCBData, Segment, Via, Pad, pad_drill_circles, pad_drill_capsule, \
@@ -22,7 +23,7 @@ import rules_said
 from mask_openings import keep as mask_keep
 from routing_utils import _kernels, build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
-    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of
+    capsule_axis_gap_cells, kept_shape, pad_shape, ring_shape, step_reach, ALL_STEPS, AXIS_STEPS, cells_of, columns_of, KEPT_BESIDE
 from net_queries import expand_pad_layers
 from progress_stages import tick
 
@@ -1330,12 +1331,12 @@ def _compose_area_passes(area, config, target, pcb_data, nets_to_route,
 # polygon kernels below. Without chunking, a many-vertex board outline times a
 # fine grid wants gigabytes in one allocation (issue #81: 432-vertex keyboard
 # outline x 2M cells = ~7 GB) and OOMs the machine before routing starts.
-_POLY_CHUNK_BYTES = 32 * 1024 * 1024
+_POLY_CHUNK_BYTES = 4 * 1024 * 1024
 
 
 def _poly_chunk_rows(n_edges: int) -> int:
     """Number of points per chunk so one (chunk, n_edges) float64 fits the cap."""
-    return max(1024, _POLY_CHUNK_BYTES // (8 * max(n_edges, 1)))
+    return max(128, _POLY_CHUNK_BYTES // (8 * max(n_edges, 1)))
 
 
 def _points_inside_polygon(px, py, x1, y1, x2, y2):
@@ -1475,6 +1476,12 @@ def _box_full_cells(gx_lo: int, gy_lo: int, nx: int, ny: int):
     return gx_grid.ravel(), gy_grid.ravel()
 
 
+def outline_key(points) -> bytes:
+    """An outline as part of a key that a table keeps: sixteen bytes of its points. The points themselves, a hundred of them at 16 bytes each, were
+    kept once for every window an area was asked in: on a large board a hundred megabytes of keys"""
+    return hashlib.blake2b(np.asarray(points, dtype=np.float64).tobytes(), digest_size=16).digest()
+
+
 def _rasterize_polygon_box(poly_points, coord: GridCoord, margin: float, clip_bounds=None):
     """Rasterize a closed polygon over its grid bounding box (expanded by `margin` mm).
 
@@ -1505,7 +1512,7 @@ def _rasterize_polygon_box(poly_points, coord: GridCoord, margin: float, clip_bo
     if len(poly_points) < 3:
         return _POLY_EMPTY_BOX
     poly = np.array(poly_points, dtype=np.float64)
-    _mkey = (poly.tobytes(), coord.grid_step, margin,
+    _mkey = (outline_key(poly), coord.grid_step, margin,
              tuple(clip_bounds) if clip_bounds is not None else None)
     _mhit = _POLY_RASTER_CACHE.get(_mkey)
     if _mhit is not None:
@@ -1730,7 +1737,7 @@ def polygon_pad_track_mask(poly, coord: GridCoord, margin: float, corner_buffer:
     if inside is None:
         return None
     mask = inside | (edist <= margin - GRID_TIE_EPS)
-    key = (np.asarray(poly, dtype=np.float64).tobytes(), g, margin, corner_buffer)
+    key = (outline_key(poly), g, margin, corner_buffer)
     more = _POLY_TRACK_MORE.get(key)
     if more is None:
         more = _polygon_track_more(poly, g, margin, extra, band, gx_lo, gy_lo, nx, ny, mask, edist)
@@ -1977,9 +1984,9 @@ def _runs_kept(key, make) -> np.ndarray:
     runs = make()
     runs.setflags(write=False)
     _INTERIOR_RUNS[key] = runs
-    _INTERIOR_RUNS_ROWS += len(runs)
+    _INTERIOR_RUNS_ROWS += len(runs) + KEPT_BESIDE
     while _INTERIOR_RUNS_ROWS > _INTERIOR_RUNS_MAX_ROWS and len(_INTERIOR_RUNS) > 1:
-        _INTERIOR_RUNS_ROWS -= len(_INTERIOR_RUNS.popitem(last=False)[1])
+        _INTERIOR_RUNS_ROWS -= len(_INTERIOR_RUNS.popitem(last=False)[1]) + KEPT_BESIDE
     return runs
 
 
@@ -2288,7 +2295,7 @@ def _area_runs(poly, holes, coord: GridCoord, reaches, clip_bounds=None) -> Dict
     all, asks for the same few areas in the same windows. One without a hole is
     found column by column, as the board's edge is; of the rasters of one with
     holes, nine bytes a cell, only the last few are at hand."""
-    key = (np.asarray(poly, dtype=np.float64).tobytes(), *(np.asarray(h, dtype=np.float64).tobytes() for h in holes),
+    key = (outline_key(poly), *(outline_key(h) for h in holes),
            coord.grid_step, tuple(clip_bounds) if clip_bounds is not None else None)
     masks = {}
 
@@ -5708,7 +5715,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
                 def cells():
                     got = _raster(poly, m, via_pass)
                     return cells_of(_columns_of_mask(got[3].reshape(-1, got[2]), *got[:2])) if got else np.empty((0, 2))
-                shape = kept_shape(('outline', np.asarray(poly, dtype=np.float64).tobytes(), via_pass, m, poly_corner_buffer, coord.grid_step), lambda: columns_of(cells()))
+                shape = kept_shape(('outline', outline_key(poly), via_pass, m, poly_corner_buffer, coord.grid_step), lambda: columns_of(cells()))
                 for li in ((stamps.PLACES,) if via_pass else layer_idxs) if len(shape) else ():
                     stamps.add(shape, li)
                 return

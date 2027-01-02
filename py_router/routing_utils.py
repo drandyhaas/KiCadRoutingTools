@@ -381,10 +381,14 @@ _SEG_CAPSULE_ROWS = 0
 # slice for the few consumers that iterate cells.
 _SEG_SPAN_CACHE: "OrderedDict[Tuple[float, float, float, float, float, float], np.ndarray]" = OrderedDict()
 _SEG_SPAN_ROWS = 0
+#: what a kept array holds beside its rows, in rows of 12 bytes: the numbers of its key, the array itself and what owns its memory, its place in the
+#: table. The columns of 105,000 tracks, 23 rows each, held 720 bytes each, 276 of them rows: counted by the rows alone, the tables of a large board
+#: held more than twice what they were given
+KEPT_BESIDE = 38
 
 
 def _seg_span_row_budget() -> int:
-    # 12 bytes per (gx, lo, hi) int32 row.
+    # 12 bytes per (gx, lo, hi) int32 row, and KEPT_BESIDE for each array.
     #
     # #815: 65% of the shared raster budget, up from 40%. A call-site census on
     # glasgow_revC put 7,433,001 of 7,585,865 capsule calls (98.0%) in the span
@@ -544,11 +548,11 @@ def segment_blocked_spans(x1: float, y1: float, x2: float, y2: float,
     out = _kernels().capsule_spans(x1, y1, x2, y2, margin, grid_step, GRID_TIE_EPS)
     out.setflags(write=False)
     _SEG_SPAN_CACHE[key] = out
-    _SEG_SPAN_ROWS += len(out)
+    _SEG_SPAN_ROWS += len(out) + KEPT_BESIDE
     budget = _seg_span_row_budget()
     while _SEG_SPAN_ROWS > budget and _SEG_SPAN_CACHE:
         _, old_arr = _SEG_SPAN_CACHE.popitem(last=False)
-        _SEG_SPAN_ROWS -= len(old_arr)
+        _SEG_SPAN_ROWS -= len(old_arr) + KEPT_BESIDE
     return out
 
 
@@ -762,11 +766,11 @@ def kept_shape(key, shape) -> "np.ndarray":
     out = _SHAPES.get(key)
     if out is None:
         out = shape()
-        if _SHAPE_ROWS + len(out) > _SHAPE_ROW_CAP:
+        if _SHAPE_ROWS + len(out) + KEPT_BESIDE > _SHAPE_ROW_CAP:
             _SHAPES.clear()
             _SHAPE_ROWS = 0
         _SHAPES[key] = out
-        _SHAPE_ROWS += len(out)
+        _SHAPE_ROWS += len(out) + KEPT_BESIDE
     return out
 
 

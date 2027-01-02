@@ -2574,10 +2574,9 @@ def oracle_reconnect(board_file: str, net_names, config,
             _links_unavailable = True
             break
         if progress_callback:
-            # (what takes the time is KiCad's fill)
             progress_callback(0, 0,
-                              f"KiCad-oracle: finding missing links via "
-                              f"KiCad zone refill (round {rnd + 1})...")
+                              f"Last recheck: filling the pours and finding "
+                              f"missing links (round {rnd + 1})...")
         # SOURCE UNION (#648): our check, which has KiCad's links, is the
         # DEMAND gate, the exact source the GEOMETRY (union_links): it
         # clusters the nets on KiCad's fill of the board and anchors each link
@@ -2697,11 +2696,11 @@ def oracle_reconnect(board_file: str, net_names, config,
                 ours = _on_board
         if not ours:
             if rnd == 0 and not remaining:
-                print("  KiCad-oracle recheck: KiCad reports all processed "
+                print("  KiCad-oracle recheck: our check finds all processed "
                       "nets complete")
             break
         rounds += 1
-        print(f"  KiCad-oracle recheck round {rnd + 1}: KiCad reports "
+        print(f"  KiCad-oracle recheck round {rnd + 1}: our check finds "
               f"{len(ours)} missing link(s) on processed nets")
         routing_layers = pcb_data.board_info.copper_layers
         layer_map = {name: i for i, name in enumerate(routing_layers)}
@@ -3992,13 +3991,13 @@ def oracle_reconnect(board_file: str, net_names, config,
             if not (_legs or _extra_conn or via_positions):
                 # Nothing to write: the path only changed layer at an existing
                 # barrel, or its points coincide (the exact tier's nearest
-                # approach can be one point). KiCad has just reported these
+                # approach can be one point). Our check has just found these
                 # clusters apart, so no-copper is no weld -- the #572 false-
                 # weld fingerprint (a GND link reported "OK 0 seg(s),
                 # 0 via(s)" and credited every round, link still open).
                 print(f"    {net_name}: ({ax:.2f},{ay:.2f})<->({bx:.2f},"
                       f"{by:.2f})  FAILED (the path lays no copper -- a "
-                      f"zero-copper weld cannot join clusters KiCad reports "
+                      f"zero-copper weld cannot join clusters that are "
                       f"apart, #572)")
                 failed += 1
                 continue
