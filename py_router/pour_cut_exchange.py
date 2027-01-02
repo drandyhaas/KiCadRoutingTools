@@ -17,7 +17,7 @@ So each piece is asked for TOGETHER WITH THE ROUTES IN ITS WAY:
   3. Where one of them is left with no way, those in ITS way are laid again too; one of these that has no way in the box but
      the one it had stays as it was. The least is tried first: every way with the routes it crosses alone, in a small box
      and then in larger ones, before any with more.
-  4. KICAD DECIDES (kicad_oracle.kicad_unconnected, its own refill): kept is what leaves fewer links of the net missing
+  4. KICAD'S FILL DECIDES (board_check.links, the board filled anew): kept is what leaves fewer links of the net missing
      and no more of any other's. Where a route laid again has cut a pour, that is given its neck in turn, and the two are
      kept as one or not at all.
 

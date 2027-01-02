@@ -502,7 +502,7 @@ def net_copper_fragments(net_id, segments, vias, pads, zones=None,
 
 def raster_unconnected(pcb_data, net_names=None, tolerance: float = 0.02):
     """[(net, (x, y, layer, kind), (x, y, layer, kind)), ...] -- the same
-    contract as ``kicad_oracle.kicad_unconnected``, computed from OUR
+    contract as ``board_check.links``, computed from OUR
     fill-aware model with **no KiCad at all** (issue #648's third branch:
     exact-fill -> kicad-cli -> raster).
 
@@ -1019,7 +1019,7 @@ def net_break_within_outlines(pcb_data, result):
 def between_boards_test(pcb_data, islands):
     """On a file that holds several boards (a panel, a module beside its
     carrier), the test of a link KiCad reports unconnected,
-    (net name, end, end) of kicad_oracle.kicad_unconnected: `test(net_id,
+    (net name, end, end) of board_check.links: `test(net_id,
     link)` is True where it runs from one board to another. Edge.Cuts cuts
     every pour between them and no copper can ever join the two ends. Always
     False on a file of one board.
