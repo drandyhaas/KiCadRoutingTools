@@ -208,8 +208,8 @@ def pour_rollback():
 
     def state():
         return ({k: [p.wkb for p in v] for k, v in ps._fill().items()},
-                {L: (row['alive'].tolist(), [id(e) for e in row['extra']])
-                 for L, row in ps._index.items()},
+                {L: [id(it) for k, it in enumerate(its) if rows.stands(k)]
+                 for L, (rows, its, _at) in ps._index.items()},
                 {L: [id(i) for i in its] for L, (its, _boxes) in (ps._gone or {}).items()})
     before = state()
     diag = [Segment(start_x=10.0, start_y=10.0, end_x=14.0, end_y=14.0, width=W,

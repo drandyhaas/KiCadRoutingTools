@@ -750,10 +750,10 @@ def _valid_polygon(ring):
 def _area(ring, holes=None):
     """A ring without its HOLES as shapely geometry, or None."""
     g = _valid_polygon(ring)
-    for h in (holes or ()) if g is not None else ():
-        hole = _valid_polygon(h)
-        if hole is not None:
-            g = g.difference(hole)
+    cut = [h for h in map(_valid_polygon, holes or ()) if h is not None] if g is not None else ()
+    if cut:
+        import shapely
+        g = g.difference(shapely.union_all(cut))
     return g
 
 
@@ -837,18 +837,21 @@ class _NetCopper:
         via_repr = g.get('via_index_repr') or {}
         self.geoms: Dict[str, list] = {L: [] for L in layers}
         self.comps: Dict[str, list] = {L: [] for L in layers}
+        # {layer: [each shape without the `_TOUCH`, as the flood round a change has it (`_round_rect`)]}
+        self.rows: Dict[str, list] = {L: [] for L in layers}
         self.pad_comps = set()
         self.pad_of: Dict[object, str] = {}
         for i, p in enumerate(pads):
             c = ('c', find(pad_repr[i])) if i in pad_repr else ('pad', i)
             self.pad_comps.add(c)
             self.pad_of.setdefault(c, f'{p.component_ref}.{p.pad_number}')
-            shape = _pad_shape(p, _TOUCH)
+            shape, row = _pad_shape(p, _TOUCH), _round_rect(p)
             for L in (layers if (p.drill or 0) > 0
                       else expand_pad_layers(p.layers or [], layers)):
                 if L in self.geoms:
                     self.geoms[L].append(shape)
                     self.comps[L].append(c)
+                    self.rows[L].append(row)
         for i, v in enumerate(vias):
             c = ('c', find(via_repr[i])) if i in via_repr else ('via', i)
             from shapely.geometry import Point
@@ -857,10 +860,12 @@ class _NetCopper:
                 if L in self.geoms:
                     self.geoms[L].append(shape)
                     self.comps[L].append(c)
+                    self.rows[L].append(_round_rect(v))
         for i, s in enumerate(segs):
             if s.layer in self.geoms:
                 self.geoms[s.layer].append(_seg_shape(s, _TOUCH))
                 self.comps[s.layer].append(('c', find(2 * i)))
+                self.rows[s.layer].append(_round_rect(s))
         self.tree = {L: STRtree(gs) for L, gs in self.geoms.items() if gs}
         # each fill piece's components, and the items that touch it
         self.links: Dict[tuple, set] = {}
@@ -871,6 +876,36 @@ class _NetCopper:
                    if t is not None else [])
             self.touch[(L, k)] = idx
             self.links[(L, k)] = {self.comps[L][i] for i in idx}
+        self._elsewhere: Dict[tuple, dict] = {}
+
+    def elsewhere(self, layer, k, by_layer):
+        """{component: its group}: what the net's other fill pieces join, all but piece `k` on `layer` (BY_LAYER: the others of that layer)"""
+        got = self._elsewhere.get((layer, k, by_layer))
+        if got is None:
+            find, union = _union_find()
+            for key, cs in self.links.items():
+                if key != (layer, k) and (not by_layer or key[0] == layer):
+                    for c in cs:
+                        union(c, ('piece',) + key)
+            got = self._elsewhere[layer, k, by_layer] = {c: find(c) for cs in self.links.values() for c in cs}
+        return got
+
+
+def _round_rect(it):
+    """(x, y, half the length and height less the corners' radius, cosine and sine of its turn, that radius; is it the box round one with an outline of its own): a
+    track's, a via's or a pad's copper as the flood of the compiled router has it (pour_ways.rs)"""
+    if hasattr(it, 'start_x'):
+        dx, dy = it.end_x - it.start_x, it.end_y - it.start_y
+        long = math.hypot(dx, dy)
+        return (it.start_x + it.end_x) / 2.0, (it.start_y + it.end_y) / 2.0, long / 2.0, 0.0, *((dx / long, dy / long) if long else (1.0, 0.0)), it.width / 2.0, 0.0
+    if not hasattr(it, 'size_x'):
+        return it.x, it.y, 0.0, 0.0, 1.0, 0.0, it.size / 2.0, 0.0
+    if getattr(it, 'polygons', None):
+        xs, ys = zip(*(q for poly in it.polygons for q in poly))
+        return (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0, (max(xs) - min(xs)) / 2.0, (max(ys) - min(ys)) / 2.0, 1.0, 0.0, 0.0, 1.0
+    from geometry_utils import pad_corner_radius
+    corner, turn = pad_corner_radius(it), math.radians(getattr(it, 'rect_rotation', 0.0) or 0.0)
+    return it.global_x, it.global_y, it.size_x / 2.0 - corner, it.size_y / 2.0 - corner, math.cos(turn), math.sin(turn), corner, 0.0
 
 
 class PourSplitCheck:
@@ -908,7 +943,7 @@ class PourSplitCheck:
     pair the straight way for cutting that off."""
 
     WINDOW_MM = 1.0
-    WINDOW_GROWTH = 4.0
+    WINDOW_GROWTH = 2.0
 
     def __init__(self, pcb_data, clearance_of, web: float = 0.0, follow: bool = False, by_layer: bool = False):
         """`clearance_of(net_id, layer)` -> mm: the clearance the caller holds
@@ -971,7 +1006,7 @@ class PourSplitCheck:
     def mark(self):
         """Remember the state now, so that `rollback` can return to it: the
         smoothing straightens a whole net before it checks the net once."""
-        self._undo = {'no_index': self._index is None, 'alive': [], 'extra': {},
+        self._undo = {'no_index': self._index is None, 'stood': [],
                       'pieces': None, 'nets': set(), 'joined': dict(self._joined),
                       'gone': {L: (len(its), len(boxes)) for L, (its, boxes) in (self._gone or {}).items()}}
 
@@ -983,10 +1018,8 @@ class PourSplitCheck:
         if u['no_index']:
             self._index, self._gone = None, None
         else:
-            for row, i in u['alive']:
-                row['alive'][i] = True
-            for L, extra in u['extra'].items():
-                self._index[L]['extra'] = extra
+            for L, k, stood in reversed(u['stood']):
+                self._index[L][0].set(k, stood)
             for L, (n, m) in u['gone'].items():
                 its, boxes = self._gone[L]
                 del its[n:], boxes[m:]
@@ -1018,52 +1051,44 @@ class PourSplitCheck:
             if had is None or had[0] != islands:
                 had = ({k: [list(p) for p in polys or ()] for k, polys in islands.items()},
                        {k: [g for g in map(_valid_polygon, polys or ()) if g is not None]
-                        for k, polys in islands.items()})
+                        for k, polys in islands.items()}, {})
                 self.pcb._valid_islands = had
             self._pieces = {(ids[k], k[1]): list(gs) for k, gs in had[1].items() if k in ids}
         return self._pieces
 
     def _build_index(self):
+        """{layer: (the copper that stands there, the tracks, vias and pads of its rows, {id of one: its row})}"""
         from geometry_utils import via_copper_layers
         from net_queries import expand_pad_layers
+        from routing_utils import _kernels
         layers = list(self.pcb.board_info.copper_layers or ())
-        idx = {}
-        for L in layers:
-            segs = [s for s in self.pcb.segments if s.layer == L]
-            idx[L] = {'segs': segs, 'alive': np.ones(len(segs), dtype=bool),
-                      'box': (np.array([[min(s.start_x, s.end_x) - s.width / 2,
-                                         min(s.start_y, s.end_y) - s.width / 2,
-                                         max(s.start_x, s.end_x) + s.width / 2,
-                                         max(s.start_y, s.end_y) + s.width / 2]
-                                        for s in segs], dtype=np.float64)
-                              .reshape(-1, 4)),
-                      'pos': {id(s): i for i, s in enumerate(segs)},
-                      'extra': [], 'vias': [], 'pads': []}
+        self._index = {L: (_kernels().Standing(), [], {}) for L in layers}
+        for s in self.pcb.segments:
+            self._stands(s, s.layer)
         for v in self.pcb.vias:
             for L in via_copper_layers(v, layers):
-                if L in idx:
-                    idx[L]['vias'].append(v)
+                self._stands(v, L)
         for fp in (self.pcb.footprints or {}).values():
             for p in fp.pads or ():
                 if p.pad_type == 'np_thru_hole':
                     continue
                 for L in (layers if (p.drill or 0) > 0
                           else expand_pad_layers(p.layers or [], layers)):
-                    if L in idx:
-                        idx[L]['pads'].append(p)
-        for row in idx.values():
-            row['vxy'] = (np.array([(v.x, v.y, v.size / 2.0) for v in row['vias']],
-                                   dtype=np.float64).reshape(-1, 3))
-            row['pxy'] = (np.array([(p.global_x, p.global_y,
-                                     math.hypot(p.size_x, p.size_y) / 2.0)
-                                    for p in row['pads']], dtype=np.float64)
-                          .reshape(-1, 3))
-        self._index = idx
+                    self._stands(p, L)
         now = {id(it) for its in (self.pcb.segments, self.pcb.vias) for it in its}
         self._gone = {L: ([], []) for L in layers}
         for it in getattr(self.pcb, 'copper_read', None) or ():
             if id(it) not in now:
                 self._gives_back(it)
+
+    def _stands(self, it, layer):
+        """A track, via or pad stands on LAYER now: its row there"""
+        if layer not in self._index:
+            return None
+        rows, its, at = self._index[layer]
+        k = at[id(it)] = rows.add(it.net_id, *_round_rect(it), self._clearance(it.net_id, layer))
+        its.append(it)
+        return k
 
     def _gives_back(self, it):
         """A track or a via that the fill may have been knocked out for is gone."""
@@ -1146,24 +1171,18 @@ class PourSplitCheck:
         if self.follow and self._index is None:
             self._build_index()
         if self._index is not None:
-            if u is not None and not u['no_index']:
-                for L in {s.layer for s in removed + added}:
-                    if L in self._index and L not in u['extra']:
-                        u['extra'][L] = list(self._index[L]['extra'])
+            stood = u['stood'] if u is not None else []
             for s in removed:
                 if id(s) not in self._late:
                     self._gives_back(s)
-                row = self._index.get(s.layer)
-                if row is not None and id(s) in row['pos']:
-                    i = row['pos'][id(s)]
-                    if u is not None and row['alive'][i]:
-                        u['alive'].append((row, i))
-                    row['alive'][i] = False
-                elif row is not None:
-                    row['extra'] = [e for e in row['extra'] if e is not s]
+                rows, _its, at = self._index.get(s.layer) or (None, None, {})
+                if id(s) in at:
+                    stood.append((s.layer, at[id(s)], rows.stands(at[id(s)])))
+                    rows.set(at[id(s)], False)
             for s in added:
-                if s.layer in self._index:
-                    self._index[s.layer]['extra'].append(s)
+                k = self._stands(s, s.layer)
+                if k is not None:
+                    stood.append((s.layer, k, False))
         if self._pieces is not None:
             self._late.update(map(id, added))
         self._copper.pop(net_id, None)
@@ -1243,44 +1262,13 @@ class PourSplitCheck:
         import shapely
         if self._index is None:
             self._build_index()
-        x0, y0, x1, y1 = win
-        zc = max(zone_clr, self._clearance(zone_net, layer))
-        out = []
-        row = self._index.get(layer)
-        if row is not None:
-            b = row['box']
-            pad = 2.0
-            hit = (np.flatnonzero(row['alive'] & (b[:, 0] <= x1 + pad) & (b[:, 2] >= x0 - pad)
-                                  & (b[:, 1] <= y1 + pad) & (b[:, 3] >= y0 - pad))
-                   if len(b) else [])
-            for s in [row['segs'][i] for i in hit] + row['extra']:
-                if s.net_id == zone_net or id(s) in skip:
-                    continue
-                c = max(zc, self._clearance(s.net_id, layer))
-                if (min(s.start_x, s.end_x) - s.width / 2 - c > x1
-                        or max(s.start_x, s.end_x) + s.width / 2 + c < x0
-                        or min(s.start_y, s.end_y) - s.width / 2 - c > y1
-                        or max(s.start_y, s.end_y) + s.width / 2 + c < y0):
-                    continue
-                out.append(self._seg_shape(s, c))
-        if row is not None:
-            pad = 2.0
-            for key, items in (('vxy', row['vias']), ('pxy', row['pads'])):
-                a = row[key]
-                if not len(a):
-                    continue
-                hit = np.flatnonzero((a[:, 0] - a[:, 2] <= x1 + pad) & (a[:, 0] + a[:, 2] >= x0 - pad)
-                                     & (a[:, 1] - a[:, 2] <= y1 + pad) & (a[:, 1] + a[:, 2] >= y0 - pad))
-                for i in hit.tolist():
-                    it = items[i]
-                    if it.net_id == zone_net:
-                        continue
-                    c = max(zc, self._clearance(it.net_id, layer))
-                    r = a[i, 2] + c
-                    if a[i, 0] - r > x1 or a[i, 0] + r < x0 or a[i, 1] - r > y1 or a[i, 1] + r < y0:
-                        continue
-                    out.append(self._via_shape(it, r) if key == 'vxy'
-                               else self._pad_shape(it, c))
+        if layer not in self._index:
+            return None
+        rows, its, at = self._index[layer]
+        zc, out = max(zone_clr, self._clearance(zone_net, layer)), []
+        for it in map(its.__getitem__, rows.near(zone_net, *win, zc, [at[i] for i in skip if i in at])):
+            c = max(zc, self._clearance(it.net_id, layer))
+            out.append(self._seg_shape(it, c) if hasattr(it, 'start_x') else self._pad_shape(it, c) if hasattr(it, 'size_x') else self._via_shape(it, it.size / 2.0 + c))
         return shapely.union_all(out) if out else None
 
     # -- the check ----------------------------------------------------------
@@ -1473,21 +1461,16 @@ class PourSplitCheck:
         import shapely
         from shapely.geometry import box
         clr = reach - (max(s.width for s in removed + added) / 2.0)
-        legs_b = shapely.union_all([_seg_shape(s, clr) for s in removed])
-        legs_a = shapely.union_all([_seg_shape(s, clr) for s in added])
-        # Only copper the chain did not stand on can take fill away: with none
-        # of it on this piece, or on ground given back beside it, the piece
-        # after holds the piece before.
         shapely.prepare(P)
-        new = legs_a.difference(legs_b)
-        back = self._given_back(zn, layer, legs_a.bounds, zclr)
-        if not P.intersects(new) and (back is None or not back.intersects(new)):
+        # (a track is asked about at several widths of the pour's least: what it takes, and where it does, is read once)
+        kept = self._around[1] if self._asking else {}
+        change = zn, layer, k, clr, self._change(removed, added)
+        if change not in kept:
+            kept[change] = self._ground_taken(zn, layer, P, removed, added, clr, zclr), {}
+        taken, afters = kept[change]
+        if taken is None:
             return None
-        # where the chain stood, the pour fills again inside its outline (the
-        # fill the run started from may have been knocked out round it)
-        regrow = shapely.intersection(
-            shapely.union_all([_seg_shape(s, clr + _TOUCH) for s in removed]),
-            self._may_fill(zn, layer))
+        legs_b, legs_a, regrow = taken
         skip = {id(s) for s in removed}
         cu = self._copper.get(zn)
         if cu is None:
@@ -1495,6 +1478,7 @@ class PourSplitCheck:
                 self.pcb, zn, {(L, i): g for (n, L), gs in self._fill().items()
                                if n == zn for i, g in enumerate(gs)})
         windows, widest = {}, half if sure is None else max(half, sure)
+        laid = skip, np.array([(*at, r + clr) for *at, r, _box in map(_round_rect, added)], dtype=float)
         px0, py0, px1, py1 = P.bounds
 
         def window(m):
@@ -1511,13 +1495,14 @@ class PourSplitCheck:
                        max(win[2], px1 + 0.1), max(win[3], py1 + 0.1))
             g = 0.5 if self._asking else widest + 0.05
             wx = (win[0] - g, win[1] - g, win[2] + g, win[3] + g)
-            kept = self._around[1] if self._asking else {}
-            if ('fill', zn, layer, k, wx) not in kept:
-                kept['fill', zn, layer, k, wx] = without_it(wx)
-            if kept['fill', zn, layer, k, wx] is None:
+            if ('fill', zn, layer, k, clr, wx) not in kept:
+                kept['fill', zn, layer, k, clr, wx] = without_it(wx)
+            if kept['fill', zn, layer, k, clr, wx] is None:
                 return None
-            before, left, read = kept['fill', zn, layer, k, wx]
-            after = left.difference(legs_a)
+            before, left, read = kept['fill', zn, layer, k, clr, wx]
+            if wx not in afters:
+                afters[wx] = left.difference(legs_a)
+            after = afters[wx]
             if self._bites is not None:
                 self._bites.append((before, after, 2.0 * half + 0.01))
             return before, after, box(*win), full, read
@@ -1538,7 +1523,7 @@ class PourSplitCheck:
                 left = left.difference(ko)
             return before, left, {}
         for least in (half,) if sure is None else (half, sure):
-            hit = self._parted_at(zn, layer, k, cu, window, windows, least, web, zclr)
+            hit = self._parted_at(zn, layer, k, cu, window, windows, least, web, zclr, laid)
             if hit:
                 return hit
             web = None
@@ -1562,7 +1547,7 @@ class PourSplitCheck:
         left = P if back is None else shapely.union(P, back)
         left = left if ko is None else left.difference(ko)
         parts = [p for p in _eroded(left, half) if not p.is_empty]
-        find = self._groups(cu, layer, k, self._touched(cu, layer, parts, W, True, half), W, True, self.by_layer)
+        find = self._groups(cu, layer, k, [t - {'out'} for t in self._touched(cu, layer, parts, W, half)], W, True, self.by_layer)
         its = cu.links.get((layer, k), ()) if self.by_layer else cu.pad_comps
         self._joined[zn, layer, k, half] = cu, {c: find(c) for c in its}
         return self._joined[zn, layer, k, half][1]
@@ -1587,16 +1572,15 @@ class PourSplitCheck:
                 del self._joined[key]
         self._told = {}
 
-    def _cut_off(self, zn, layer, k, cu, before, tb, after, W, half, zclr):
+    def _cut_off(self, zn, layer, k, cu, before, tb, after, ta, W, half, zclr):
         """`cut`'s answer where a window that does not settle the change shows it all the same: what is left of the fill round a pad lies whole
         inside the window, so nothing outside joins it, and the pad was joined to more. None: this window does not tell. A "yes" was
         read on the whole pour before, 1.3 s of a large one each, and a pass that widens a board's supplies hears hundreds. BEFORE, AFTER: the
-        parts of the fill in the window W; TB: what each of the first joins."""
+        parts of the fill in the window W; TB, TA: what each of them joins."""
         import shapely
         here = set().union(*tb) - {'out'}
         if self.follow or not here:
             return None
-        ta = self._touched(cu, layer, after, W, False, half)
         if not self.by_layer:
             # (a pad cut off and another joined elsewhere come to as many groups as before, which `_parted_at` lets pass: not told here)
             its = np.asarray(before, dtype=object)
@@ -1636,23 +1620,91 @@ class PourSplitCheck:
                 return f"{name} ({', '.join(lost[:3])})"
         return None
 
-    def _parted_at(self, zn, layer, k, cu, window, windows, half, web, zclr):
+    def _ground_taken(self, zn, layer, P, removed, added, clr, zclr):
+        """(the ground round the tracks that go; round those that come; where the pour fills again once the first are gone), or None where the change takes
+        nothing from the piece P: only copper the chain did not stand on can take fill away, and with none of it on this piece, or on ground given back beside it,
+        the piece after holds the piece before"""
+        import shapely
+        legs_b, legs_a = (shapely.union_all([_seg_shape(s, clr) for s in its]) for its in (removed, added))
+        new = legs_a.difference(legs_b)
+        if not P.intersects(new):
+            back = self._given_back(zn, layer, legs_a.bounds, zclr)
+            if back is None or not back.intersects(new):
+                return None
+        # where the chain stood, the pour fills again inside its outline (the
+        # fill the run started from may have been knocked out round it)
+        return legs_b, legs_a, shapely.intersection(shapely.union_all([_seg_shape(s, clr + _TOUCH) for s in removed]), self._may_fill(zn, layer))
+
+    def _ground(self, P):
+        """Piece P of the fill as the compiled router floods it. Kept with the pieces, which all checks of a run read"""
+        import shapely
+        from routing_utils import _kernels
+        kept = getattr(self.pcb, '_valid_islands', None)
+        kept = kept[2] if kept else {}
+        got = kept.get(id(P))
+        if got is None or got[0] is not P:
+            got = kept[id(P)] = P, _kernels().PourGround([shapely.get_coordinates(r) for p in shapely.get_parts(P) for r in shapely.get_rings(p)], self._widest)
+        return got[1]
+
+    def _joined_round(self, zn, layer, k, cu, before, tb, after, ta, half, zclr, laid):
+        """Whether all that a part of the fill in the window joined before the change is joined after it as well, be it round the window or by the net's other
+        pieces of fill (not where `follow` has to know what was parted), or whether a part that the change leaves apart holds nothing of the net. A yes is one: the
+        floods it comes from go wide of every doubt. BEFORE, AFTER: the parts of the fill in the window; TB, TA: what each of them joins; LAID: (the ids of the
+        tracks that go, those that come, grown by the clearance)"""
+        import shapely
+        n, names, asks, bare = len(after), {}, [], set()
+        elsewhere = {} if self.follow else cu.elsewhere(layer, k, self.by_layer)
+
+        def group(c):
+            """the number of a component's group, after those of the parts"""
+            return n + names.setdefault(elsewhere.get(c, c), len(names))
+        its = np.asarray(after, dtype=object)
+        for b, t in zip(before, tb):
+            if len(t) < 2 and 'out' not in t:           # (one that reaches the edge may join what lies outside, here and there)
+                continue
+            shapely.prepare(b)
+            over = np.flatnonzero(shapely.intersects(b, its)).tolist()
+            if 'out' in t and not any('out' in ta[i] for i in over):
+                return False
+            if self.follow and not t <= set().union(*(ta[i] for i in over)):
+                return False
+            asks.append([i for i in over if ta[i] & t] + ([] if self.follow else [group(c) for c in t if c != 'out']))
+            bare.update(i for i in over if ta[i] == {'out'})
+        tied = [(i, group(c)) for i, t in enumerate(ta) for c in t if c != 'out' and elsewhere.get(c, c) in names]
+        rows = np.array(cu.rows.get(layer) or np.empty((0, 8)), dtype=float)
+        # (of the net's copper that the flood looks for no more than the polygon has that stands for it, and none of a pad with an outline of its own)
+        named = [names.get(elsewhere.get(c, c)) for c in cu.comps.get(layer, ())] if names else []
+        own = [j for j, g in enumerate(named) if g is not None and not rows[j, 7]]
+        sure = rows[own, :7]
+        sure[:, 6] = np.minimum(sure[:, 6], 0.98 * (sure[:, 6] + _TOUCH))
+        zc = max(zclr, self._clearance(zn, layer))
+        gone = [(*at, r + max(zc, self._clearance(it.net_id, layer)) + _TOUCH) for it in self._gone.get(layer, ((),))[0] if it.net_id != zn for *at, r, _box in (_round_rect(it),)] if bare else []
+        skip, more = laid
+        standing, _its, at = self._index[layer]
+        return self._ground(self._fill()[(zn, layer)][k]).joined(
+            half, standing, zn, zc, [at[i] for i in skip if i in at], more, [[shapely.get_coordinates(r) for r in shapely.get_rings(a)] for a in after],
+            sure, [n + named[j] for j in own], len(names), tied, asks, sorted(bare), rows[:, :7], np.array(gone, dtype=float).reshape(-1, 7), _TOUCH)
+
+    def _parted_at(self, zn, layer, k, cu, window, windows, half, web, zclr, laid):
         """`_split`'s answer at half the pour's least width HALF, in a WINDOW wide enough to settle it (kept in WINDOWS)"""
         import shapely
 
         def parts(fill, W):
             """the parts of a FILL in the window W that are as wide as the pour has to be"""
-            return [c for c in shapely.get_parts(shapely.intersection(_eroded(fill, half), W)) if not c.is_empty]
+            its, (x0, y0, x1, y1) = _eroded(fill, half), W.bounds
+            b = shapely.bounds(its)
+            over = ~((b[:, 0] > x0) & (b[:, 1] > y0) & (b[:, 2] < x1) & (b[:, 3] < y1))
+            its[over] = shapely.intersection(its[over], W)
+            its = shapely.get_parts(its)
+            return its[~shapely.is_empty(its)].tolist()
 
-        def stood(window, whole=None):
-            """those of the fill before the change; WHOLE given, what each of them joins, the window holding the whole piece or not. Kept with
-            the window: a track is asked about at several widths, over the same ground"""
+        def stood(window):
+            """those of the fill before the change, and what each of them joins. Kept with the window: a track is asked about at several widths, over the same ground"""
             before, _after, W, _full, read = window
-            if (half,) not in read:
-                read[half,] = parts(before, W)
-            if whole is not None and (half, whole) not in read:
-                read[half, whole] = self._touched(cu, layer, read[half,], W, whole, half)
-            return read[half,] if whole is None else read[half, whole]
+            if half not in read:
+                its = parts(before, W)
+                read[half] = its, self._touched(cu, layer, its, W, half)
+            return read[half]
         m = self.WINDOW_MM
         while True:
             if m not in windows:
@@ -1660,27 +1712,35 @@ class PourSplitCheck:
             if windows[m] is None:
                 return None
             before, after, W, full = windows[m][:4]
-            cb, ca = stood(windows[m]), parts(after, W)
+            (cb, tb), ca = stood(windows[m]), parts(after, W)
             if web is not None:
                 if self._new_web(before, after, half, web):
                     return f"{getattr(self.pcb.nets.get(zn), 'name', '') or zn} (a web)"
                 web = None
-            if full or self._settled(cu, layer, cb, ca, W, half):
+            ta = self._touched(cu, layer, ca, W, half)
+            if full or self._settled(cb, tb, ca, ta):
                 break
-            hit = self._ahead(zn, layer, k) and self._cut_off(zn, layer, k, cu, cb, stood(windows[m], False), ca, W, half, zclr)
+            if self._joined_round(zn, layer, k, cu, cb, tb, ca, ta, half, zclr, laid):
+                whole = self._whole.setdefault((zn, layer, k), set())
+                if self.follow:
+                    whole.add(half)
+                return None
+            hit = self._ahead(zn, layer, k) and self._cut_off(zn, layer, k, cu, cb, tb, ca, ta, W, half, zclr)
             # (...nor in one half as wide as the next, which is a quarter of its work)
             between = m * self.WINDOW_GROWTH / 2.0
-            if not hit and m > self.WINDOW_MM and self._ahead(zn, layer, k):
+            if not hit and between > m > self.WINDOW_MM and self._ahead(zn, layer, k):
                 if between not in windows:
                     windows[between] = window(between)
                 _before, wide_after, wide, holds_all = windows[between][:4]
                 if not holds_all:
-                    hit = self._cut_off(zn, layer, k, cu, stood(windows[between]), stood(windows[between], False), parts(wide_after, wide), wide, half, zclr)
+                    wide_parts = parts(wide_after, wide)
+                    hit = self._cut_off(zn, layer, k, cu, *stood(windows[between]), wide_parts, self._touched(cu, layer, wide_parts, wide, half), wide, half, zclr)
             if hit:
                 self._ahead_left[zn, layer, k] += 1
                 return hit
             m *= self.WINDOW_GROWTH
-        tb, ta = stood(windows[m], full), self._touched(cu, layer, ca, W, full, half)
+        if full:                            # (...and nothing of the piece lies outside)
+            tb, ta = ([t - {'out'} for t in its] for its in (tb, ta))
         # (every part of the fill joins, in one part after the change, all it joined: nothing falls apart)
         if all(any(t <= u for u in ta) for t in tb if len(t) > 1):
             self._whole.setdefault((zn, layer, k), set()).add(half)
@@ -1703,36 +1763,30 @@ class PourSplitCheck:
         return hit
 
     @staticmethod
-    def _settled(cu, layer, before, after, W, half):
+    def _settled(before, tb, after, ta):
         """True when the window settles the change: no piece of the window
         that matters -- one reaching the window's edge or touching the net's
-        copper -- is divided by it or taken away. The rest of the piece
+        copper (TB, TA: what each joins) -- is divided by it or taken away. The rest of the piece
         outside the window stands as one node, and that holds only for the
         fill the check reads: copper laid since may have split the piece out
         there, so a change that divides such a piece (a part cut off from the
         edge, or one edge-reaching part made two) is read again in a wider
         window, until it divides none or the window holds the whole piece."""
         import shapely
-        tree = cu.tree.get(layer)
-        edge = W.exterior
-
-        def matters(g):
-            return (shapely.dwithin(g, edge, 1e-4) or (
-                tree is not None and len(tree.query(
-                    g, predicate='dwithin', distance=half)) > 0))
-        kept = [g for g in after if matters(g)]
+        was, now = (np.array([g for g, t in zip(its, ts) if t], dtype=object) for its, ts in ((before, tb), (after, ta)))
+        bb, kb = shapely.bounds(was).reshape(-1, 4), shapely.bounds(now).reshape(-1, 4)
+        # Most pieces stand as they stood, the same outline to the last corner: such a one is divided by nothing, and no other shares ground with it
+        size = [(shapely.area(its), shapely.get_num_coordinates(its)) for its in (was, now)]
+        same = (bb[:, None] == kb[None]).all(axis=2) & (size[0][1][:, None] == size[1][1][None]) & (abs(size[0][0][:, None] - size[1][0][None]) < 1e-12) & (size[1][0] > 1e-9)
+        left = np.flatnonzero(~same.any(axis=0))
         # Two shapes whose bounds do not meet share no area, so only the
         # kept pieces whose bounds meet b's are intersected with it, and the
         # count stops at two (the answer is then False either way).
-        kb = shapely.bounds(np.asarray(kept, dtype=object)).reshape(-1, 4)
-        for b in before:
-            if not matters(b):
-                continue
-            x0, y0, x1, y1 = b.bounds
+        for k in np.flatnonzero(~same.any(axis=1)).tolist():
+            x0, y0, x1, y1 = bb[k].tolist()
             n = 0
-            for i in np.flatnonzero((kb[:, 0] <= x1) & (kb[:, 2] >= x0)
-                                    & (kb[:, 1] <= y1) & (kb[:, 3] >= y0)).tolist():
-                if shapely.intersection(kept[i], b).area > 1e-9:
+            for i in left[(kb[left, 0] <= x1) & (kb[left, 2] >= x0) & (kb[left, 1] <= y1) & (kb[left, 3] >= y0)].tolist():
+                if shapely.intersection(now[i], was[k]).area > 1e-9:
                     n += 1
                     if n > 1:
                         break
@@ -1741,19 +1795,17 @@ class PourSplitCheck:
         return True
 
     @staticmethod
-    def _touched(cu, layer, local, W, full, half):
+    def _touched(cu, layer, local, W, half):
         """What each of a window's `local` pieces of the fill joins: the net's
         copper components it touches, and 'out' where it reaches the edge of
-        a window that does not hold the whole piece."""
+        the window."""
         import shapely
-        tree, edge = cu.tree.get(layer), W.exterior
-        out = []
-        for g in local:
-            out.append({cu.comps[layer][i] for i in tree.query(
-                g, predicate='dwithin', distance=half).tolist()}
-                if tree is not None else set())
-            if not full and shapely.dwithin(g, edge, 1e-4):
-                out[-1].add('out')
+        tree, its, out = cu.tree.get(layer), np.array(local, dtype=object), [set() for _ in local]
+        if tree is not None and local:
+            for i, j in zip(*tree.query(its, predicate='dwithin', distance=half).tolist()):
+                out[i].add(cu.comps[layer][j])
+        for i in np.flatnonzero(shapely.dwithin(its, W.exterior, 1e-4)).tolist() if local else ():
+            out[i].add('out')
         return out
 
     @staticmethod

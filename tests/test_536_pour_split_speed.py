@@ -65,6 +65,12 @@ def settled_all_pairs(cu, layer, before, after, W, half):
 class _Cu:
     def __init__(self, geoms):
         self.tree = {'F.Cu': STRtree(geoms)} if geoms else {}
+        self.comps = {'F.Cu': list(range(len(geoms)))}
+
+
+def _apart(shapes):
+    """the SHAPES as the parts of one fill are: each apart from the rest"""
+    return shapely.get_parts(shapely.union_all(shapes)).tolist() if shapes else []
 
 
 def _blob(rng):
@@ -80,19 +86,22 @@ def test_settled():
     n = agree = trues = 0
     for _ in range(3000):
         cu = _Cu([_blob(rng) for _ in range(rng.randint(0, 3))])
-        before = [_blob(rng) for _ in range(rng.randint(0, 5))]
-        after = [_blob(rng) for _ in range(rng.randint(0, 5))]
-        if rng.random() < 0.3:            # an after piece the same as a before one
-            after += before[:1]
+        before, after = ([_blob(rng) for _ in range(rng.randint(0, 5))] for _ in range(2))
         if rng.random() < 0.2:            # touching bounds, zero-area contact
             after.append(box(10.0, 0.0, 11.0, 1.0))
             before.append(box(9.0, 0.0, 10.0, 1.0))
+        before = _apart(before)
+        if rng.random() < 0.3:            # an after piece the same as a before one
+            after = [g for g in after if not g.intersects(before[0])] if before else after
+            after = _apart(after) + before[:1]
+        else:
+            after = _apart(after)
         a = settled_all_pairs(cu, 'F.Cu', before, after, W, 0.1)
-        b = PourSplitCheck._settled(cu, 'F.Cu', before, after, W, 0.1)
+        b = PourSplitCheck._settled(before, PourSplitCheck._touched(cu, 'F.Cu', before, W, 0.1), after, PourSplitCheck._touched(cu, 'F.Cu', after, W, 0.1))
         n += 1
         agree += a == b
         trues += a
-    check("1. _settled answers as the all-pairs count", agree == n,
+    check("1. _settled answers as the all-pairs count", agree == n and 300 < trues < 2700,
           f"{agree}/{n} agree, {trues} settled")
 
 

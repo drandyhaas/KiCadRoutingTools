@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""That a change cuts a pad off its pour is told from a window that shows the part cut off whole (pour_guard.PourSplitCheck._cut_off).
+"""That a change cuts a pad off its pour is told from a window that shows the part cut off whole (pour_guard.PourSplitCheck._cut_off), and that it cuts off none by the
+way that leads round it, outside the window (_joined_round, a flood in the compiled router: pour_ways.rs).
 
 A change that divides the pour in the window it is read in is read again in a
 wider one, until the window holds the whole pour: more than a second of a
@@ -16,6 +17,8 @@ changes follow that parted nothing.
      was refused, and some that were never asked; now and then the last few
      are taken back together (mark, rollback): the answers are the same
   2. and four in five of the refusals were told from a window
+  3. and of the changes that divide the pour in their first window and are let
+     through half and more by the way round
 
     python3 tests/test_pour_cut_told_by_window.py
 """
@@ -47,9 +50,17 @@ class Whole(PourSplitCheck):
     def _cut_off(self, *_a, **_k):
         return None
 
+    def _joined_round(self, *_a, **_k):
+        return False
+
 
 class Told(PourSplitCheck):
-    n = 0
+    n = asked = joined = 0
+
+    def _joined_round(self, *a, **k):
+        yes = super()._joined_round(*a, **k)
+        Told.asked, Told.joined = Told.asked + 1, Told.joined + yes
+        return yes
 
     def _cut_off(self, *a, **k):
         hit = super()._cut_off(*a, **k)
@@ -117,13 +128,15 @@ def main():
             if any(all(s is not t for t in pcb.segments) for s in up):
                 continue                        # (one of the tracks taken back)
             net, layer = (up or down)[0].net_id, (up or down)[0].layer
-            width, ask, before = max(s.width for s in up + down), 'squeezed' if r.random() < .5 else 'cut', Told.n
+            width, ask, before, Told.asked, Told.joined = max(s.width for s in up + down), 'squeezed' if r.random() < .5 else 'cut', Told.n, 0, 0
             blind = r.random() < .05 and not k % 3
             got = None if blind else [getattr(c, ask)(net, layer, width, up, down) for c in (a, b)]
             if got:
                 seen['asked'] += 1
                 seen['refused'] += bool(got[1])
                 seen['told'] += Told.n > before
+                seen['divided'] += bool(not got[1] and Told.asked)
+                seen['round'] += bool(not got[1] and Told.asked and Told.joined == Told.asked)
                 if bool(got[0]) != bool(got[1]):
                     other.append((n, k, by_layer, ask, got))
             if blind or not got[1] or r.random() < .06:
@@ -133,6 +146,7 @@ def main():
                     c.commit(net, up, down)
     check(f"1. {seen['asked']} changes, {seen['refused']} refused: the same answers", not other and seen['refused'] > 120 and seen['asked'] > 1800 and seen['taken back'] > 30, (dict(seen), other[:3]))
     check(f"2. {seen['told']} of the refusals told from a window", seen['told'] > .8 * seen['refused'], dict(seen))
+    check(f"3. of {seen['divided']} changes that divide their window and are let through {seen['round']} told by the way round", seen['round'] > max(100, .5 * seen['divided']), dict(seen))
     print('PASS' if not FAILS else f'FAIL: {FAILS}')
     return 1 if FAILS else 0
 
