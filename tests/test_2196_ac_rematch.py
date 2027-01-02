@@ -6,6 +6,7 @@ import tempfile
 from unittest.mock import patch
 
 from test_1799_ac_chain_graded import ROOT, arm, graded, run_check, tool
+from test_2177_ac_chain_lanes import GRID, _board
 from ac_rematch import _lost_coupling, _pair_regression, reading, retry_chain
 from diff_xnet import AcCoupledXNet
 from kicad_parser import Segment, parse_kicad_pcb
@@ -30,8 +31,8 @@ def test_recover():
 
 def test_refuse_and_preserve():
     with tempfile.TemporaryDirectory() as d:
-        src = str(Path(ROOT) / 'kicad_files/cap_chain.kicad_pcb')
-        path, _, doc, _ = arm(d, src, 'control', '--ac-couple-match', '--length-match-tolerance', '0.2')
+        src = _board(d, tail=0.1)
+        path, _, doc, _ = arm(d, src, 'control', '--ac-couple-match', '--length-match-tolerance', '0.2', *GRID)
         row, = doc['ac_coupled_xnets']
         assert 'rematch' not in row
         pcb = parse_kicad_pcb(path)

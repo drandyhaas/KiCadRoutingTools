@@ -11,14 +11,22 @@ from kicad_parser import parse_kicad_pcb
 PADS = {'DPA_P': ['J1.1', 'C1.1'], 'DPA_N': ['J1.2', 'C2.1'],
         'DPB_P': ['C1.2', 'J2.1'], 'DPB_N': ['C2.2', 'J2.2']}
 LANES = ['--diff-pair-intra-lane', *(f"{n}={a}:{b}" for n, (a, b) in PADS.items())]
-FLAGS = ['--ac-couple-match', '--length-match-tolerance', '0.1']
+GRID = ['--grid-step', '0.05']
+TOL = 0.1
+FLAGS = ['--ac-couple-match', '--length-match-tolerance', str(TOL), *GRID]
 KEY = 'ac-chain:DPA+DPB'
 
 
-def _board(d):
+def _board(d, tail=1.36):
+    """The chain's board with copper of its own off the lanes: a track of `tail` mm from DPB_N's last
+    pad on, which leads to nothing. (The router left such an end itself once; its pairs have none now.)"""
     board = Path(d) / 'in.kicad_pcb'
     run_check([sys.executable, tool('copy_board.py'),
                Path(ROOT) / 'kicad_files/cap_chain.kicad_pcb', board], accept=True)
+    text = board.read_text(encoding='utf-8').rstrip()
+    net = next(i for i, n in parse_kicad_pcb(str(board)).nets.items() if n.name == 'DPB_N')
+    board.write_text(f'{text[:-1]}  (segment (start 25.225 17.54) (end 25.225 {17.54 + tail:g}) (width 0.15) (locked yes) '
+                     f'(layer "F.Cu") (net {net}))\n)\n', encoding='utf-8')
     return str(board)
 
 
@@ -30,7 +38,7 @@ def test_lanes():
         sides = (rec[KEY]['p_nets'], rec[KEY]['n_nets'])
         total = pair_chain_skew(pcb, *sides)['skew_mm']
         lane = pair_chain_skew(pcb, *sides, pads=PADS)['skew_mm']
-        assert lane < 0.1 < total and 'pads' not in rec[KEY]
+        assert lane < TOL < total and 'pads' not in rec[KEY]
         assert doc['ac_coupled_xnets'][0]['skew_mm'] == total
         assert '1 graded end to end, 1 out of tolerance' in graded(tool('check_drc.py'), original)
         assert 'ALL NETS FULLY CONNECTED' in graded(tool('check_connected.py'), original)
@@ -38,8 +46,10 @@ def test_lanes():
         path, _, doc, rec = arm(d, src, 'named', *FLAGS, *LANES)
         row, = doc['ac_coupled_xnets']
         assert row['pads'] == rec[KEY]['pads'] == PADS
-        assert row['matcher_status'] == row['status'] == 'within-tolerance', row
-        assert row['matcher_skew_mm'] == row['skew_mm'] == lane, row
+        assert row['status'] in ('matched', 'within-tolerance') and row['skew_mm'] <= TOL, row
+        shipped = parse_kicad_pcb(path)
+        assert row['skew_mm'] == pair_chain_skew(shipped, *sides, pads=PADS)['skew_mm'], row
+        assert pair_chain_skew(shipped, *sides)['skew_mm'] > TOL        # (the tail is in the sum of all copper)
         out = graded(tool('check_drc.py'), path)
         assert '1 graded end to end, 0 out of tolerance' in out and 'NO DRC VIOLATIONS' in out
         assert 'ALL NETS FULLY CONNECTED' in graded(tool('check_connected.py'), path)
@@ -62,8 +72,8 @@ def test_match_lost():
         # comparison should still work if the router learns to rematch.
         path, _, doc, _ = arm(d, src, 'named', *FLAGS, *LANES)
         row, = doc['ac_coupled_xnets']
-        assert not row['match_lost'] and row['skew_mm'] <= 0.1, row
-        before = dict(row, tolerance_mm=0.001, status='matched', skew_mm=0.0004)
+        assert not row['match_lost'] and row['skew_mm'] <= TOL, row
+        before = dict(row, tolerance_mm=row['skew_mm'] / 2, status='matched', skew_mm=0.0004)
         regrade_ac_chains([before], parse_kicad_pcb(path))
         assert before['match_lost'] and before['status'] == 'unmatched', before
         message, = ac_chains_not_matched([before])
@@ -105,7 +115,7 @@ def test_named_single_ended_fallback():
                                  '--diff-pair-centerline-setback', '2.0')
         row, = doc['ac_coupled_xnets']
         assert rec[KEY]['pads'] == PADS
-        assert row['matcher_status'] == 'matched' and row['skew_mm'] <= 0.1, row
+        assert row['matcher_status'] == 'matched' and row['skew_mm'] <= TOL, row
         assert 'NO DRC VIOLATIONS' in graded(tool('check_drc.py'), board)
         assert 'ALL NETS FULLY CONNECTED' in graded(tool('check_connected.py'), board)
 
