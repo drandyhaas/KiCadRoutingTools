@@ -149,6 +149,9 @@ def by_a_pour(whole, channel=0.25):
         path = os.path.join(td, 'pour.kicad_pcb')
         with open(path, 'w', encoding='utf-8') as f:
             f.write(b.text())
+        # (the pour is filled by what the project asks; without one it would keep the stock 0.2 mm, and the channel be shut from the start)
+        with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
+            json.dump({'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': 0.1}]}}, f)
         with contextlib.redirect_stdout(io.StringIO()):
             p = parse_kicad_pcb(path)
         rail = next(i for i, n in p.nets.items() if n.name == 'RAIL')

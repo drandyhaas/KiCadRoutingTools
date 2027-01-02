@@ -77,9 +77,13 @@ def ok(cond, msg):
 
 
 def parsed(b, td, name='b', dru=None):
+    """The board in a file, and read; its project asks the clearance that the rails are drawn at: the pours are filled by that (without one they
+    would keep KiCad's stock 0.2 mm, and a mouth that lets the pour through here be shut before any rail is drawn wide)"""
     path = os.path.join(td, name + '.kicad_pcb')
     with open(path, 'w', encoding='utf-8') as f:
         f.write(b.text())
+    with open(path[:-3] + 'pro', 'w', encoding='utf-8') as f:
+        json.dump({'net_settings': {'classes': [{'name': 'Default', 'clearance': GAP, 'track_width': THIN, 'via_diameter': 0.5, 'via_drill': 0.3}]}}, f)
     if dru:
         with open(path[:-10] + '.kicad_dru', 'w', encoding='utf-8') as f:
             f.write(dru)
