@@ -849,16 +849,7 @@ def route_multi_source_to_pad(
 
 def _block_route_as_obstacle(obstacles: GridObstacleMap, route_path: List[Tuple[float, float]],
                               coord: 'GridCoord', layer_idx: int, expansion_grid: int):
-    """Block a route path as obstacle using batched numpy operations."""
-    radius_sq = expansion_grid * expansion_grid
-    # Pre-compute the circle template (offsets that fall within the circle)
-    circle_offsets = []
-    for ex in range(-expansion_grid, expansion_grid + 1):
-        for ey in range(-expansion_grid, expansion_grid + 1):
-            if ex * ex + ey * ey <= radius_sq:
-                circle_offsets.append((ex, ey))
-    circle_offsets_arr = np.array(circle_offsets, dtype=np.int32)  # shape (K, 2)
-
+    """Block a route path as obstacle: a disc of `expansion_grid` cells round each cell of it."""
     # Collect all center points along all segments using Bresenham
     centers = []
     for i in range(len(route_path) - 1):
@@ -893,15 +884,8 @@ def _block_route_as_obstacle(obstacles: GridObstacleMap, route_path: List[Tuple[
     if not centers:
         return
 
-    # Expand all centers by the circle template using numpy broadcasting
-    centers_arr = np.array(centers, dtype=np.int32)  # shape (N, 2)
-    # Broadcast: (N, 1, 2) + (1, K, 2) -> (N, K, 2)
-    all_cells = centers_arr[:, np.newaxis, :] + circle_offsets_arr[np.newaxis, :, :]
-    all_cells = all_cells.reshape(-1, 2)  # shape (N*K, 2)
-    # Add layer column
-    layer_col = np.full((all_cells.shape[0], 1), layer_idx, dtype=np.int32)
-    all_cells_3 = np.hstack([all_cells, layer_col])  # shape (N*K, 3)
-    obstacles.add_blocked_cells_batch(all_cells_3)
+    disc = [(ex, -reach, reach) for ex in range(-expansion_grid, expansion_grid + 1) for reach in (math.isqrt(expansion_grid * expansion_grid - ex * ex),)]
+    obstacles.add_blocked_shapes([np.array(disc, dtype=np.int32)], np.array([(0, *c, layer_idx) for c in centers], dtype=np.int32))
 
 
 def build_plane_base_obstacles(
