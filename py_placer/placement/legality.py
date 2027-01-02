@@ -2645,6 +2645,14 @@ class PairWaivers:
         self.hit: set = set()
         self._classes: Dict[str, Optional[str]] = {}
         self._edge_live: Dict[str, bool] = {}
+        self._outline = None
+
+    def outline(self) -> 'BoardOutlineGate':
+        """The board's outline at no margin, one for the grade: what it works
+        out of a shape once answers for every pair of it."""
+        if self._outline is None:
+            self._outline = BoardOutlineGate(self.pcb_data.board_info, 0.0)
+        return self._outline
 
     def class_of(self, ref: str) -> Optional[str]:
         if ref not in self._classes:
@@ -2718,7 +2726,7 @@ class PairWaivers:
             if rect is not None:
                 try:
                     from .part_class import SEAT_TOL_MM
-                    og = BoardOutlineGate(self.pcb_data.board_info, 0.0)
+                    og = self.outline()
                     live = (og.rect_outside_amount(rect) > EPS
                             or og.edge_clearance(rect) <= SEAT_TOL_MM)
                 except Exception:                            # noqa: BLE001
@@ -2774,7 +2782,7 @@ class PairWaivers:
             return True
         try:
             from .part_class import SEAT_TOL_MM
-            og = BoardOutlineGate(self.pcb_data.board_info, 0.0)
+            og = self.outline()
             return (og.rect_outside_amount(r) > EPS
                     or og.edge_clearance(r) <= SEAT_TOL_MM)
         except Exception:                                    # noqa: BLE001
